@@ -71,7 +71,7 @@ body {
 .main {
     display: grid;
     grid-template-columns: 215px 1fr 265px;
-    height: calc(100vh - 144px);
+    height: calc(100vh - 104px);
 }
 
 .sidebar,
@@ -173,7 +173,7 @@ th {
 
 #hypersheet-grid {
     width: 100%;
-    height: calc(100vh - 170px);
+    height: calc(100vh - 185px);
 }
 
 /* AG Grid ana görünüm */
@@ -603,7 +603,7 @@ th {
 }
 
 #pivotZones:not([hidden]) ~ #hypersheet-grid {
-    height: calc(100vh - 345px);
+    height: calc(100vh - 305px);
     min-height: 260px;
 }
 
@@ -807,4 +807,37 @@ body {
     background: transparent;
     color: transparent;
     overflow: hidden;
+}
+
+/* Menu and toolbar on one row */
+.commandbar {
+    display: flex;
+    align-items: center;
+    height: 52px;
+    background: #151c23;
+    border-bottom: 1px solid #2b3440;
+    overflow-x: auto;
+}
+
+.commandbar .menu,
+.commandbar .toolbar {
+    height: auto;
+    background: none;
+    border-bottom: none;
+    flex: none;
+}
+
+.commandbar .menu {
+    gap: 22px;
+}
+
+.commandbar .toolbar {
+    gap: 14px;
+}
+
+.commandbar-separator {
+    flex: none;
+    width: 1px;
+    height: 26px;
+    background: #3b4654;
 }
