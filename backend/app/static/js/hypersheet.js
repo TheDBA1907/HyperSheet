@@ -54,8 +54,30 @@ document.addEventListener("DOMContentLoaded", function () {
 gridElement.addEventListener(
     "keydown",
     handleGridNavigationKey,
-    true,
-  handleClipboardKeyDown,
+    true
+);
+
+gridElement.addEventListener(
+    "keydown",
+    handleClipboardKeyDown,
+    true
+);
+
+gridElement.addEventListener(
+    "copy",
+    handleCopyEvent,
+    true
+);
+
+gridElement.addEventListener(
+    "cut",
+    handleCutEvent,
+    true
+);
+
+gridElement.addEventListener(
+    "paste",
+    handlePasteEvent,
     true
 );
 
