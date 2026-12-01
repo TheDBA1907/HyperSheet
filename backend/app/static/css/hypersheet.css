@@ -741,3 +741,10 @@ th {
     font: inherit;
     padding: 0;
 }
+
+/* Not built yet: shown dimmed, not clickable */
+.not-ready {
+    opacity: 0.35;
+    pointer-events: none;
+    user-select: none;
+}
