@@ -1,0 +1,409 @@
+"""HyperSheet tek dosya veri katmani (DuckDB).
+
+Bir HyperSheet dosyasi (.hyper) tek bir DuckDB dosyasidir. Icinde:
+
+- hs_meta        : dosya bilgisi (format surumu)
+- hs_dimensions  : boyutlar (Hesap, Ay, Senaryo, Olcu ...)
+- hs_members     : boyut elemanlari (Ocak, Subat ... / Gelir, Gider ...)
+- hs_cells       : hucreler. Her boyut icin bir sutun (d_<id>) + value.
+
+Ilkeler (Lotus Improv derslerinden):
+- Yapi calisirken degisebilir: boyut/eleman eklemek, silmek, adlandirmak ucuzdur.
+- Bir eleman silinince her yerden silinir.
+- "Veri yok" (None) ile 0 ayridir. Hucre yoksa deger None'dur.
+- Olculer (Gelir, Gider) ayri bir kavram degil, siradan bir boyuttur.
+
+Not: hs_cells'te PRIMARY KEY yok (DuckDB'de dosyayi 10 kat buyutuyor ve
+yazmayi yavaslatiyor). Hucre tekilligini bu sinif korur.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Iterable, Mapping, Sequence
+
+import duckdb
+import numpy as np
+
+FORMAT_VERSION = "1"
+
+
+class HyperFileError(Exception):
+    """Kullaniciya gosterilebilecek anlasilir hata."""
+
+
+class HyperFile:
+    # ------------------------------------------------------------------
+    # Dosya acma / kapama
+    # ------------------------------------------------------------------
+
+    def __init__(self, con: duckdb.DuckDBPyConnection, path: str):
+        self._con = con
+        self.path = path
+
+    @classmethod
+    def create(cls, path: str | Path) -> "HyperFile":
+        path = str(path)
+        if Path(path).exists():
+            raise HyperFileError(f"Dosya zaten var: {path}")
+        con = duckdb.connect(path)
+        con.execute("BEGIN")
+        con.execute("CREATE TABLE hs_meta (key VARCHAR, value VARCHAR)")
+        con.execute("INSERT INTO hs_meta VALUES ('format_version', ?)", [FORMAT_VERSION])
+        con.execute("CREATE SEQUENCE hs_id_seq START 1")
+        con.execute("CREATE TABLE hs_dimensions (id INTEGER, name VARCHAR NOT NULL, sort_order INTEGER NOT NULL)")
+        con.execute(
+            "CREATE TABLE hs_members (id INTEGER, dimension_id INTEGER NOT NULL,"
+            " name VARCHAR NOT NULL, sort_order INTEGER NOT NULL)"
+        )
+        con.execute("CREATE TABLE hs_cells (value DOUBLE)")
+        con.execute("COMMIT")
+        return cls(con, path)
+
+    @classmethod
+    def open(cls, path: str | Path) -> "HyperFile":
+        path = str(path)
+        if not Path(path).exists():
+            raise HyperFileError(f"Dosya bulunamadi: {path}")
+        con = duckdb.connect(path)
+        try:
+            row = con.execute("SELECT value FROM hs_meta WHERE key = 'format_version'").fetchone()
+        except duckdb.Error:
+            con.close()
+            raise HyperFileError(f"Bu bir HyperSheet dosyasi degil: {path}")
+        if row is None or row[0] != FORMAT_VERSION:
+            con.close()
+            raise HyperFileError(f"Desteklenmeyen dosya surumu: {row[0] if row else '?'}")
+        return cls(con, path)
+
+    def close(self) -> None:
+        self._con.execute("CHECKPOINT")
+        self._con.close()
+
+    def __enter__(self) -> "HyperFile":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------
+    # Yardimcilar
+    # ------------------------------------------------------------------
+
+    def _next_id(self) -> int:
+        return self._con.execute("SELECT nextval('hs_id_seq')").fetchone()[0]
+
+    def _dim_id(self, name: str) -> int:
+        row = self._con.execute(
+            "SELECT id FROM hs_dimensions WHERE lower(name) = lower(?)", [name]
+        ).fetchone()
+        if row is None:
+            raise HyperFileError(f"Boyut bulunamadi: {name}")
+        return row[0]
+
+    def _member_id(self, dim_id: int, name: str) -> int:
+        row = self._con.execute(
+            "SELECT id FROM hs_members WHERE dimension_id = ? AND lower(name) = lower(?)", [dim_id, name]
+        ).fetchone()
+        if row is None:
+            dim_name = self._con.execute("SELECT name FROM hs_dimensions WHERE id = ?", [dim_id]).fetchone()[0]
+            raise HyperFileError(f"'{dim_name}' boyutunda eleman bulunamadi: {name}")
+        return row[0]
+
+    def _cell_count(self) -> int:
+        return self._con.execute("SELECT count(*) FROM hs_cells").fetchone()[0]
+
+    def _all_dim_ids(self) -> list[int]:
+        return [r[0] for r in self._con.execute("SELECT id FROM hs_dimensions ORDER BY sort_order").fetchall()]
+
+    def _coords_to_ids(self, coords: Mapping[str, str]) -> dict[int, int]:
+        """{'Ay': 'Ocak', ...} -> {dim_id: member_id}. Tum boyutlar verilmeli."""
+        ids = {}
+        for dim_name, member_name in coords.items():
+            dim_id = self._dim_id(dim_name)
+            ids[dim_id] = self._member_id(dim_id, member_name)
+        missing = set(self._all_dim_ids()) - set(ids)
+        if missing:
+            names = [self._con.execute("SELECT name FROM hs_dimensions WHERE id = ?", [m]).fetchone()[0] for m in missing]
+            raise HyperFileError(f"Hucre icin eksik boyut: {', '.join(sorted(names))}")
+        return ids
+
+    def _transaction(self):
+        con = self._con
+
+        class _Tx:
+            def __enter__(self_inner):
+                con.execute("BEGIN")
+
+            def __exit__(self_inner, exc_type, *_):
+                con.execute("ROLLBACK" if exc_type else "COMMIT")
+
+        return _Tx()
+
+    # ------------------------------------------------------------------
+    # Boyutlar
+    # ------------------------------------------------------------------
+
+    def dimensions(self) -> list[dict]:
+        dims = self._con.execute("SELECT id, name FROM hs_dimensions ORDER BY sort_order").fetchall()
+        return [{"name": name, "members": self.members(name)} for _, name in dims]
+
+    def add_dimension(self, name: str, members: Sequence[str] = ()) -> None:
+        """Yeni boyut ekler.
+
+        Dosyada hucre varsa, mevcut hucreler ilk elemana yerlesir (Improv gibi).
+        Bu yuzden o durumda en az bir eleman verilmelidir.
+        """
+        name = name.strip()
+        if not name:
+            raise HyperFileError("Boyut adi bos olamaz")
+        exists = self._con.execute(
+            "SELECT 1 FROM hs_dimensions WHERE lower(name) = lower(?)", [name]
+        ).fetchone()
+        if exists:
+            raise HyperFileError(f"Bu isimde bir boyut zaten var: {name}")
+        if self._cell_count() > 0 and not members:
+            raise HyperFileError(
+                "Dosyada veri var: yeni boyutun en az bir elemani olmali; mevcut veriler o elemana yerlesir"
+            )
+        with self._transaction():
+            dim_id = self._next_id()
+            order = self._con.execute("SELECT coalesce(max(sort_order), 0) + 1 FROM hs_dimensions").fetchone()[0]
+            self._con.execute("INSERT INTO hs_dimensions VALUES (?, ?, ?)", [dim_id, name, order])
+            first_member_id = None
+            for m in members:
+                mid = self._insert_member(dim_id, m)
+                if first_member_id is None:
+                    first_member_id = mid
+            self._con.execute(f"ALTER TABLE hs_cells ADD COLUMN d_{dim_id} INTEGER")
+            if first_member_id is not None:
+                self._con.execute(f"UPDATE hs_cells SET d_{dim_id} = ?", [first_member_id])
+
+    def rename_dimension(self, old: str, new: str) -> None:
+        dim_id = self._dim_id(old)
+        new = new.strip()
+        if not new:
+            raise HyperFileError("Boyut adi bos olamaz")
+        clash = self._con.execute(
+            "SELECT 1 FROM hs_dimensions WHERE lower(name) = lower(?) AND id <> ?", [new, dim_id]
+        ).fetchone()
+        if clash:
+            raise HyperFileError(f"Bu isimde bir boyut zaten var: {new}")
+        self._con.execute("UPDATE hs_dimensions SET name = ? WHERE id = ?", [new, dim_id])
+
+    def delete_dimension(self, name: str, keep_member: str | None = None) -> None:
+        """Boyutu siler.
+
+        Dosyada veri varsa hangi elemanin verisinin kalacagi soylenmeli
+        (keep_member). Diger elemanlarin hucreleri silinir.
+        """
+        dim_id = self._dim_id(name)
+        if self._cell_count() > 0 and keep_member is None:
+            raise HyperFileError("Dosyada veri var: hangi elemanin verisinin kalacagini secmelisiniz (keep_member)")
+        with self._transaction():
+            if keep_member is not None:
+                keep_id = self._member_id(dim_id, keep_member)
+                self._con.execute(f"DELETE FROM hs_cells WHERE d_{dim_id} IS DISTINCT FROM ?", [keep_id])
+            self._con.execute(f"ALTER TABLE hs_cells DROP COLUMN d_{dim_id}")
+            self._con.execute("DELETE FROM hs_members WHERE dimension_id = ?", [dim_id])
+            self._con.execute("DELETE FROM hs_dimensions WHERE id = ?", [dim_id])
+
+    # ------------------------------------------------------------------
+    # Elemanlar
+    # ------------------------------------------------------------------
+
+    def members(self, dimension: str) -> list[str]:
+        dim_id = self._dim_id(dimension)
+        rows = self._con.execute(
+            "SELECT name FROM hs_members WHERE dimension_id = ? ORDER BY sort_order", [dim_id]
+        ).fetchall()
+        return [r[0] for r in rows]
+
+    def _insert_member(self, dim_id: int, name: str) -> int:
+        name = name.strip()
+        if not name:
+            raise HyperFileError("Eleman adi bos olamaz")
+        clash = self._con.execute(
+            "SELECT 1 FROM hs_members WHERE dimension_id = ? AND lower(name) = lower(?)", [dim_id, name]
+        ).fetchone()
+        if clash:
+            raise HyperFileError(f"Bu boyutta ayni isimde eleman zaten var: {name}")
+        mid = self._next_id()
+        order = self._con.execute(
+            "SELECT coalesce(max(sort_order), 0) + 1 FROM hs_members WHERE dimension_id = ?", [dim_id]
+        ).fetchone()[0]
+        self._con.execute("INSERT INTO hs_members VALUES (?, ?, ?, ?)", [mid, dim_id, name, order])
+        return mid
+
+    def add_member(self, dimension: str, name: str) -> None:
+        self._insert_member(self._dim_id(dimension), name)
+
+    def rename_member(self, dimension: str, old: str, new: str) -> None:
+        dim_id = self._dim_id(dimension)
+        mid = self._member_id(dim_id, old)
+        new = new.strip()
+        if not new:
+            raise HyperFileError("Eleman adi bos olamaz")
+        clash = self._con.execute(
+            "SELECT 1 FROM hs_members WHERE dimension_id = ? AND lower(name) = lower(?) AND id <> ?",
+            [dim_id, new, mid],
+        ).fetchone()
+        if clash:
+            raise HyperFileError(f"Bu boyutta ayni isimde eleman zaten var: {new}")
+        self._con.execute("UPDATE hs_members SET name = ? WHERE id = ?", [new, mid])
+
+    def delete_member(self, dimension: str, name: str) -> None:
+        """Elemani ve ona ait tum hucreleri her yerden siler."""
+        dim_id = self._dim_id(dimension)
+        mid = self._member_id(dim_id, name)
+        with self._transaction():
+            self._con.execute(f"DELETE FROM hs_cells WHERE d_{dim_id} = ?", [mid])
+            self._con.execute("DELETE FROM hs_members WHERE id = ?", [mid])
+
+    # ------------------------------------------------------------------
+    # Hucreler
+    # ------------------------------------------------------------------
+
+    def set_cell(self, coords: Mapping[str, str], value: float | None) -> None:
+        """Hucreye deger yazar. value=None hucreyi bosaltir (0 yazmaz)."""
+        self.set_cells([(coords, value)])
+
+    def set_cells(self, cells: Iterable[tuple[Mapping[str, str], float | None]]) -> int:
+        """Toplu yazma (Excel aktarimi, yapistirma). Yazilan hucre sayisini dondurur.
+
+        Ayni hucre girdide birden fazla kez varsa sonuncusu gecerlidir.
+        value=None olan hucreler bosaltilir.
+        """
+        dims = self._con.execute("SELECT id, name FROM hs_dimensions ORDER BY sort_order").fetchall()
+        if not dims:
+            raise HyperFileError("Once en az bir boyut eklemelisiniz")
+        dim_by_name = {name.lower(): (did, name) for did, name in dims}
+        members: dict[int, dict[str, int]] = {did: {} for did, _ in dims}
+        for mid, did, mname in self._con.execute("SELECT id, dimension_id, name FROM hs_members").fetchall():
+            members[did][mname.lower()] = mid
+
+        dim_ids = [did for did, _ in dims]
+        columns: dict[int, list[int]] = {did: [] for did in dim_ids}
+        values: list[float] = []
+        for coords, value in cells:
+            seen = set()
+            for dim_name, member_name in coords.items():
+                hit = dim_by_name.get(str(dim_name).lower())
+                if hit is None:
+                    raise HyperFileError(f"Boyut bulunamadi: {dim_name}")
+                did, real_name = hit
+                mid = members[did].get(str(member_name).lower())
+                if mid is None:
+                    raise HyperFileError(f"'{real_name}' boyutunda eleman bulunamadi: {member_name}")
+                columns[did].append(mid)
+                seen.add(did)
+            if len(seen) != len(dim_ids):
+                missing = sorted(name for did, name in dims if did not in seen)
+                raise HyperFileError(f"Hucre icin eksik boyut: {', '.join(missing)}")
+            values.append(np.nan if value is None else float(value))
+
+        if not values:
+            return 0
+        incoming = {f"d_{did}": np.array(columns[did], dtype=np.int32) for did in dim_ids}
+        incoming["value"] = np.array(values, dtype=np.float64)
+        incoming["seq"] = np.arange(len(values), dtype=np.int64)
+
+        cols = [f"d_{did}" for did in dim_ids]
+        col_list = ", ".join(cols)
+        with self._transaction():
+            self._con.register("hs_incoming_raw", incoming)
+            try:
+                # NaN = bosalt (None). Ayni hucre birden fazla kez geldiyse sonuncusu kalir.
+                self._con.execute(
+                    f"CREATE TEMP TABLE hs_incoming AS"
+                    f" SELECT {col_list}, CASE WHEN isnan(value) THEN NULL ELSE value END AS value"
+                    f" FROM hs_incoming_raw"
+                    f" QUALIFY row_number() OVER (PARTITION BY {col_list} ORDER BY seq DESC) = 1"
+                )
+                match = " AND ".join(f"hs_cells.{c} = i.{c}" for c in cols)
+                self._con.execute(f"DELETE FROM hs_cells USING hs_incoming i WHERE {match}")
+                self._con.execute(
+                    f"INSERT INTO hs_cells ({col_list}, value)"
+                    f" SELECT {col_list}, value FROM hs_incoming WHERE value IS NOT NULL"
+                )
+            finally:
+                self._con.unregister("hs_incoming_raw")
+                self._con.execute("DROP TABLE IF EXISTS hs_incoming")
+        return len(values)
+
+    def get_cell(self, coords: Mapping[str, str]) -> float | None:
+        ids = self._coords_to_ids(coords)
+        where = " AND ".join(f"d_{d} = ?" for d in ids)
+        row = self._con.execute(f"SELECT value FROM hs_cells WHERE {where}", list(ids.values())).fetchone()
+        return None if row is None else row[0]
+
+    # ------------------------------------------------------------------
+    # Pivot sorgusu
+    # ------------------------------------------------------------------
+
+    def pivot(
+        self,
+        rows: Sequence[str],
+        columns: Sequence[str] = (),
+        filters: Mapping[str, str | Sequence[str]] | None = None,
+    ) -> dict:
+        """Satir/sutun boyutlarina gore toplam tablosu.
+
+        rows, columns: boyut adlari. Kullanilmayan boyutlar toplanir,
+        filters ile belli elemanlara daraltilabilir.
+        Veri olmayan hucreler None'dur (0 degil).
+
+        Donus:
+          {"row_headers": [[...], ...], "column_headers": [[...], ...],
+           "values": [[...], ...]}
+        """
+        filters = filters or {}
+        used = list(rows) + list(columns)
+        if len({u.lower() for u in used}) != len(used):
+            raise HyperFileError("Bir boyut hem satirda hem sutunda olamaz")
+
+        row_ids = [self._dim_id(r) for r in rows]
+        col_ids = [self._dim_id(c) for c in columns]
+
+        where, params = [], []
+        for dim_name, wanted in filters.items():
+            dim_id = self._dim_id(dim_name)
+            names = [wanted] if isinstance(wanted, str) else list(wanted)
+            mids = [self._member_id(dim_id, n) for n in names]
+            where.append(f"d_{dim_id} IN ({', '.join('?' * len(mids))})")
+            params += mids
+        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+
+        group_cols = [f"d_{d}" for d in row_ids + col_ids]
+        select = ", ".join(group_cols + ["sum(value)"]) if group_cols else "sum(value)"
+        group = f"GROUP BY {', '.join(group_cols)}" if group_cols else ""
+        result = self._con.execute(f"SELECT {select} FROM hs_cells {where_sql} {group}", params).fetchall()
+
+        def axis(dim_ids: list[int]) -> list[tuple]:
+            """Eksen basliklari: elemanlarin tum kombinasyonlari, sirali."""
+            combos: list[tuple] = [()]
+            for d in dim_ids:
+                filt = None
+                for fname, wanted in filters.items():
+                    if self._dim_id(fname) == d:
+                        filt = {self._member_id(d, n) for n in ([wanted] if isinstance(wanted, str) else wanted)}
+                ms = self._con.execute(
+                    "SELECT id, name FROM hs_members WHERE dimension_id = ? ORDER BY sort_order", [d]
+                ).fetchall()
+                ms = [m for m in ms if filt is None or m[0] in filt]
+                combos = [c + (m,) for c in combos for m in ms]
+            return combos
+
+        row_axis = axis(row_ids)
+        col_axis = axis(col_ids)
+        nr = len(row_ids)
+        lookup = {tuple(r[:-1]): r[-1] for r in result}
+        values = [
+            [lookup.get(tuple(m[0] for m in ra) + tuple(m[0] for m in ca)) for ca in col_axis]
+            for ra in row_axis
+        ]
+        return {
+            "row_headers": [[m[1] for m in ra] for ra in row_axis],
+            "column_headers": [[m[1] for m in ca] for ca in col_axis],
+            "values": values,
+        }
