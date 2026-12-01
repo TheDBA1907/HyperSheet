@@ -10,6 +10,7 @@ Uc noktalar (/api/v1/hyper):
   POST /files/{name}/formulas   Formul ekle / guncelle (Kâr = Gelir - Gider)
   DELETE /files/{name}/formulas Formulu sil
   PUT  /files/{name}/formats    Bicimler (hizalama): olcuye / boyuta bagli
+  PUT  /files/{name}/layout     Pivot duzeni (satir / sutun / filtre), dosyayla birlikte saklanir
 """
 
 from __future__ import annotations
@@ -163,6 +164,7 @@ def file_model(name: str):
             "measure_dimension": f.get_meta("measure_dimension"),
             "formulas": f.formulas(),
             "formats": json.loads(f.get_meta("formats") or "{}"),
+            "layout": json.loads(f.get_meta("layout") or "null"),
             "source_file": f.get_meta("source_file"),
             "source_sheet": f.get_meta("source_sheet"),
         }
@@ -298,5 +300,31 @@ def save_formats(name: str, req: FormatsRequest):
         try:
             f.set_meta("formats", data)
             return json.loads(data)
+        finally:
+            f.close()
+
+
+class LayoutRequest(BaseModel):
+    rows: list[str] = []
+    columns: list[str] = []
+    filterDims: list[str] = []
+    filters: dict[str, list[str]] = {}
+
+
+@router.put("/files/{name}/layout")
+def save_layout(name: str, req: LayoutRequest):
+    data = json.dumps(req.model_dump(), ensure_ascii=False)
+    if len(data) > 200_000:
+        raise HTTPException(400, "Düzen çok büyük")
+    with _WRITE_LOCK:
+        f = _open(name)
+        try:
+            known = {d["name"] for d in f.dimensions()}
+            used = set(req.rows) | set(req.columns) | set(req.filterDims) | set(req.filters)
+            unknown = used - known
+            if unknown:
+                raise HTTPException(400, f"Bilinmeyen boyut: {', '.join(sorted(unknown))}")
+            f.set_meta("layout", data)
+            return {"saved": True}
         finally:
             f.close()

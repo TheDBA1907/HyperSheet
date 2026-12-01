@@ -152,3 +152,14 @@ def test_formats_api(client):
     assert client.get("/api/v1/hyper/files/test/model").json()["formats"] == body
     bad = client.put("/api/v1/hyper/files/test/formats", json={"dims": {"Bölge": "justify"}})
     assert bad.status_code == 400
+
+
+def test_layout_is_saved_with_the_file(client):
+    import_file(client)
+    assert client.get("/api/v1/hyper/files/test/model").json()["layout"] is None
+    layout = {"rows": ["Senaryo"], "columns": ["Ölçü"], "filterDims": ["Bölge"], "filters": {"Bölge": ["Ege"]}}
+    r = client.put("/api/v1/hyper/files/test/layout", json=layout)
+    assert r.status_code == 200
+    assert client.get("/api/v1/hyper/files/test/model").json()["layout"] == layout
+    bad = client.put("/api/v1/hyper/files/test/layout", json={"rows": ["Yok"]})
+    assert bad.status_code == 400 and "Bilinmeyen boyut" in bad.json()["detail"]

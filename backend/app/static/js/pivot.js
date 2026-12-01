@@ -37,6 +37,7 @@ document.addEventListener("DOMContentLoaded", function () {
     hsSetupContextMenuClipboard();
     hsSetupAlignment();
     hsSetupSelectAll();
+    hsSetupSaving();
     hsRefreshFileList();
 });
 
@@ -52,8 +53,28 @@ function hsEscape(value) {
         .replaceAll('"', "&quot;");
 }
 
+function hsIsWrite(url, options) {
+    const method = (options && options.method) || "GET";
+    return method !== "GET" && !url.includes("/pivot") && !url.includes("/import/preview");
+}
+
 async function hsFetchJson(url, options) {
-    const response = await fetch(url, options);
+    const isWrite = hsIsWrite(url, options);
+    if (isWrite) {
+        hsSaveStarted();
+    }
+    let response;
+    try {
+        response = await fetch(url, options);
+    } catch (error) {
+        if (isWrite) {
+            hsSaveFinished(false);
+        }
+        throw new Error("Cannot reach the HyperSheet server");
+    }
+    if (isWrite) {
+        hsSaveFinished(response.ok);
+    }
     let body = null;
     try {
         body = await response.json();
@@ -110,18 +131,51 @@ async function hsOpenFile(name) {
         hsState.file = name;
         hsState.model = model;
         hsState.history = [];
-        hsState.layout = hsDefaultLayout(model);
+        hsState.layout = hsSanitizeLayout(model.layout, model) || hsDefaultLayout(model);
         window.hsPivotMode = true;
         document.querySelector("#pivotZones").hidden = false;
         document.querySelector("#hyperFileSelect").value = name;
         if (typeof setPageTitle === "function") {
             setPageTitle(name);
         }
+        hsSave.failed = false;
+        hsShowSaveStatus();
         hsRenderPanels();
         await hsRunPivot();
     } catch (error) {
         hsShowMessage(`Could not open file: ${error.message}`, true);
     }
+}
+
+// A saved layout may mention dimensions or items that no longer exist: keep the rest
+function hsSanitizeLayout(layout, model) {
+    if (!layout || typeof layout !== "object") {
+        return null;
+    }
+    const members = {};
+    model.dimensions.forEach(d => { members[d.name] = new Set(d.members); });
+    const valid = name => Object.prototype.hasOwnProperty.call(members, name);
+    const seen = new Set();
+    const pick = list => (Array.isArray(list) ? list : []).filter(d => valid(d) && !seen.has(d) && seen.add(d));
+    const clean = {
+        rows: pick(layout.rows),
+        columns: pick(layout.columns),
+        filterDims: pick(layout.filterDims),
+        filters: {},
+    };
+    for (const [dim, list] of Object.entries(layout.filters || {})) {
+        if (!valid(dim) || !Array.isArray(list)) {
+            continue;
+        }
+        const kept = list.filter(m => members[dim].has(m));
+        if (kept.length) {
+            clean.filters[dim] = kept;
+        }
+    }
+    if (clean.rows.length === 0 && clean.columns.length === 0) {
+        return null; // nothing usable left
+    }
+    return clean;
 }
 
 function hsDefaultLayout(model) {
@@ -306,18 +360,8 @@ async function hsReloadModel() {
     // Reload dimensions/formulas but keep the user's layout
     const model = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/model`);
     hsState.model = model;
-    const valid = new Set(model.dimensions.map(d => d.name));
-    const l = hsState.layout;
-    l.rows = l.rows.filter(d => valid.has(d));
-    l.columns = l.columns.filter(d => valid.has(d));
-    l.filterDims = l.filterDims.filter(d => valid.has(d));
-    for (const [dim, members] of Object.entries(l.filters)) {
-        const existing = new Set(hsMembers(dim));
-        l.filters[dim] = members.filter(m => existing.has(m));
-        if (!valid.has(dim) || l.filters[dim].length === 0) {
-            delete l.filters[dim];
-        }
-    }
+    hsState.layout = hsSanitizeLayout(hsState.layout, model) || hsDefaultLayout(model);
+    hsScheduleLayoutSave();
     hsRenderPanels();
     await hsRunPivot();
 }
@@ -471,6 +515,7 @@ function hsChangeLayout(mutator) {
     hsState.layout = next;
     hsRenderPanels();
     hsRunPivot();
+    hsScheduleLayoutSave();
 }
 
 function hsUndoLayout() {
@@ -480,6 +525,7 @@ function hsUndoLayout() {
     hsState.layout = hsState.history.pop();
     hsRenderPanels();
     hsRunPivot();
+    hsScheduleLayoutSave();
 }
 
 // ---------------------------------------------------------------------------
@@ -1328,6 +1374,115 @@ function hsSetupSelectAll() {
         event.preventDefault();
         hsSelectAll();
     }, true);
+}
+
+// ---------------------------------------------------------------------------
+// Saving
+//
+// Everything is saved to the .hyper file as you work: cell values, formulas,
+// alignment and (since now) the pivot layout. The status at the top right
+// says so; the Save button / Ctrl+S just makes sure nothing is pending.
+// ---------------------------------------------------------------------------
+
+const hsSave = { pending: 0, failed: false, layoutTimer: null };
+
+function hsShowSaveStatus() {
+    const el = document.querySelector("#saveStatus");
+    if (!el) {
+        return;
+    }
+    el.classList.remove("saved", "saving", "error");
+    if (!hsState.file) {
+        el.textContent = "";
+    } else if (hsSave.pending > 0 || hsSave.layoutTimer) {
+        el.textContent = "Saving…";
+        el.classList.add("saving");
+    } else if (hsSave.failed) {
+        el.textContent = "Not saved";
+        el.classList.add("error");
+    } else {
+        el.textContent = "All changes saved ✓";
+        el.classList.add("saved");
+    }
+}
+
+function hsSaveStarted() {
+    hsSave.pending += 1;
+    hsShowSaveStatus();
+}
+
+function hsSaveFinished(ok) {
+    hsSave.pending = Math.max(0, hsSave.pending - 1);
+    hsSave.failed = !ok;
+    hsShowSaveStatus();
+}
+
+async function hsSaveLayoutNow() {
+    if (hsSave.layoutTimer) {
+        clearTimeout(hsSave.layoutTimer);
+        hsSave.layoutTimer = null;
+    }
+    if (!hsState.file || !hsState.layout) {
+        return;
+    }
+    try {
+        await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/layout`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(hsState.layout),
+        });
+    } catch (error) {
+        hsShowMessage(`Layout not saved: ${error.message}`, true);
+    }
+}
+
+function hsScheduleLayoutSave() {
+    if (!hsState.file) {
+        return;
+    }
+    if (hsSave.layoutTimer) {
+        clearTimeout(hsSave.layoutTimer);
+    }
+    hsSave.layoutTimer = setTimeout(hsSaveLayoutNow, 400);
+    hsShowSaveStatus();
+}
+
+async function hsSaveAll() {
+    if (!hsState.file) {
+        hsShowMessage("Open or import a file first. The blank sheet cannot be saved yet.", true);
+        return;
+    }
+    await hsSaveLayoutNow();
+    // wait for writes still on their way
+    for (let i = 0; i < 50 && hsSave.pending > 0; i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    hsShowSaveStatus();
+    if (hsSave.failed) {
+        hsShowMessage("Some changes could not be saved. Check the message above and try again.", true);
+    } else {
+        hsShowMessage(`Saved: ${hsState.file}. Changes are also saved automatically as you work.`, false);
+    }
+}
+
+function hsSetupSaving() {
+    const button = document.querySelector("#saveButton");
+    if (button) {
+        button.addEventListener("click", hsSaveAll);
+    }
+    document.addEventListener("keydown", event => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+            event.preventDefault(); // not the browser's "save page" dialog
+            hsSaveAll();
+        }
+    });
+    window.addEventListener("beforeunload", event => {
+        if (hsSave.pending > 0 || hsSave.layoutTimer) {
+            hsSaveLayoutNow();
+            event.preventDefault();
+            event.returnValue = "";
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
