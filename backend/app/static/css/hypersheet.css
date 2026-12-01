@@ -748,3 +748,37 @@ th {
     pointer-events: none;
     user-select: none;
 }
+
+/* Slightly smaller type for the app chrome */
+body {
+    font-size: 14px;
+}
+
+.logo {
+    font-size: 20px;
+}
+
+.title {
+    font-size: 17px;
+}
+
+.menu {
+    font-size: 14px;
+}
+
+.btn {
+    font-size: 12.5px;
+    padding: 6px 11px;
+}
+
+.sidebar h3,
+.rightbar h3 {
+    font-size: 15px;
+    margin: 14px 0 10px;
+}
+
+.dim-chip,
+.zone-chip,
+.measure-item {
+    font-size: 12px;
+}
