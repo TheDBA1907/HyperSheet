@@ -954,32 +954,68 @@ function hsSetupContextMenuClipboard() {
     hide();
 
     gridElement.addEventListener("contextmenu", event => {
-        const cellEl = event.target.closest && event.target.closest(".ag-cell");
-        const rowEl = cellEl && cellEl.closest(".ag-row");
-        if (!cellEl || !rowEl) {
+        if (!event.target.closest) {
             return;
         }
-        const rowIndex = Number(rowEl.getAttribute("row-index"));
-        const colId = cellEl.getAttribute("col-id");
-        if (Number.isNaN(rowIndex) || !colId || colId === "rowNumber") {
+        const bounds = typeof getSelectionBounds === "function" ? getSelectionBounds() : null;
+        const columns = hsDataColumns();
+        const lastCol = columns.length - 1;
+        const rowCount = gridApi.getDisplayedRowCount();
+        const wholeRows = bounds && bounds.firstColumn === 0 && bounds.lastColumn === lastCol;
+        const wholeCols = bounds && bounds.firstRow === 0 && bounds.lastRow === rowCount - 1;
+
+        const header = event.target.closest(".ag-header-cell[col-id]");
+        const cellEl = event.target.closest(".ag-cell");
+        const rowEl = cellEl && cellEl.closest(".ag-row");
+
+        if (header) {
+            const colId = header.getAttribute("col-id");
+            if (colId === "rowNumber") {
+                // the corner: whole table
+                if (!(wholeRows && wholeCols)) {
+                    hsSelectAll();
+                }
+            } else {
+                // a column header: that column, unless it is already in a whole-column selection
+                const colIndex = columns.findIndex(c => c.getColId() === colId);
+                const inside = wholeCols && colIndex >= bounds.firstColumn && colIndex <= bounds.lastColumn;
+                if (!inside) {
+                    hsSelectColumns(colId, colId);
+                }
+            }
+        } else if (cellEl && rowEl) {
+            const rowIndex = Number(rowEl.getAttribute("row-index"));
+            const colId = cellEl.getAttribute("col-id");
+            if (Number.isNaN(rowIndex) || !colId) {
+                return;
+            }
+            if (colId === "rowNumber") {
+                // a row number: that row, unless it is already in a whole-row selection
+                const inside = wholeRows && rowIndex >= bounds.firstRow && rowIndex <= bounds.lastRow;
+                if (!inside) {
+                    hsSelectRows(rowIndex, rowIndex);
+                }
+            } else {
+                // a cell: like Excel, right-clicking outside the selection selects that cell
+                const colIndex = columns.findIndex(c => c.getColId() === colId);
+                const inside = bounds && rowIndex >= bounds.firstRow && rowIndex <= bounds.lastRow &&
+                    colIndex >= bounds.firstColumn && colIndex <= bounds.lastColumn;
+                if (!inside) {
+                    hsSetSelection(rowIndex, colId, rowIndex, colId);
+                }
+            }
+        } else {
             return;
         }
 
-        // Like Excel: right-clicking outside the selection selects that cell
-        const bounds = typeof getSelectionBounds === "function" ? getSelectionBounds() : null;
-        const columns = gridApi.getAllDisplayedColumns().filter(c => c.getColId() !== "rowNumber");
-        const colIndex = columns.findIndex(c => c.getColId() === colId);
-        const inside = bounds && rowIndex >= bounds.firstRow && rowIndex <= bounds.lastRow &&
-            colIndex >= bounds.firstColumn && colIndex <= bounds.lastColumn;
-        if (!inside) {
-            selectionStartCell = { rowIndex, columnId: colId };
-            selectionEndCell = { rowIndex, columnId: colId };
-            if (typeof refreshCellSelection === "function") {
-                refreshCellSelection();
-            }
+        // Paste starts at the top-left of the selection, like Excel
+        const sel = getSelectionBounds();
+        if (!sel) {
+            return;
         }
-        gridApi.setFocusedCell(rowIndex, colId);
-        restoreCell = { rowIndex, colId };
+        const anchorCol = sel.displayedColumns[sel.firstColumn].getColId();
+        gridApi.setFocusedCell(sel.firstRow, anchorCol);
+        restoreCell = { rowIndex: sel.firstRow, colId: anchorCol };
 
         // Invisible textarea under the mouse, holding the selection for "Copy"
         const text = typeof buildSelectedCellsClipboardText === "function"
