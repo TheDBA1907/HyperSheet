@@ -6,7 +6,7 @@
 
     <title>HyperSheet</title>
 
-    <link rel="stylesheet" href="/static/css/hypersheet.css">
+    <link rel="stylesheet" href="{{ asset('css/hypersheet.css') }}">
 
     <script src="https://cdn.jsdelivr.net/npm/ag-grid-community/dist/ag-grid-community.min.js"></script>
 </head>
@@ -76,7 +76,7 @@
 
     <main class="content">
 
-        <div class="formula-bar not-ready">
+        <div class="formula-bar">
 
             <input
                 id="cellAddress"
@@ -174,8 +174,8 @@
     </div>
 </div>
 
-<script src="/static/js/hypersheet.js"></script>
-<script src="/static/js/pivot.js"></script>
+<script src="{{ asset('js/hypersheet.js') }}"></script>
+<script src="{{ asset('js/pivot.js') }}"></script>
 
 </body>
 </html>

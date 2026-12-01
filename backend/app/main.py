@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -16,6 +18,20 @@ app.mount("/static", StaticFiles(directory="app/static"), name="static")
 
 # HTML templates
 templates = Jinja2Templates(directory="app/templates")
+
+STATIC_DIR = Path("app/static")
+
+
+def asset(path: str) -> str:
+    """Static file URL with its modification time, so browsers never use an old copy."""
+    try:
+        version = int((STATIC_DIR / path).stat().st_mtime)
+    except OSError:
+        version = 0
+    return f"/static/{path}?v={version}"
+
+
+templates.env.globals["asset"] = asset
 
 # API routers
 app.include_router(system_router, prefix="/api/v1")

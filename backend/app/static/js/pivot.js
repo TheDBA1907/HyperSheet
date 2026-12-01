@@ -29,7 +29,11 @@ document.addEventListener("DOMContentLoaded", function () {
     document.querySelector("#undoLayoutButton").addEventListener("click", hsUndoLayout);
     if (typeof gridApi !== "undefined" && gridApi) {
         gridApi.addEventListener("cellValueChanged", hsOnCellValueChanged);
+        gridApi.addEventListener("cellValueChanged", () => hsUpdateFormulaBar());
+        gridApi.addEventListener("cellFocused", () => hsUpdateFormulaBar());
+        gridApi.addEventListener("rowDataUpdated", () => hsUpdateFormulaBar());
     }
+    hsSetupFormulaBar();
     hsRefreshFileList();
 });
 
@@ -529,6 +533,56 @@ function hsOnCellValueChanged(event) {
     hsWriteCell(event.node, field, event.newValue, event.oldValue);
 }
 
+// Called from hypersheet.js when a block is pasted (Ctrl+V) in pivot mode.
+// Text is tab/newline separated, as Excel copies it.
+window.hsPasteText = async function (text) {
+    if (!hsState.writable) {
+        hsShowMessage("This view is read-only: some dimensions are added together.", true);
+        return;
+    }
+    const focused = gridApi.getFocusedCell();
+    const valueColumns = gridApi.getAllDisplayedColumns()
+        .filter(c => (c.getColDef().field || "").startsWith("c"));
+    const startCol = focused ? valueColumns.findIndex(c => c.getColId() === focused.column.getColId()) : -1;
+    if (startCol < 0) {
+        hsShowMessage("Select a number cell first, then paste.", true);
+        return;
+    }
+
+    const lines = text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+    const rowCount = gridApi.getDisplayedRowCount();
+    const cells = [];
+    let skipped = 0;
+    lines.forEach((line, r) => {
+        line.split("\t").forEach((raw, c) => {
+            const rowIndex = focused.rowIndex + r;
+            const column = valueColumns[startCol + c];
+            if (rowIndex >= rowCount || !column) {
+                skipped += 1;
+                return;
+            }
+            const node = gridApi.getDisplayedRowAtIndex(rowIndex);
+            cells.push({ coords: hsCellCoords(node.data._r, column.getColDef().field), value: raw.trim() });
+        });
+    });
+    if (cells.length === 0) {
+        return;
+    }
+    try {
+        await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/cells`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cells }),
+        });
+        await hsRunPivot();
+        gridApi.setFocusedCell(focused.rowIndex, focused.column.getColId());
+        const extra = skipped ? ` · ${skipped} values were outside the table and skipped` : "";
+        hsShowMessage(`Pasted ${cells.length} cells${extra}`, false);
+    } catch (error) {
+        hsShowMessage(`Nothing pasted: ${error.message}`, true);
+    }
+};
+
 // Called from hypersheet.js when Delete / Backspace is pressed in pivot mode
 window.hsClearFocused = function () {
     if (!hsState.writable) {
@@ -548,6 +602,114 @@ window.hsClearFocused = function () {
     hsSetCellSilently(node, field, null);
     hsWriteCell(node, field, null, oldValue);
 };
+
+// ---------------------------------------------------------------------------
+// Formula bar (shows / edits the focused cell, like Excel)
+// ---------------------------------------------------------------------------
+
+const hsPlainNumber = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 10, useGrouping: false });
+
+function hsColumnLetter(index) {
+    let name = "";
+    let n = index + 1;
+    while (n > 0) {
+        const rem = (n - 1) % 26;
+        name = String.fromCharCode(65 + rem) + name;
+        n = Math.floor((n - 1) / 26);
+    }
+    return name;
+}
+
+function hsFocusedInfo() {
+    const focused = gridApi && gridApi.getFocusedCell();
+    if (!focused || !focused.column) {
+        return null;
+    }
+    const colDef = focused.column.getColDef();
+    const columns = gridApi.getAllDisplayedColumns().filter(c => c.getColId() !== "rowNumber");
+    const index = columns.findIndex(c => c.getColId() === focused.column.getColId());
+    const node = gridApi.getDisplayedRowAtIndex(focused.rowIndex);
+    if (!node || index < 0) {
+        return null;
+    }
+    const field = colDef.field || focused.column.getColId();
+    const isPivotValue = Boolean(window.hsPivotMode && field.startsWith("c"));
+    const editable = window.hsPivotMode ? (isPivotValue && hsState.writable) : colDef.editable !== false;
+    return {
+        node,
+        field,
+        colId: focused.column.getColId(),
+        rowIndex: focused.rowIndex,
+        address: `${hsColumnLetter(index)}${focused.rowIndex + 1}`,
+        value: node.data ? node.data[field] : "",
+        isPivotValue,
+        editable,
+    };
+}
+
+function hsUpdateFormulaBar() {
+    const address = document.querySelector("#cellAddress");
+    const input = document.querySelector("#formulaInput");
+    if (!address || !input || document.activeElement === input) {
+        return;
+    }
+    const info = hsFocusedInfo();
+    if (!info) {
+        address.value = "";
+        input.value = "";
+        return;
+    }
+    address.value = info.address;
+    address.title = info.isPivotValue ? Object.values(hsCellCoords(info.node.data._r, info.field)).join(" / ") : "";
+    const v = info.value;
+    input.value = v === null || v === undefined ? "" : (typeof v === "number" ? hsPlainNumber.format(v) : String(v));
+    input.readOnly = !info.editable;
+    input.title = info.editable ? "" : (window.hsPivotMode ? "Read-only cell" : "");
+}
+
+function hsApplyFormulaBar() {
+    const input = document.querySelector("#formulaInput");
+    const info = hsFocusedInfo();
+    if (!info || !info.editable) {
+        return;
+    }
+    const oldValue = info.value;
+    if (info.isPivotValue) {
+        hsSetCellSilently(info.node, info.field, input.value);
+        hsWriteCell(info.node, info.field, input.value, oldValue).then(hsUpdateFormulaBar);
+    } else {
+        info.node.setDataValue(info.colId, input.value);
+    }
+    gridApi.setFocusedCell(info.rowIndex, info.colId);
+}
+
+function hsSetupFormulaBar() {
+    const input = document.querySelector("#formulaInput");
+    const apply = document.querySelector("#applyFormulaButton");
+    if (!input || !apply) {
+        return;
+    }
+    input.addEventListener("keydown", event => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            hsApplyFormulaBar();
+            input.blur();
+            hsUpdateFormulaBar();
+        } else if (event.key === "Escape") {
+            event.preventDefault();
+            input.blur();
+            hsUpdateFormulaBar();
+            const info = hsFocusedInfo();
+            if (info) {
+                gridApi.setFocusedCell(info.rowIndex, info.colId);
+            }
+        }
+    });
+    apply.addEventListener("click", () => {
+        hsApplyFormulaBar();
+        hsUpdateFormulaBar();
+    });
+}
 
 // ---------------------------------------------------------------------------
 // Import dialog

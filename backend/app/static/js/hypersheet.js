@@ -68,7 +68,12 @@ gridElement.addEventListener(
     true
 );
 
-// Copy / cut / paste are handled in handleClipboardKeyDown (Ctrl+C / Ctrl+X / Ctrl+V).
+// Copy / cut are handled in handleClipboardKeyDown (Ctrl+C / Ctrl+X).
+gridElement.addEventListener(
+    "paste",
+    handleNativePaste,
+    true
+);
 
 document.addEventListener(
     "mouseup",
@@ -959,8 +964,9 @@ function handleClipboardKeyDown(event) {
     }
 
     if (controlPressed && key === "v") {
-        event.preventDefault();
-        pasteIntoSelectedCell();
+        // Let the browser fire a native "paste" event (handleNativePaste).
+        // navigator.clipboard.readText() only works on https/localhost,
+        // the paste event works everywhere (e.g. http://192.168.x.x).
         return;
     }
 
@@ -1136,6 +1142,29 @@ function fallbackCopyText(text) {
     document.execCommand("copy");
 
     document.body.removeChild(textArea);
+}
+
+function handleNativePaste(event) {
+    if (isTextEditorTarget(event.target)) {
+        return; // pasting inside a cell editor: let the browser do it
+    }
+
+    const text = event.clipboardData
+        ? event.clipboardData.getData("text/plain")
+        : "";
+
+    event.preventDefault();
+
+    if (!text) {
+        return;
+    }
+
+    if (window.hsPivotMode && window.hsPasteText) {
+        window.hsPasteText(text);
+        return;
+    }
+
+    pasteClipboardText(text);
 }
 
 async function pasteIntoSelectedCell() {
