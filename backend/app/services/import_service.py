@@ -1,0 +1,305 @@
+"""Excel -> HyperSheet (.hyper) aktarimi.
+
+Akis:
+  1. preview(): Excel'i okur, her sutun icin rol tahmini yapar
+     (dimension / measure / ignore) ve ornek degerler dondurur.
+  2. Kullanici rolleri onaylar ya da duzeltir.
+  3. import_to_hyper(): Veriyi .hyper dosyasina yazar.
+     - Boyut sutunlari -> boyutlar (elemanlar = sutundaki farkli degerler)
+     - Olcu sutunlari  -> "Olcu" boyutunun elemanlari
+     - Ayni boyut kombinasyonu birden fazla satirda varsa degerler toplanir.
+     - Bos olcu hucresi "veri yok" sayilir, 0 yazilmaz.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from collections import OrderedDict
+from pathlib import Path
+
+from openpyxl import load_workbook
+
+from app.storage.hyperfile import HyperFile, HyperFileError
+
+PREVIEW_ROWS = 200
+SAMPLE_VALUES = 5
+EMPTY_MEMBER = "(Boş)"
+MEASURE_DIMENSION_NAMES = ("Ölçü", "Ölçüler", "HyperSheet Ölçü")
+
+ROLE_DIMENSION = "dimension"
+ROLE_MEASURE = "measure"
+ROLE_IGNORE = "ignore"
+ROLES = (ROLE_DIMENSION, ROLE_MEASURE, ROLE_IGNORE)
+
+# Sayisal olsa da genelde boyut olan sutun adlari
+DIMENSION_NAME_HINTS = re.compile(
+    r"(yıl|yil|year|ay\b|month|çeyrek|ceyrek|quarter|dönem|donem|period|"
+    r"kod|code|\bid\b|no\b|numara|number|tarih|date|hafta|week|gün|gun|day)",
+    re.IGNORECASE,
+)
+
+
+class ExcelImportError(HyperFileError):
+    pass
+
+
+# ----------------------------------------------------------------------
+# Excel okuma
+# ----------------------------------------------------------------------
+
+def _open(path: str | Path, data_only: bool = True):
+    try:
+        return load_workbook(path, read_only=True, data_only=data_only)
+    except Exception as error:  # openpyxl cok cesitli hatalar firlatir
+        raise ExcelImportError(f"Excel dosyası okunamadı: {error}")
+
+
+def _unique_headers(raw: list) -> list[str]:
+    """Bos basliklara isim verir, tekrar edenleri 'Ad (2)' yapar."""
+    headers, seen = [], {}
+    for i, h in enumerate(raw, start=1):
+        name = str(h).strip() if h is not None else ""
+        if not name:
+            name = f"Sütun {i}"
+        base, n = name, 1
+        while name.lower() in seen:
+            n += 1
+            name = f"{base} ({n})"
+        seen[name.lower()] = True
+        headers.append(name)
+    return headers
+
+
+def read_sheet(path: str | Path, sheet: str | None = None, max_rows: int | None = None):
+    """(sayfa_adlari, secilen_sayfa, basliklar, satirlar) dondurur."""
+    wb = _open(path)
+    try:
+        names = wb.sheetnames
+        if not names:
+            raise ExcelImportError("Excel dosyasında sayfa yok")
+        if sheet is None:
+            sheet = names[0]
+        if sheet not in names:
+            raise ExcelImportError(f"Sayfa bulunamadı: {sheet}")
+        ws = wb[sheet]
+        it = ws.iter_rows(values_only=True)
+        header_row = None
+        for row in it:
+            if row and any(v is not None and str(v).strip() != "" for v in row):
+                header_row = list(row)
+                break
+        if header_row is None:
+            return names, sheet, [], []
+        # Sondaki bos basliklari at
+        while header_row and (header_row[-1] is None or str(header_row[-1]).strip() == ""):
+            header_row.pop()
+        width = len(header_row)
+        headers = _unique_headers(header_row)
+        rows = []
+        for row in it:
+            values = list(row[:width]) + [None] * (width - len(row[:width]))
+            if all(v is None or (isinstance(v, str) and v.strip() == "") for v in values):
+                continue
+            rows.append(values)
+            if max_rows is not None and len(rows) >= max_rows:
+                break
+        return names, sheet, headers, rows
+    finally:
+        wb.close()
+
+
+def count_uncached_formulas(path: str | Path, sheet: str, max_rows: int = PREVIEW_ROWS) -> int:
+    """Formulu olup hesaplanmis degeri dosyada olmayan hucre sayisi (ornek satirlarda).
+
+    openpyxl formul hesaplamaz; Excel'in dosyaya kaydettigi son sonucu okur.
+    Dosya Excel disinda uretildiyse bu sonuc olmayabilir.
+    """
+    formulas = _open(path, data_only=False)
+    values = _open(path, data_only=True)
+    try:
+        count = 0
+        f_rows = formulas[sheet].iter_rows(values_only=True, max_row=max_rows + 1)
+        v_rows = values[sheet].iter_rows(values_only=True, max_row=max_rows + 1)
+        for f_row, v_row in zip(f_rows, v_rows):
+            for f, v in zip(f_row, v_row):
+                if isinstance(f, str) and f.startswith("=") and v is None:
+                    count += 1
+        return count
+    finally:
+        formulas.close()
+        values.close()
+
+
+# ----------------------------------------------------------------------
+# Deger cevirme
+# ----------------------------------------------------------------------
+
+_TR_NUMBER = re.compile(r"^-?\d{1,3}(\.\d{3})+(,\d+)?$|^-?\d+,\d+$")
+
+
+def to_number(value) -> float | None:
+    """Sayiya cevirir. Cevrilemezse None. Turkce bicim (1.234,56) desteklenir."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        s = value.strip().replace(" ", "").replace(" ", "")
+        for sym in ("₺", "$", "€", "TL", "%"):
+            s = s.replace(sym, "")
+        if not s:
+            return None
+        if _TR_NUMBER.match(s):
+            s = s.replace(".", "").replace(",", ".")
+        try:
+            return float(s)
+        except ValueError:
+            return None
+    return None
+
+
+def to_member(value) -> str:
+    """Hucre degerini boyut elemani adina cevirir."""
+    if value is None or (isinstance(value, str) and value.strip() == ""):
+        return EMPTY_MEMBER
+    if isinstance(value, bool):
+        return "Evet" if value else "Hayır"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    if isinstance(value, dt.datetime):
+        if value.time() == dt.time(0, 0):
+            return value.date().isoformat()
+        return value.isoformat(sep=" ", timespec="minutes")
+    if isinstance(value, (dt.date, dt.time)):
+        return value.isoformat()
+    return str(value).strip()
+
+
+# ----------------------------------------------------------------------
+# Rol tahmini
+# ----------------------------------------------------------------------
+
+def suggest_role(header: str, values: list) -> str:
+    filled = [v for v in values if v is not None and not (isinstance(v, str) and v.strip() == "")]
+    if not filled:
+        return ROLE_IGNORE
+    numeric = [to_number(v) for v in filled if not isinstance(v, (dt.date, dt.datetime, dt.time))]
+    numeric_ok = [n for n in numeric if n is not None]
+    if len(numeric_ok) / len(filled) < 0.9:
+        return ROLE_DIMENSION
+    if DIMENSION_NAME_HINTS.search(header):
+        return ROLE_DIMENSION
+    # Yil gibi gorunen tam sayilar (1900-2100, az sayida farkli deger)
+    if all(n.is_integer() and 1900 <= n <= 2100 for n in numeric_ok) and len(set(numeric_ok)) <= 50:
+        return ROLE_DIMENSION
+    return ROLE_MEASURE
+
+
+def preview(path: str | Path, sheet: str | None = None) -> dict:
+    names, sheet, headers, rows = read_sheet(path, sheet, max_rows=PREVIEW_ROWS)
+    columns = []
+    for i, h in enumerate(headers):
+        values = [r[i] for r in rows]
+        samples = []
+        for v in values:
+            if v is None or (isinstance(v, str) and not v.strip()):
+                continue
+            m = to_member(v)
+            if m not in samples:
+                samples.append(m)
+            if len(samples) >= SAMPLE_VALUES:
+                break
+        columns.append({"name": h, "role": suggest_role(h, values), "samples": samples})
+
+    warnings = []
+    if not headers:
+        warnings.append("Bu sayfa boş görünüyor.")
+    elif not any(c["role"] == ROLE_MEASURE for c in columns):
+        warnings.append("Sayısal (ölçü) sütun bulunamadı. En az bir sütunu 'Ölçü' olarak işaretleyin.")
+    uncached = count_uncached_formulas(path, sheet) if headers else 0
+    if uncached:
+        warnings.append(
+            f"İlk {PREVIEW_ROWS} satırda hesaplanmış değeri olmayan {uncached} formül hücresi var. "
+            "Dosyayı Excel'de açıp kaydederseniz değerleri gelir; aksi halde boş kalırlar."
+        )
+    return {"sheets": names, "sheet": sheet, "columns": columns, "preview_row_count": len(rows), "warnings": warnings}
+
+
+# ----------------------------------------------------------------------
+# Aktarma
+# ----------------------------------------------------------------------
+
+def import_to_hyper(
+    excel_path: str | Path,
+    hyper_path: str | Path,
+    roles: dict[str, str],
+    sheet: str | None = None,
+) -> dict:
+    """Excel sayfasini yeni bir .hyper dosyasina aktarir. Istatistik dondurur."""
+    names, sheet, headers, rows = read_sheet(excel_path, sheet)
+    unknown = set(roles) - set(headers)
+    if unknown:
+        raise ExcelImportError(f"Excel'de olmayan sütun: {', '.join(sorted(unknown))}")
+    bad = {r for r in roles.values() if r not in ROLES}
+    if bad:
+        raise ExcelImportError(f"Geçersiz rol: {', '.join(sorted(bad))}")
+
+    dim_cols = [(i, h) for i, h in enumerate(headers) if roles.get(h) == ROLE_DIMENSION]
+    measure_cols = [(i, h) for i, h in enumerate(headers) if roles.get(h) == ROLE_MEASURE]
+    if not measure_cols:
+        raise ExcelImportError("En az bir sütun 'Ölçü' olarak işaretlenmeli")
+
+    taken = {h.lower() for _, h in dim_cols}
+    measure_dim = next((n for n in MEASURE_DIMENSION_NAMES if n.lower() not in taken), None)
+    if measure_dim is None:
+        raise ExcelImportError("Ölçü boyutu için uygun bir isim bulunamadı; bir boyut sütununu yeniden adlandırın")
+
+    # Elemanlar (gorulme sirasiyla) ve toplanmis degerler
+    members: list[OrderedDict] = [OrderedDict() for _ in dim_cols]
+    totals: dict[tuple, float] = {}
+    skipped_text = 0
+    for row in rows:
+        key = []
+        for k, (i, _) in enumerate(dim_cols):
+            m = to_member(row[i])
+            members[k].setdefault(m.lower(), m)
+            key.append(members[k][m.lower()])
+        key = tuple(key)
+        for i, h in measure_cols:
+            raw = row[i]
+            if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+                continue  # veri yok
+            n = to_number(raw)
+            if n is None:
+                skipped_text += 1
+                continue
+            cell = key + (h,)
+            totals[cell] = totals.get(cell, 0.0) + n
+
+    hyper_path = Path(hyper_path)
+    f = HyperFile.create(hyper_path)
+    try:
+        for k, (_, h) in enumerate(dim_cols):
+            f.add_dimension(h, list(members[k].values()))
+        f.add_dimension(measure_dim, [h for _, h in measure_cols])
+        f.set_meta("measure_dimension", measure_dim)
+        f.set_meta("source_file", Path(excel_path).name)
+        f.set_meta("source_sheet", sheet)
+        dim_names = [h for _, h in dim_cols] + [measure_dim]
+        f.set_cells(({n: v for n, v in zip(dim_names, cell)}, value) for cell, value in totals.items())
+    except Exception:
+        f.close()
+        hyper_path.unlink(missing_ok=True)
+        raise
+    f.close()
+
+    return {
+        "sheet": sheet,
+        "source_rows": len(rows),
+        "cells": len(totals),
+        "dimensions": [h for _, h in dim_cols],
+        "measure_dimension": measure_dim,
+        "measures": [h for _, h in measure_cols],
+        "skipped_text_values": skipped_text,
+    }

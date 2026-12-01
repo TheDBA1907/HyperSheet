@@ -1,0 +1,181 @@
+"""HyperSheet dosya API'si (DuckDB .hyper dosyalari).
+
+Uc noktalar (/api/v1/hyper):
+  POST /import/preview          Excel yukle (ya da onceki yuklemeyi kullan), rol tahmini al
+  POST /import/commit           Onaylanan rollerle .hyper dosyasi olustur
+  GET  /files                   .hyper dosyalarini listele
+  GET  /files/{name}/model      Boyutlar ve elemanlar
+  POST /files/{name}/pivot      Pivot sorgusu
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel
+
+from app.services import import_service
+from app.storage.hyperfile import HyperFile, HyperFileError
+
+router = APIRouter(prefix="/hyper", tags=["HyperSheet"])
+
+BACKEND_DIR = Path(__file__).resolve().parents[3]
+WORKBOOKS_DIR = BACKEND_DIR / "workbooks"
+UPLOADS_DIR = BACKEND_DIR / "uploads"
+MAX_PIVOT_CELLS = 200_000
+
+_SAFE_NAME = re.compile(r"^[\w\- .()]{1,100}$", re.UNICODE)
+
+
+def _hyper_path(name: str) -> Path:
+    name = name.strip()
+    if name.lower().endswith(".hyper"):
+        name = name[:-6]
+    if not _SAFE_NAME.match(name) or name.startswith("."):
+        raise HTTPException(400, "Dosya adı yalnızca harf, rakam, boşluk ve - _ . ( ) içerebilir")
+    return WORKBOOKS_DIR / f"{name}.hyper"
+
+
+def _upload_path(upload_id: str) -> Path:
+    try:
+        uuid.UUID(hex=upload_id)
+    except ValueError:
+        raise HTTPException(400, "Geçersiz yükleme kimliği")
+    matches = list(UPLOADS_DIR.glob(f"{upload_id}_*"))
+    if not matches:
+        raise HTTPException(404, "Yüklenen dosya bulunamadı; Excel'i yeniden seçin")
+    return matches[0]
+
+
+def _open(name: str) -> HyperFile:
+    path = _hyper_path(name)
+    if not path.exists():
+        raise HTTPException(404, f"Dosya bulunamadı: {path.stem}")
+    try:
+        return HyperFile.open(path)
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+
+
+# ----------------------------------------------------------------------
+# Excel aktarma
+# ----------------------------------------------------------------------
+
+@router.post("/import/preview")
+async def import_preview(
+    file: UploadFile | None = File(default=None),
+    upload_id: str | None = Form(default=None),
+    sheet: str | None = Form(default=None),
+):
+    """Ilk cagrida dosyayi yukler; sayfa degistirirken upload_id ile tekrar yukleme yapilmaz."""
+    if file is not None and file.filename:
+        if not file.filename.lower().endswith((".xlsx", ".xlsm")):
+            raise HTTPException(400, "Yalnızca .xlsx ve .xlsm dosyaları destekleniyor")
+        UPLOADS_DIR.mkdir(exist_ok=True)
+        upload_id = uuid.uuid4().hex
+        safe = Path(file.filename).name
+        path = UPLOADS_DIR / f"{upload_id}_{safe}"
+        path.write_bytes(await file.read())
+        original = safe
+    elif upload_id:
+        path = _upload_path(upload_id)
+        original = path.name.split("_", 1)[1]
+    else:
+        raise HTTPException(400, "Excel dosyası seçilmedi")
+
+    try:
+        result = import_service.preview(path, sheet)
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+
+    suggested = Path(original).stem
+    return {"upload_id": upload_id, "original_filename": original, "suggested_name": suggested, **result}
+
+
+class ColumnRole(BaseModel):
+    name: str
+    role: str
+
+
+class CommitRequest(BaseModel):
+    upload_id: str
+    sheet: str | None = None
+    name: str
+    columns: list[ColumnRole]
+    overwrite: bool = False
+
+
+@router.post("/import/commit")
+def import_commit(req: CommitRequest):
+    source = _upload_path(req.upload_id)
+    target = _hyper_path(req.name)
+    WORKBOOKS_DIR.mkdir(exist_ok=True)
+    if target.exists():
+        if not req.overwrite:
+            raise HTTPException(409, f"'{target.stem}' adında bir dosya zaten var")
+        target.unlink()
+    try:
+        stats = import_service.import_to_hyper(
+            source, target, {c.name: c.role for c in req.columns}, req.sheet
+        )
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+    source.unlink(missing_ok=True)
+    return {"file": target.stem, **stats}
+
+
+# ----------------------------------------------------------------------
+# Dosyalar
+# ----------------------------------------------------------------------
+
+@router.get("/files")
+def list_files():
+    if not WORKBOOKS_DIR.exists():
+        return []
+    files = sorted(WORKBOOKS_DIR.glob("*.hyper"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return [{"name": p.stem, "size": p.stat().st_size, "modified": p.stat().st_mtime} for p in files]
+
+
+@router.get("/files/{name}/model")
+def file_model(name: str):
+    f = _open(name)
+    try:
+        return {
+            "name": _hyper_path(name).stem,
+            "dimensions": f.dimensions(),
+            "measure_dimension": f.get_meta("measure_dimension"),
+            "source_file": f.get_meta("source_file"),
+            "source_sheet": f.get_meta("source_sheet"),
+        }
+    finally:
+        f.close()
+
+
+class PivotRequest(BaseModel):
+    rows: list[str] = []
+    columns: list[str] = []
+    filters: dict[str, list[str]] = {}
+
+
+@router.post("/files/{name}/pivot")
+def file_pivot(name: str, req: PivotRequest):
+    f = _open(name)
+    try:
+        # Tablo cok buyukse hesaplamadan once uyar
+        size = 1
+        for dim in req.rows + req.columns:
+            wanted = req.filters.get(dim)
+            size *= len(wanted) if wanted else len(f.members(dim))
+        if size > MAX_PIVOT_CELLS:
+            raise HTTPException(
+                400,
+                f"Tablo çok büyük ({size:,} hücre). Bir boyutu filtreye taşıyın ya da eleman seçin.".replace(",", "."),
+            )
+        return f.pivot(rows=req.rows, columns=req.columns, filters={k: v for k, v in req.filters.items() if v})
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+    finally:
+        f.close()

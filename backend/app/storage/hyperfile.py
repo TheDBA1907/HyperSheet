@@ -141,6 +141,22 @@ class HyperFile:
         return _Tx()
 
     # ------------------------------------------------------------------
+    # Dosya bilgileri (anahtar/deger)
+    # ------------------------------------------------------------------
+
+    def get_meta(self, key: str) -> str | None:
+        row = self._con.execute("SELECT value FROM hs_meta WHERE key = ?", [key]).fetchone()
+        return None if row is None else row[0]
+
+    def set_meta(self, key: str, value: str | None) -> None:
+        if key == "format_version":
+            raise HyperFileError("format_version degistirilemez")
+        with self._transaction():
+            self._con.execute("DELETE FROM hs_meta WHERE key = ?", [key])
+            if value is not None:
+                self._con.execute("INSERT INTO hs_meta VALUES (?, ?)", [key, value])
+
+    # ------------------------------------------------------------------
     # Boyutlar
     # ------------------------------------------------------------------
 
@@ -170,11 +186,7 @@ class HyperFile:
             dim_id = self._next_id()
             order = self._con.execute("SELECT coalesce(max(sort_order), 0) + 1 FROM hs_dimensions").fetchone()[0]
             self._con.execute("INSERT INTO hs_dimensions VALUES (?, ?, ?)", [dim_id, name, order])
-            first_member_id = None
-            for m in members:
-                mid = self._insert_member(dim_id, m)
-                if first_member_id is None:
-                    first_member_id = mid
+            first_member_id = self._insert_members_bulk(dim_id, members)
             self._con.execute(f"ALTER TABLE hs_cells ADD COLUMN d_{dim_id} INTEGER")
             if first_member_id is not None:
                 self._con.execute(f"UPDATE hs_cells SET d_{dim_id} = ?", [first_member_id])
@@ -234,6 +246,38 @@ class HyperFile:
         ).fetchone()[0]
         self._con.execute("INSERT INTO hs_members VALUES (?, ?, ?, ?)", [mid, dim_id, name, order])
         return mid
+
+    def _insert_members_bulk(self, dim_id: int, names: Sequence[str]) -> int | None:
+        """Bos bir boyuta toplu eleman ekler. Ilk elemanin id'sini dondurur."""
+        cleaned, seen = [], set()
+        for n in names:
+            n = str(n).strip()
+            if not n:
+                raise HyperFileError("Eleman adi bos olamaz")
+            if n.lower() in seen:
+                raise HyperFileError(f"Bu boyutta ayni isimde eleman zaten var: {n}")
+            seen.add(n.lower())
+            cleaned.append(n)
+        if not cleaned:
+            return None
+        ids = self._next_ids(len(cleaned))
+        incoming = {
+            "id": np.array(ids, dtype=np.int32),
+            "name": np.array(cleaned, dtype=object),
+            "sort_order": np.arange(1, len(cleaned) + 1, dtype=np.int32),
+        }
+        self._con.register("hs_members_incoming", incoming)
+        try:
+            self._con.execute(
+                "INSERT INTO hs_members SELECT id, ?, name, sort_order FROM hs_members_incoming", [dim_id]
+            )
+        finally:
+            self._con.unregister("hs_members_incoming")
+        return ids[0]
+
+    def _next_ids(self, count: int) -> list[int]:
+        rows = self._con.execute("SELECT nextval('hs_id_seq') FROM range(?)", [count]).fetchall()
+        return [r[0] for r in rows]
 
     def add_member(self, dimension: str, name: str) -> None:
         self._insert_member(self._dim_id(dimension), name)

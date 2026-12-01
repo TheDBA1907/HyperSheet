@@ -420,3 +420,324 @@ th {
 .hypersheet-selection-right {
     border-right: 2px solid #217346 !important;
 }
+/* =========================================================
+   HYPERSHEET - PIVOT VIEW (pivot.js)
+   ========================================================= */
+
+[hidden] {
+    display: none !important;
+}
+
+.hint {
+    color: #8b97a6;
+    font-size: 12px;
+    line-height: 1.4;
+    margin: 10px 2px;
+}
+
+.hint.warn {
+    color: #fbbf24;
+}
+
+.file-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 14px;
+    font-size: 12px;
+    color: #9ca3af;
+}
+
+.file-picker select,
+.modal-fields select,
+.modal-fields input,
+.import-table select,
+.zone-filter {
+    background: #202a35;
+    color: #f3f4f6;
+    border: 1px solid #3b4654;
+    border-radius: 5px;
+    padding: 6px 8px;
+    font: inherit;
+    font-size: 13px;
+}
+
+.dim-list {
+    min-height: 120px;
+    border-radius: 6px;
+}
+
+.dim-list.drag-over {
+    outline: 2px dashed #2dd4bf;
+}
+
+.dim-chip,
+.zone-chip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: #1d2630;
+    border: 1px solid #334050;
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-size: 13px;
+    cursor: grab;
+    user-select: none;
+}
+
+.dim-chip {
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+
+.dim-chip:hover,
+.zone-chip:hover {
+    border-color: #2dd4bf;
+}
+
+.dim-chip.placed {
+    opacity: 0.55;
+}
+
+.dim-chip .dim-count {
+    color: #8b97a6;
+    font-size: 11px;
+}
+
+.dragging {
+    opacity: 0.4;
+}
+
+.measure-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 4px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.pivot-zones {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 10px 0 6px;
+}
+
+.zone-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.zone-label {
+    width: 64px;
+    flex: none;
+    font-size: 12px;
+    color: #9ca3af;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.drop-zone {
+    flex: 1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-height: 36px;
+    padding: 3px;
+    border: 1px dashed #3b4654;
+    border-radius: 6px;
+}
+
+.drop-zone.drag-over {
+    border-color: #2dd4bf;
+    background: rgba(45, 212, 191, 0.08);
+}
+
+.zone-empty {
+    color: #5c6878;
+    font-size: 12px;
+    padding: 7px 8px;
+}
+
+.zone-chip {
+    padding: 4px 6px 4px 10px;
+}
+
+.zone-filter {
+    padding: 2px 4px;
+    font-size: 12px;
+}
+
+.chip-remove {
+    background: none;
+    border: none;
+    color: #8b97a6;
+    font-size: 15px;
+    cursor: pointer;
+    padding: 0 4px;
+}
+
+.chip-remove:hover {
+    color: #f87171;
+}
+
+#undoLayoutButton {
+    flex: none;
+    padding: 6px 10px;
+}
+
+#undoLayoutButton:disabled {
+    opacity: 0.4;
+}
+
+.hs-message {
+    font-size: 12px;
+    color: #8b97a6;
+    margin: 4px 2px 8px;
+}
+
+.hs-message.error {
+    color: #f87171;
+}
+
+#pivotZones:not([hidden]) ~ #hypersheet-grid {
+    height: calc(100vh - 345px);
+    min-height: 260px;
+}
+
+.ag-theme-quartz .pivot-row-header {
+    font-weight: 600;
+    background-color: #f6f8fa;
+}
+
+/* Import dialog */
+
+.modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+}
+
+.modal {
+    background: #151c23;
+    border: 1px solid #2b3440;
+    border-radius: 10px;
+    width: min(760px, 92vw);
+    max-height: 88vh;
+    display: flex;
+    flex-direction: column;
+    padding: 20px 22px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+}
+
+.modal h2 {
+    margin: 0 0 4px;
+    font-size: 18px;
+}
+
+.modal-file {
+    margin: 0 0 14px;
+    color: #9ca3af;
+    font-size: 13px;
+}
+
+.modal-fields {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.modal-fields label {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    color: #9ca3af;
+}
+
+.modal-fields input {
+    width: 280px;
+}
+
+.modal-table-wrap {
+    overflow: auto;
+    border: 1px solid #2b3440;
+    border-radius: 6px;
+    flex: 1;
+    min-height: 120px;
+}
+
+.import-table th,
+.import-table td {
+    text-align: left;
+    padding: 7px 10px;
+    font-size: 13px;
+    border: none;
+    border-bottom: 1px solid #253040;
+}
+
+.import-table th {
+    position: sticky;
+    top: 0;
+    background: #1d2630;
+    font-weight: 600;
+}
+
+.import-table .col-name {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.import-table .col-samples {
+    color: #9ca3af;
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.import-warnings {
+    margin: 12px 0 0;
+    padding-left: 18px;
+    color: #fbbf24;
+    font-size: 13px;
+}
+
+.import-error {
+    min-height: 18px;
+    margin: 10px 0 0;
+    color: #f87171;
+    font-size: 13px;
+}
+
+.modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.btn.primary {
+    background: #0f766e;
+    border-color: #14b8a6;
+}
+
+.btn.primary:disabled {
+    opacity: 0.5;
+}
+
+.link-button {
+    background: none;
+    border: none;
+    color: #2dd4bf;
+    text-decoration: underline;
+    cursor: pointer;
+    font: inherit;
+    padding: 0;
+}

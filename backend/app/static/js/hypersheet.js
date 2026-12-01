@@ -63,29 +63,13 @@ gridElement.addEventListener(
     true
 );
 
-gridElement.addEventListener(
-    "copy",
-    handleCopyEvent,
-    true
-);
-
-gridElement.addEventListener(
-    "cut",
-    handleCutEvent,
-    true
-);
-
-gridElement.addEventListener(
-    "paste",
-    handlePasteEvent,
-    true
-);
+// Copy / cut / paste are handled in handleClipboardKeyDown (Ctrl+C / Ctrl+X / Ctrl+V).
 
 document.addEventListener(
     "mouseup",
     handleDocumentMouseUp
 );
-setupExcelImport();
+// Excel import is handled by pivot.js (HyperSheet files)
 });
 
 function navigateToNextCell(params) {
@@ -1178,6 +1162,10 @@ async function pasteIntoSelectedCell() {
 }
 
 function pasteClipboardText(text) {
+    if (window.hsPivotMode) {
+        return; // pivot view is read-only for now
+    }
+
     const startCell =
         selectionStartCell ||
         getFocusedCellPosition();
@@ -1313,6 +1301,10 @@ function pasteClipboardText(text) {
 }
 
 function clearSelectedCells() {
+    if (window.hsPivotMode) {
+        return; // pivot view is read-only for now
+    }
+
     const bounds =
         getSelectionBounds();
 
@@ -1360,6 +1352,10 @@ function clearSelectedCells() {
 }
 
 function clearFocusedCell() {
+    if (window.hsPivotMode) {
+        return; // pivot view is read-only for now
+    }
+
     const focusedCell =
         gridApi.getFocusedCell();
 

@@ -37,3 +37,6 @@ build/
 dist/
 *.egg-info/
 .venv-*/
+
+# HyperSheet data files (user data, never commit)
+backend/workbooks/

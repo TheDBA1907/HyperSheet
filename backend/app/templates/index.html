@@ -64,7 +64,14 @@
 <div class="main">
 
     <aside class="sidebar">
+        <div class="file-picker">
+            <label for="hyperFileSelect">File</label>
+            <select id="hyperFileSelect"></select>
+        </div>
         <h3>Dimensions</h3>
+        <div id="dimensionList" class="dim-list" data-zone="available">
+            <p class="hint">Import an Excel file or choose a file above.</p>
+        </div>
     </aside>
 
     <main class="content">
@@ -105,12 +112,22 @@
 
         </div>
 
-        <div class="filters">
-            <button class="btn">📅 Time: July 2025</button>
-            <button class="btn">🧩 Scenario: Base Case</button>
-            <button class="btn">🌍 Region: All</button>
-            <button class="btn">+ Add Dimension</button>
+        <div id="pivotZones" class="pivot-zones" hidden>
+            <div class="zone-row">
+                <span class="zone-label">Rows</span>
+                <div class="drop-zone" data-zone="rows"></div>
+            </div>
+            <div class="zone-row">
+                <span class="zone-label">Columns</span>
+                <div class="drop-zone" data-zone="columns"></div>
+            </div>
+            <div class="zone-row">
+                <span class="zone-label">Filters</span>
+                <div class="drop-zone" data-zone="filters"></div>
+                <button id="undoLayoutButton" class="btn" type="button" title="Undo last layout change">↶ Undo</button>
+            </div>
         </div>
+        <div id="hsMessage" class="hs-message" hidden></div>
 
         <div
             id="hypersheet-grid"
@@ -121,6 +138,7 @@
 
     <aside class="rightbar">
         <h3>Measures</h3>
+        <div id="measureList"></div>
     </aside>
 
 </div>
@@ -132,7 +150,32 @@
     <div class="tab">+</div>
 </div>
 
+<div id="importModal" class="modal-backdrop" hidden>
+    <div class="modal">
+        <h2>Import Excel</h2>
+        <p class="modal-file" id="importFileLabel"></p>
+        <div class="modal-fields">
+            <label>Sheet <select id="importSheet"></select></label>
+            <label>Save as <input id="importName" type="text" maxlength="100"></label>
+        </div>
+        <p class="hint">Check what each column is. Dimensions describe the data (region, product, month); measures are the numbers to add up.</p>
+        <div class="modal-table-wrap">
+            <table class="import-table">
+                <thead><tr><th>Column</th><th>Sample values</th><th>Role</th></tr></thead>
+                <tbody id="importColumns"></tbody>
+            </table>
+        </div>
+        <ul id="importWarnings" class="import-warnings" hidden></ul>
+        <p id="importError" class="import-error"></p>
+        <div class="modal-actions">
+            <button id="importCancel" class="btn" type="button">Cancel</button>
+            <button id="importConfirm" class="btn primary" type="button">Import</button>
+        </div>
+    </div>
+</div>
+
 <script src="/static/js/hypersheet.js"></script>
+<script src="/static/js/pivot.js"></script>
 
 </body>
 </html>

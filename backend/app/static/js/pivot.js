@@ -1,0 +1,577 @@
+/*
+ * HyperSheet pivot view.
+ *
+ * - Import Excel: preview -> user confirms column roles -> .hyper file
+ * - Dimensions panel: drag dimensions to Rows / Columns / Filters
+ * - Measures panel: choose which measures are shown
+ * - Grid shows the pivot result (read-only for now)
+ *
+ * Uses the global `gridApi` created in hypersheet.js.
+ */
+
+const HS_API = "/api/v1/hyper";
+
+const hsState = {
+    file: null,          // current .hyper file name
+    model: null,         // { dimensions: [{name, members}], measure_dimension }
+    layout: null,        // { rows: [], columns: [], filterDims: [], filters: {dim: [members]} }
+    history: [],         // previous layouts (undo)
+    importSession: null, // preview response while the import dialog is open
+};
+
+const hsNumber = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 2 });
+
+document.addEventListener("DOMContentLoaded", function () {
+    hsSetupImport();
+    hsSetupZones();
+    document.querySelector("#undoLayoutButton").addEventListener("click", hsUndoLayout);
+    hsRefreshFileList();
+});
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function hsEscape(value) {
+    return String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+}
+
+async function hsFetchJson(url, options) {
+    const response = await fetch(url, options);
+    let body = null;
+    try {
+        body = await response.json();
+    } catch (error) {
+        body = null;
+    }
+    if (!response.ok) {
+        const detail = body && body.detail
+            ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail))
+            : `HTTP ${response.status}`;
+        throw new Error(detail);
+    }
+    return body;
+}
+
+function hsShowMessage(text, isError) {
+    const box = document.querySelector("#hsMessage");
+    box.textContent = text || "";
+    box.classList.toggle("error", Boolean(isError));
+    box.hidden = !text;
+}
+
+function hsCloneLayout(layout) {
+    return JSON.parse(JSON.stringify(layout));
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+async function hsRefreshFileList(selectName) {
+    const select = document.querySelector("#hyperFileSelect");
+    let files = [];
+    try {
+        files = await hsFetchJson(`${HS_API}/files`);
+    } catch (error) {
+        hsShowMessage(`Could not list files: ${error.message}`, true);
+    }
+    select.innerHTML = '<option value="">— choose a file —</option>' +
+        files.map(f => `<option value="${hsEscape(f.name)}">${hsEscape(f.name)}</option>`).join("");
+    if (selectName) {
+        select.value = selectName;
+    }
+    select.onchange = function () {
+        if (select.value) {
+            hsOpenFile(select.value);
+        }
+    };
+}
+
+async function hsOpenFile(name) {
+    try {
+        const model = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(name)}/model`);
+        hsState.file = name;
+        hsState.model = model;
+        hsState.history = [];
+        hsState.layout = hsDefaultLayout(model);
+        window.hsPivotMode = true;
+        document.querySelector("#pivotZones").hidden = false;
+        document.querySelector("#hyperFileSelect").value = name;
+        if (typeof setPageTitle === "function") {
+            setPageTitle(name);
+        }
+        hsRenderPanels();
+        await hsRunPivot();
+    } catch (error) {
+        hsShowMessage(`Could not open file: ${error.message}`, true);
+    }
+}
+
+function hsDefaultLayout(model) {
+    const measureDim = model.measure_dimension;
+    const others = model.dimensions.map(d => d.name).filter(n => n !== measureDim);
+    const layout = { rows: [], columns: [], filterDims: [], filters: {} };
+    if (others.length > 0) {
+        layout.rows.push(others[0]);
+        if (measureDim) {
+            layout.columns.push(measureDim);
+        }
+    } else if (measureDim) {
+        layout.rows.push(measureDim);
+    }
+    return layout;
+}
+
+function hsMembers(dimName) {
+    const dim = hsState.model.dimensions.find(d => d.name === dimName);
+    return dim ? dim.members : [];
+}
+
+// ---------------------------------------------------------------------------
+// Panels: dimensions, measures, zones
+// ---------------------------------------------------------------------------
+
+function hsRenderPanels() {
+    hsRenderDimensionList();
+    hsRenderMeasureList();
+    hsRenderZones();
+    document.querySelector("#undoLayoutButton").disabled = hsState.history.length === 0;
+}
+
+function hsPlacement(dimName) {
+    const l = hsState.layout;
+    if (l.rows.includes(dimName)) return "rows";
+    if (l.columns.includes(dimName)) return "columns";
+    if (l.filterDims.includes(dimName)) return "filters";
+    return null;
+}
+
+function hsRenderDimensionList() {
+    const list = document.querySelector("#dimensionList");
+    const dims = hsState.model.dimensions;
+    list.innerHTML = dims.map(d => {
+        const placed = hsPlacement(d.name);
+        return `<div class="dim-chip ${placed ? "placed" : ""}" draggable="true" data-dim="${hsEscape(d.name)}"
+                     title="${placed ? "In " + placed : "Drag to Rows, Columns or Filters"}">
+                    <span class="dim-name">${hsEscape(d.name)}</span>
+                    <span class="dim-count">${d.members.length}</span>
+                </div>`;
+    }).join("") +
+        '<p class="hint">Drag a dimension onto Rows, Columns or Filters. Dimensions not placed are summed.</p>';
+    list.querySelectorAll(".dim-chip").forEach(hsMakeDraggable);
+}
+
+function hsRenderMeasureList() {
+    const list = document.querySelector("#measureList");
+    const measureDim = hsState.model.measure_dimension;
+    if (!measureDim) {
+        list.innerHTML = '<p class="hint">This file has no measure dimension.</p>';
+        return;
+    }
+    const selected = hsState.layout.filters[measureDim] || null; // null = all
+    list.innerHTML = hsMembers(measureDim).map(m => `
+        <label class="measure-item">
+            <input type="checkbox" value="${hsEscape(m)}" ${!selected || selected.includes(m) ? "checked" : ""}>
+            ${hsEscape(m)}
+        </label>`).join("") +
+        (hsPlacement(measureDim)
+            ? ""
+            : '<p class="hint warn">"' + hsEscape(measureDim) +
+              '" is not on Rows or Columns, so the checked measures are added together.</p>');
+
+    list.querySelectorAll("input[type=checkbox]").forEach(box => {
+        box.addEventListener("change", function () {
+            const checked = [...list.querySelectorAll("input:checked")].map(b => b.value);
+            if (checked.length === 0) {
+                box.checked = true; // keep at least one
+                return;
+            }
+            hsChangeLayout(layout => {
+                if (checked.length === hsMembers(measureDim).length) {
+                    delete layout.filters[measureDim];
+                } else {
+                    layout.filters[measureDim] = checked;
+                }
+            });
+        });
+    });
+}
+
+function hsRenderZones() {
+    const l = hsState.layout;
+    for (const zone of ["rows", "columns", "filters"]) {
+        const el = document.querySelector(`.drop-zone[data-zone="${zone}"]`);
+        const dims = zone === "rows" ? l.rows : zone === "columns" ? l.columns : l.filterDims;
+        if (dims.length === 0) {
+            el.innerHTML = `<span class="zone-empty">drop here</span>`;
+            continue;
+        }
+        el.innerHTML = dims.map(d => {
+            let filterControl = "";
+            if (zone === "filters") {
+                const current = (l.filters[d] && l.filters[d].length === 1) ? l.filters[d][0] : "";
+                const many = l.filters[d] && l.filters[d].length > 1;
+                filterControl = `<select class="zone-filter" data-dim="${hsEscape(d)}">
+                    <option value="">${many ? "(several)" : "All"}</option>
+                    ${hsMembers(d).map(m => `<option value="${hsEscape(m)}" ${m === current ? "selected" : ""}>${hsEscape(m)}</option>`).join("")}
+                </select>`;
+            }
+            return `<div class="zone-chip" draggable="true" data-dim="${hsEscape(d)}">
+                        <span>${hsEscape(d)}</span>${filterControl}
+                        <button class="chip-remove" data-dim="${hsEscape(d)}" title="Remove">×</button>
+                    </div>`;
+        }).join("");
+        el.querySelectorAll(".zone-chip").forEach(hsMakeDraggable);
+        el.querySelectorAll(".chip-remove").forEach(btn => {
+            btn.addEventListener("click", () => hsMoveDimension(btn.dataset.dim, null));
+        });
+        el.querySelectorAll(".zone-filter").forEach(sel => {
+            sel.addEventListener("mousedown", e => e.stopPropagation());
+            sel.addEventListener("change", () => {
+                hsChangeLayout(layout => {
+                    if (sel.value) {
+                        layout.filters[sel.dataset.dim] = [sel.value];
+                    } else {
+                        delete layout.filters[sel.dataset.dim];
+                    }
+                });
+            });
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drag and drop
+// ---------------------------------------------------------------------------
+
+function hsMakeDraggable(el) {
+    el.addEventListener("dragstart", function (event) {
+        event.dataTransfer.setData("text/plain", el.dataset.dim);
+        event.dataTransfer.effectAllowed = "move";
+        el.classList.add("dragging");
+    });
+    el.addEventListener("dragend", () => el.classList.remove("dragging"));
+}
+
+function hsSetupZones() {
+    document.querySelectorAll("[data-zone]").forEach(zone => {
+        zone.addEventListener("dragover", function (event) {
+            event.preventDefault();
+            zone.classList.add("drag-over");
+        });
+        zone.addEventListener("dragleave", () => zone.classList.remove("drag-over"));
+        zone.addEventListener("drop", function (event) {
+            event.preventDefault();
+            zone.classList.remove("drag-over");
+            const dim = event.dataTransfer.getData("text/plain");
+            if (!dim || !hsState.model) {
+                return;
+            }
+            const target = zone.dataset.zone === "available" ? null : zone.dataset.zone;
+            // drop position: before the chip under the cursor
+            let beforeDim = null;
+            const chip = event.target.closest && event.target.closest(".zone-chip");
+            if (chip && chip.dataset.dim !== dim) {
+                beforeDim = chip.dataset.dim;
+            }
+            hsMoveDimension(dim, target, beforeDim);
+        });
+    });
+}
+
+function hsMoveDimension(dim, target, beforeDim) {
+    hsChangeLayout(layout => {
+        layout.rows = layout.rows.filter(d => d !== dim);
+        layout.columns = layout.columns.filter(d => d !== dim);
+        const wasFilter = layout.filterDims.includes(dim);
+        layout.filterDims = layout.filterDims.filter(d => d !== dim);
+        if (target === null && wasFilter) {
+            delete layout.filters[dim]; // removed from filters -> all members again
+        }
+        if (target) {
+            const key = target === "filters" ? "filterDims" : target;
+            const list = layout[key];
+            const at = beforeDim ? list.indexOf(beforeDim) : -1;
+            if (at >= 0) {
+                list.splice(at, 0, dim);
+            } else {
+                list.push(dim);
+            }
+        }
+    });
+}
+
+function hsChangeLayout(mutator) {
+    const before = hsCloneLayout(hsState.layout);
+    const next = hsCloneLayout(hsState.layout);
+    mutator(next);
+    if (JSON.stringify(before) === JSON.stringify(next)) {
+        return;
+    }
+    hsState.history.push(before);
+    if (hsState.history.length > 50) {
+        hsState.history.shift();
+    }
+    hsState.layout = next;
+    hsRenderPanels();
+    hsRunPivot();
+}
+
+function hsUndoLayout() {
+    if (hsState.history.length === 0) {
+        return;
+    }
+    hsState.layout = hsState.history.pop();
+    hsRenderPanels();
+    hsRunPivot();
+}
+
+// ---------------------------------------------------------------------------
+// Pivot query + grid
+// ---------------------------------------------------------------------------
+
+let hsPivotRequestId = 0;
+
+async function hsRunPivot() {
+    if (!hsState.file) {
+        return;
+    }
+    const l = hsState.layout;
+    const requestId = ++hsPivotRequestId;
+    const started = performance.now();
+    try {
+        const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/pivot`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ rows: l.rows, columns: l.columns, filters: l.filters }),
+        });
+        if (requestId !== hsPivotRequestId) {
+            return; // a newer request is on its way
+        }
+        hsRenderPivotGrid(result);
+        const ms = Math.round(performance.now() - started);
+        const summed = hsState.model.dimensions
+            .map(d => d.name)
+            .filter(n => !l.rows.includes(n) && !l.columns.includes(n))
+            .filter(n => !(l.filters[n] && l.filters[n].length === 1));
+        const summedText = summed.length ? ` · added together: ${summed.join(", ")}` : "";
+        hsShowMessage(`${result.values.length} rows · ${ms} ms${summedText}`, false);
+    } catch (error) {
+        if (requestId === hsPivotRequestId) {
+            hsShowMessage(error.message, true);
+        }
+    }
+}
+
+function hsFormatValue(params) {
+    const v = params.value;
+    if (v === null || v === undefined || v === "") {
+        return ""; // no data (not zero)
+    }
+    return hsNumber.format(v);
+}
+
+function hsBuildColumnTree(columnHeaders) {
+    // columnHeaders: [["Gelir","Ocak"], ...] -> nested ag-grid column groups
+    const roots = [];
+    columnHeaders.forEach((path, index) => {
+        let level = roots;
+        path.forEach((label, depth) => {
+            const isLeaf = depth === path.length - 1;
+            if (isLeaf) {
+                level.push({
+                    headerName: label,
+                    field: `c${index}`,
+                    type: "rightAligned",
+                    valueFormatter: hsFormatValue,
+                    editable: false,
+                    width: 120,
+                });
+                return;
+            }
+            let group = level.length ? level[level.length - 1] : null;
+            if (!group || !group.children || group.headerName !== label) {
+                group = { headerName: label, children: [] };
+                level.push(group);
+            }
+            level = group.children;
+        });
+    });
+    return roots;
+}
+
+function hsRenderPivotGrid(result) {
+    const l = hsState.layout;
+    const rowDims = l.rows;
+
+    const columnDefs = rowDims.map((dim, i) => ({
+        headerName: dim,
+        field: `r${i}`,
+        pinned: "left",
+        editable: false,
+        width: 150,
+        cellClass: "pivot-row-header",
+    }));
+
+    if (l.columns.length === 0) {
+        columnDefs.push({
+            headerName: "Total",
+            field: "c0",
+            type: "rightAligned",
+            valueFormatter: hsFormatValue,
+            editable: false,
+            width: 140,
+        });
+    } else {
+        columnDefs.push(...hsBuildColumnTree(result.column_headers));
+    }
+
+    const rowData = result.row_headers.map((headers, r) => {
+        const row = {};
+        headers.forEach((label, i) => {
+            // show a row label only when it changes (pivot style)
+            const prev = r > 0 ? result.row_headers[r - 1] : null;
+            const sameAsAbove = prev && prev.slice(0, i + 1).every((v, k) => v === headers[k]);
+            row[`r${i}`] = sameAsAbove ? "" : label;
+        });
+        result.values[r].forEach((v, c) => {
+            row[`c${c}`] = v;
+        });
+        return row;
+    });
+
+    gridApi.setGridOption("columnDefs", columnDefs);
+    gridApi.setGridOption("rowData", rowData);
+}
+
+// ---------------------------------------------------------------------------
+// Import dialog
+// ---------------------------------------------------------------------------
+
+function hsSetupImport() {
+    const button = document.querySelector("#importExcelButton");
+    const input = document.querySelector("#excelFileInput");
+    button.addEventListener("click", () => {
+        input.value = "";
+        input.click();
+    });
+    input.addEventListener("change", async () => {
+        const file = input.files && input.files[0];
+        if (file) {
+            await hsPreview({ file });
+        }
+    });
+    document.querySelector("#importCancel").addEventListener("click", hsCloseImport);
+    document.querySelector("#importConfirm").addEventListener("click", hsCommitImport);
+    document.querySelector("#importSheet").addEventListener("change", event => {
+        hsPreview({ uploadId: hsState.importSession.upload_id, sheet: event.target.value });
+    });
+}
+
+async function hsPreview({ file, uploadId, sheet }) {
+    const form = new FormData();
+    if (file) form.append("file", file);
+    if (uploadId) form.append("upload_id", uploadId);
+    if (sheet) form.append("sheet", sheet);
+    hsShowMessage("Reading Excel file…", false);
+    try {
+        const preview = await hsFetchJson(`${HS_API}/import/preview`, { method: "POST", body: form });
+        const keepName = hsState.importSession ? document.querySelector("#importName").value : null;
+        hsState.importSession = preview;
+        hsRenderImportDialog(preview, keepName);
+        hsShowMessage("", false);
+    } catch (error) {
+        hsShowMessage(`Import failed: ${error.message}`, true);
+    }
+}
+
+function hsRenderImportDialog(preview, keepName) {
+    const modal = document.querySelector("#importModal");
+    document.querySelector("#importFileLabel").textContent = preview.original_filename;
+    document.querySelector("#importSheet").innerHTML = preview.sheets
+        .map(s => `<option ${s === preview.sheet ? "selected" : ""}>${hsEscape(s)}</option>`).join("");
+    document.querySelector("#importName").value = keepName || preview.suggested_name;
+
+    const roleLabels = { dimension: "Dimension", measure: "Measure", ignore: "Ignore" };
+    document.querySelector("#importColumns").innerHTML = preview.columns.map((c, i) => `
+        <tr>
+            <td class="col-name">${hsEscape(c.name)}</td>
+            <td class="col-samples">${c.samples.map(hsEscape).join(", ")}</td>
+            <td>
+                <select data-col="${i}">
+                    ${Object.entries(roleLabels).map(([value, label]) =>
+                        `<option value="${value}" ${value === c.role ? "selected" : ""}>${label}</option>`).join("")}
+                </select>
+            </td>
+        </tr>`).join("");
+
+    const warnings = document.querySelector("#importWarnings");
+    warnings.innerHTML = preview.warnings.map(w => `<li>${hsEscape(w)}</li>`).join("");
+    warnings.hidden = preview.warnings.length === 0;
+    document.querySelector("#importError").textContent = "";
+    modal.hidden = false;
+}
+
+function hsCloseImport() {
+    document.querySelector("#importModal").hidden = true;
+    hsState.importSession = null;
+}
+
+async function hsCommitImport(event, overwrite) {
+    const session = hsState.importSession;
+    const errorBox = document.querySelector("#importError");
+    const name = document.querySelector("#importName").value.trim();
+    const columns = session.columns.map((c, i) => ({
+        name: c.name,
+        role: document.querySelector(`#importColumns select[data-col="${i}"]`).value,
+    }));
+    if (!name) {
+        errorBox.textContent = "Please enter a file name.";
+        return;
+    }
+    if (!columns.some(c => c.role === "measure")) {
+        errorBox.textContent = "Mark at least one column as Measure.";
+        return;
+    }
+    const confirmButton = document.querySelector("#importConfirm");
+    confirmButton.disabled = true;
+    errorBox.textContent = "Importing…";
+    try {
+        const response = await fetch(`${HS_API}/import/commit`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                upload_id: session.upload_id,
+                sheet: session.sheet,
+                name,
+                columns,
+                overwrite: Boolean(overwrite),
+            }),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (response.status === 409) {
+            errorBox.innerHTML = `${hsEscape(body.detail)}. <button id="importOverwrite" class="link-button">Replace it</button>`;
+            document.querySelector("#importOverwrite").addEventListener("click", () => hsCommitImport(null, true));
+            return;
+        }
+        if (!response.ok) {
+            throw new Error(body.detail || `HTTP ${response.status}`);
+        }
+        hsCloseImport();
+        await hsRefreshFileList(body.file);
+        await hsOpenFile(body.file);
+        const skipped = body.skipped_text_values
+            ? ` · ${body.skipped_text_values} non-numeric values in measure columns were skipped`
+            : "";
+        hsShowMessage(`Imported ${body.source_rows} rows into ${body.cells} cells${skipped}`, false);
+    } catch (error) {
+        errorBox.textContent = error.message;
+    } finally {
+        confirmButton.disabled = false;
+    }
+}
