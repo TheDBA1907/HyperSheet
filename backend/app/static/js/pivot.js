@@ -36,6 +36,7 @@ document.addEventListener("DOMContentLoaded", function () {
     hsSetupFormulaBar();
     hsSetupContextMenuClipboard();
     hsSetupAlignment();
+    hsSetupSelectAll();
     hsRefreshFileList();
 });
 
@@ -588,7 +589,8 @@ function hsRenderPivotGrid(result) {
     const l = hsState.layout;
     const rowDims = l.rows;
 
-    const columnDefs = rowDims.map((dim, i) => ({
+    const rowNumberColumn = typeof createRowNumberColumn === "function" ? [createRowNumberColumn()] : [];
+    const columnDefs = rowNumberColumn.concat(rowDims.map((dim, i) => ({
         headerName: dim,
         field: `r${i}`,
         pinned: "left",
@@ -604,7 +606,7 @@ function hsRenderPivotGrid(result) {
                 hsFormulaText(dim, label) !== null ? "hs-formula-label" : "",
             ].join(" ");
         },
-    }));
+    })));
 
     if (l.columns.length === 0) {
         columnDefs.push(hsValueColumn({
@@ -705,7 +707,18 @@ window.hsPasteText = async function (text) {
     const focused = gridApi.getFocusedCell();
     const valueColumns = gridApi.getAllDisplayedColumns()
         .filter(c => (c.getColDef().field || "").startsWith("c"));
-    const startCol = focused ? valueColumns.findIndex(c => c.getColId() === focused.column.getColId()) : -1;
+    let startCol = focused ? valueColumns.findIndex(c => c.getColId() === focused.column.getColId()) : -1;
+    // Focus on a row label (e.g. a whole row was selected): the copied text
+    // starts with the labels too, so skip them and paste the numbers onto numbers.
+    let skipLabels = 0;
+    if (startCol < 0 && focused && valueColumns.length) {
+        const labelColumns = gridApi.getAllDisplayedColumns()
+            .filter(c => (c.getColDef().field || "").startsWith("r"))
+            .map(c => c.getColId());
+        const at = labelColumns.indexOf(focused.column.getColId());
+        skipLabels = at >= 0 ? labelColumns.length - at : 0;
+        startCol = 0;
+    }
     if (startCol < 0) {
         hsShowMessage("Select a number cell first, then paste.", true);
         return;
@@ -717,7 +730,11 @@ window.hsPasteText = async function (text) {
     let skipped = 0;
     let formulaSkipped = 0;
     lines.forEach((line, r) => {
-        line.split("\t").forEach((raw, c) => {
+        line.split("\t").forEach((raw, rawCol) => {
+            const c = rawCol - skipLabels;
+            if (c < 0) {
+                return; // a copied row label: labels are not pasted over
+            }
             const rowIndex = focused.rowIndex + r;
             const column = valueColumns[startCol + c];
             if (rowIndex >= rowCount || !column) {
@@ -1173,6 +1190,108 @@ function hsSetupAlignment() {
     if (typeof gridApi !== "undefined" && gridApi) {
         gridApi.addEventListener("cellFocused", hsUpdateAlignButtons);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Select all: the corner above the row numbers (like Excel) and Ctrl+A
+// ---------------------------------------------------------------------------
+
+function hsSelectAll() {
+    const columns = gridApi.getAllDisplayedColumns().filter(c => c.getColId() !== "rowNumber");
+    const rowCount = gridApi.getDisplayedRowCount();
+    if (!columns.length || !rowCount) {
+        return;
+    }
+    selectionStartCell = { rowIndex: 0, columnId: columns[0].getColId() };
+    selectionEndCell = { rowIndex: rowCount - 1, columnId: columns[columns.length - 1].getColId() };
+    gridApi.setFocusedCell(0, columns[0].getColId());
+    if (typeof refreshCellSelection === "function") {
+        refreshCellSelection();
+    }
+}
+
+function hsDataColumns() {
+    return gridApi.getAllDisplayedColumns().filter(c => c.getColId() !== "rowNumber");
+}
+
+function hsSetSelection(startRow, startCol, endRow, endCol) {
+    selectionStartCell = { rowIndex: startRow, columnId: startCol };
+    selectionEndCell = { rowIndex: endRow, columnId: endCol };
+    // focus the top-left cell: paste starts there, the formula bar shows it
+    const columns = hsDataColumns().map(c => c.getColId());
+    const firstCol = columns[Math.min(columns.indexOf(startCol), columns.indexOf(endCol))];
+    gridApi.setFocusedCell(Math.min(startRow, endRow), firstCol);
+    if (typeof refreshCellSelection === "function") {
+        refreshCellSelection();
+    }
+}
+
+function hsSelectRows(fromRow, toRow) {
+    const columns = hsDataColumns();
+    if (!columns.length) {
+        return;
+    }
+    hsSetSelection(fromRow, columns[0].getColId(), toRow, columns[columns.length - 1].getColId());
+}
+
+function hsSelectColumns(fromColId, toColId) {
+    const rowCount = gridApi.getDisplayedRowCount();
+    const ids = hsDataColumns().map(c => c.getColId());
+    if (!rowCount || !ids.includes(fromColId) || !ids.includes(toColId)) {
+        return;
+    }
+    hsSetSelection(0, fromColId, rowCount - 1, toColId);
+}
+
+function hsSetupSelectAll() {
+    const gridElement = document.querySelector("#hypersheet-grid");
+    if (!gridElement) {
+        return;
+    }
+    let rowAnchor = null;
+    let colAnchor = null;
+    gridElement.addEventListener("click", event => {
+        if (!event.target.closest) {
+            return;
+        }
+        if (event.target.closest(".ag-header-cell-resize")) {
+            return; // resizing a column, not selecting it
+        }
+        const corner = event.target.closest('.ag-header-cell[col-id="rowNumber"]');
+        if (corner) {
+            hsSelectAll();
+            return;
+        }
+        // Column header: select the whole column (Shift: several columns)
+        const header = event.target.closest(".ag-header-cell[col-id]");
+        if (header) {
+            const colId = header.getAttribute("col-id");
+            const from = event.shiftKey && colAnchor ? colAnchor : colId;
+            colAnchor = event.shiftKey && colAnchor ? colAnchor : colId;
+            hsSelectColumns(from, colId);
+            return;
+        }
+        // Row number: select the whole row (Shift: several rows)
+        const numberCell = event.target.closest('.ag-cell[col-id="rowNumber"]');
+        const rowEl = numberCell && numberCell.closest(".ag-row");
+        if (rowEl) {
+            const rowIndex = Number(rowEl.getAttribute("row-index"));
+            const from = event.shiftKey && rowAnchor !== null ? rowAnchor : rowIndex;
+            rowAnchor = event.shiftKey && rowAnchor !== null ? rowAnchor : rowIndex;
+            hsSelectRows(from, rowIndex);
+        }
+    });
+    gridElement.addEventListener("keydown", event => {
+        const ctrl = event.ctrlKey || event.metaKey;
+        if (!ctrl || event.key.toLowerCase() !== "a") {
+            return;
+        }
+        if (typeof isTextEditorTarget === "function" && isTextEditorTarget(event.target)) {
+            return; // inside a cell editor: select the text, not the sheet
+        }
+        event.preventDefault();
+        hsSelectAll();
+    }, true);
 }
 
 // ---------------------------------------------------------------------------

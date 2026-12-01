@@ -1032,3 +1032,31 @@ body {
 .ag-theme-quartz .ag-cell.ag-right-aligned-cell {
     justify-content: flex-end;
 }
+
+/* Select-all corner (top left, above the row numbers), like Excel */
+.ag-theme-quartz .ag-header-cell[col-id="rowNumber"] {
+    cursor: pointer;
+    position: relative;
+}
+
+.ag-theme-quartz .ag-header-cell[col-id="rowNumber"]::after {
+    content: "";
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-width: 0 0 9px 9px;
+    border-color: transparent transparent #9aa3ad transparent;
+}
+
+.ag-theme-quartz .ag-header-cell[col-id="rowNumber"]:hover::after {
+    border-color: transparent transparent #217346 transparent;
+}
+
+/* Click a column header / row number to select it, like Excel */
+.ag-theme-quartz .ag-header-cell,
+.ag-theme-quartz .ag-cell[col-id="rowNumber"] {
+    cursor: pointer;
+}

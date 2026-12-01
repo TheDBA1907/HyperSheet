@@ -193,7 +193,8 @@ function createRowNumberColumn() {
         resizable: false,
 
         cellClass: "row-number-cell",
-        headerClass: "row-number-header"
+        headerClass: "row-number-header",
+        headerTooltip: "Select all (Ctrl+A)"
     };
 }
 
