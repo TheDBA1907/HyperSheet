@@ -792,3 +792,19 @@ body {
 .ag-theme-quartz .hs-editable {
     background-color: #ffffff;
 }
+
+/* Invisible textarea that makes the browser's right-click menu offer Copy / Paste */
+#hsClipboardCatcher {
+    position: fixed;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    outline: none;
+    resize: none;
+    opacity: 0;
+    z-index: 2000;
+    background: transparent;
+    color: transparent;
+    overflow: hidden;
+}

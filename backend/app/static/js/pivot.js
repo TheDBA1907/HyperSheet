@@ -34,6 +34,7 @@ document.addEventListener("DOMContentLoaded", function () {
         gridApi.addEventListener("rowDataUpdated", () => hsUpdateFormulaBar());
     }
     hsSetupFormulaBar();
+    hsSetupContextMenuClipboard();
     hsRefreshFileList();
 });
 
@@ -708,6 +709,115 @@ function hsSetupFormulaBar() {
     apply.addEventListener("click", () => {
         hsApplyFormulaBar();
         hsUpdateFormulaBar();
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Right-click Copy / Paste
+//
+// Browsers grey out "Paste" when you right-click something that is not a text
+// field. Trick (also used by code editors): on right-click, put an invisible
+// textarea under the mouse and focus it, so the browser's own menu offers
+// Copy and Paste. Then we read what was pasted and write it into the cells.
+// ---------------------------------------------------------------------------
+
+function hsSetupContextMenuClipboard() {
+    const gridElement = document.querySelector("#hypersheet-grid");
+    if (!gridElement) {
+        return;
+    }
+    const catcher = document.createElement("textarea");
+    catcher.id = "hsClipboardCatcher";
+    catcher.setAttribute("aria-hidden", "true");
+    catcher.tabIndex = -1;
+    document.body.appendChild(catcher);
+
+    let restoreCell = null;
+
+    function hide() {
+        catcher.style.display = "none";
+        catcher.value = "";
+    }
+    hide();
+
+    gridElement.addEventListener("contextmenu", event => {
+        const cellEl = event.target.closest && event.target.closest(".ag-cell");
+        const rowEl = cellEl && cellEl.closest(".ag-row");
+        if (!cellEl || !rowEl) {
+            return;
+        }
+        const rowIndex = Number(rowEl.getAttribute("row-index"));
+        const colId = cellEl.getAttribute("col-id");
+        if (Number.isNaN(rowIndex) || !colId || colId === "rowNumber") {
+            return;
+        }
+
+        // Like Excel: right-clicking outside the selection selects that cell
+        const bounds = typeof getSelectionBounds === "function" ? getSelectionBounds() : null;
+        const columns = gridApi.getAllDisplayedColumns().filter(c => c.getColId() !== "rowNumber");
+        const colIndex = columns.findIndex(c => c.getColId() === colId);
+        const inside = bounds && rowIndex >= bounds.firstRow && rowIndex <= bounds.lastRow &&
+            colIndex >= bounds.firstColumn && colIndex <= bounds.lastColumn;
+        if (!inside) {
+            selectionStartCell = { rowIndex, columnId: colId };
+            selectionEndCell = { rowIndex, columnId: colId };
+            if (typeof refreshCellSelection === "function") {
+                refreshCellSelection();
+            }
+        }
+        gridApi.setFocusedCell(rowIndex, colId);
+        restoreCell = { rowIndex, colId };
+
+        // Invisible textarea under the mouse, holding the selection for "Copy"
+        const text = typeof buildSelectedCellsClipboardText === "function"
+            ? (buildSelectedCellsClipboardText() || "")
+            : "";
+        Object.assign(catcher.style, {
+            display: "block",
+            left: `${event.clientX - 10}px`,
+            top: `${event.clientY - 10}px`,
+        });
+        catcher.value = text || " ";
+        catcher.focus();
+        catcher.select();
+        // Do not preventDefault: the browser shows its own menu for the textarea
+    }, true);
+
+    catcher.addEventListener("paste", event => {
+        event.preventDefault();
+        const text = event.clipboardData ? event.clipboardData.getData("text/plain") : "";
+        hide();
+        if (restoreCell) {
+            gridApi.setFocusedCell(restoreCell.rowIndex, restoreCell.colId);
+        }
+        if (!text) {
+            return;
+        }
+        if (window.hsPivotMode && window.hsPasteText) {
+            window.hsPasteText(text);
+        } else if (typeof pasteClipboardText === "function") {
+            pasteClipboardText(text);
+        }
+    });
+
+    catcher.addEventListener("copy", () => {
+        // the browser copies the textarea's selected text (the selected cells)
+        setTimeout(() => {
+            hide();
+            if (restoreCell) {
+                gridApi.setFocusedCell(restoreCell.rowIndex, restoreCell.colId);
+            }
+        }, 0);
+    });
+
+    catcher.addEventListener("blur", () => setTimeout(hide, 0));
+    catcher.addEventListener("keydown", event => {
+        if (event.key === "Escape") {
+            hide();
+            if (restoreCell) {
+                gridApi.setFocusedCell(restoreCell.rowIndex, restoreCell.colId);
+            }
+        }
     });
 }
 
