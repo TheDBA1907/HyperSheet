@@ -117,3 +117,28 @@ def test_concurrent_writes_do_not_conflict(client):
     assert codes == [200] * 40
     p = pivot(client, rows=["Bölge"], filters={"Senaryo": ["Bütçe"], "Ölçü": ["Gelir"]})
     assert p["values"][0][0] in range(40)  # tek hucre, cift kayit yok
+
+
+def test_formula_api(client):
+    import_file(client)
+    r = client.post("/api/v1/hyper/files/test/formulas",
+                    json={"dimension": "Ölçü", "name": "Kâr", "expression": "=Gelir - Gider"})
+    assert r.status_code == 200, r.text
+    assert r.json()["formulas"] == {"Ölçü": {"Kâr": "Gelir - Gider"}}
+    model = client.get("/api/v1/hyper/files/test/model").json()
+    assert model["formulas"] == {"Ölçü": {"Kâr": "Gelir - Gider"}}
+    assert "Kâr" in [d for d in model["dimensions"] if d["name"] == "Ölçü"][0]["members"]
+    p = pivot(client, rows=["Bölge"], columns=["Ölçü"], filters={"Senaryo": ["Bütçe"]})
+    assert [row[-1] for row in p["values"]] == [40, 80]
+
+    bad = client.post("/api/v1/hyper/files/test/formulas", json={"dimension": "Ölçü", "name": "X", "expression": "Gelir - Vergi"})
+    assert bad.status_code == 400 and "Bilinmeyen ad" in bad.json()["detail"]
+    w = client.post("/api/v1/hyper/files/test/cells", json={"cells": [
+        {"coords": {"Bölge": "Ege", "Senaryo": "Bütçe", "Ölçü": "Kâr"}, "value": 1}]})
+    assert w.status_code == 400 and "hesaplanır" in w.json()["detail"]
+    w = client.post("/api/v1/hyper/files/test/cells", json={"cells": [
+        {"coords": {"Bölge": "Ege", "Senaryo": "Bütçe", "Ölçü": "Gelir"}, "value": "=A1+B1"}]})
+    assert w.status_code == 400 and "Hücreye formül yazılmaz" in w.json()["detail"]
+
+    d = client.delete("/api/v1/hyper/files/test/formulas", params={"dimension": "Ölçü", "member": "Kâr"})
+    assert d.status_code == 200 and d.json()["formulas"] == {}

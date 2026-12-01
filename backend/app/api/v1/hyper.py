@@ -7,6 +7,8 @@ Uc noktalar (/api/v1/hyper):
   GET  /files/{name}/model      Boyutlar ve elemanlar
   POST /files/{name}/pivot      Pivot sorgusu
   POST /files/{name}/cells      Hucrelere deger yaz (veri girisi)
+  POST /files/{name}/formulas   Formul ekle / guncelle (Kâr = Gelir - Gider)
+  DELETE /files/{name}/formulas Formulu sil
 """
 
 from __future__ import annotations
@@ -157,6 +159,7 @@ def file_model(name: str):
             "name": _hyper_path(name).stem,
             "dimensions": f.dimensions(),
             "measure_dimension": f.get_meta("measure_dimension"),
+            "formulas": f.formulas(),
             "source_file": f.get_meta("source_file"),
             "source_sheet": f.get_meta("source_sheet"),
         }
@@ -207,6 +210,12 @@ def _parse_cell_value(value) -> float | None:
     if isinstance(value, str):
         if value.strip() == "":
             return None
+        if value.strip().startswith("="):
+            raise HTTPException(
+                400,
+                "Hücreye formül yazılmaz. Formülü bir kez ad vererek tanımlayın: "
+                "Measures panelinde \"+ Formula\" (örnek: Kâr = Gelir - Gider).",
+            )
         number = import_service.to_number(value)
         if number is None:
             raise HTTPException(400, f"Sayı değil: {value}")
@@ -226,6 +235,38 @@ def write_cells(name: str, req: CellsRequest):
         try:
             f.set_cells(parsed)
             return {"written": len(parsed), "values": [f.get_cell(coords) for coords, _ in parsed[:1000]]}
+        except HyperFileError as error:
+            raise HTTPException(400, str(error))
+        finally:
+            f.close()
+
+
+class FormulaRequest(BaseModel):
+    dimension: str
+    name: str
+    expression: str
+
+
+@router.post("/files/{name}/formulas")
+def save_formula(name: str, req: FormulaRequest):
+    with _WRITE_LOCK:
+        f = _open(name)
+        try:
+            f.set_formula(req.dimension, req.name, req.expression)
+            return {"formulas": f.formulas()}
+        except HyperFileError as error:
+            raise HTTPException(400, str(error))
+        finally:
+            f.close()
+
+
+@router.delete("/files/{name}/formulas")
+def remove_formula(name: str, dimension: str, member: str):
+    with _WRITE_LOCK:
+        f = _open(name)
+        try:
+            f.delete_formula(dimension, member)
+            return {"formulas": f.formulas()}
         except HyperFileError as error:
             raise HTTPException(400, str(error))
         finally:

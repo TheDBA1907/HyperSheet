@@ -854,3 +854,108 @@ body {
     height: 30px;
     flex: none;
 }
+
+/* Named formulas */
+.ag-theme-quartz .hs-formula {
+    font-style: italic;
+    color: #3730a3;
+    background-color: #f3f3ff;
+}
+
+.ag-theme-quartz .hs-formula-header .ag-header-cell-text,
+.ag-theme-quartz .hs-formula-label {
+    font-style: italic;
+    color: #3730a3;
+}
+
+.measure-row {
+    border-radius: 6px;
+}
+
+.measure-row.is-formula {
+    background: #161b2e;
+    border: 1px solid #2b3150;
+    padding: 2px 6px 6px;
+    margin: 4px 0;
+}
+
+.fx-badge {
+    font-style: italic;
+    font-weight: 700;
+    color: #a5b4fc;
+}
+
+.formula-line {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding-left: 26px;
+    font-size: 12px;
+    color: #a5b4fc;
+}
+
+.formula-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: Consolas, "Cascadia Mono", monospace;
+}
+
+.icon-button {
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: #8b97a6;
+    cursor: pointer;
+    font-size: 13px;
+    padding: 2px 6px;
+}
+
+.icon-button:hover {
+    border-color: #3b4654;
+    color: #f3f4f6;
+}
+
+.icon-button.danger:hover {
+    color: #f87171;
+}
+
+.add-formula {
+    margin-top: 10px;
+    width: 100%;
+}
+
+.formula-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+    padding: 10px;
+    border: 1px solid #2b3150;
+    border-radius: 8px;
+    background: #161b2e;
+}
+
+.formula-editor label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: #9ca3af;
+}
+
+.formula-editor input {
+    background: #202a35;
+    color: #f3f4f6;
+    border: 1px solid #3b4654;
+    border-radius: 5px;
+    padding: 6px 8px;
+    font: inherit;
+    font-size: 13px;
+}
+
+.formula-editor .modal-actions {
+    margin-top: 0;
+}

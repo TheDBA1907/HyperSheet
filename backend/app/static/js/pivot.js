@@ -176,6 +176,22 @@ function hsRenderDimensionList() {
     list.querySelectorAll(".dim-chip").forEach(hsMakeDraggable);
 }
 
+function hsFormulaText(dim, member) {
+    const f = hsState.model && hsState.model.formulas && hsState.model.formulas[dim];
+    return f && Object.prototype.hasOwnProperty.call(f, member) ? f[member] : null;
+}
+
+function hsCoordsFormula(coords) {
+    // First formula among the cell's coordinates: {dim, member, text} or null
+    for (const [dim, member] of Object.entries(coords)) {
+        const text = hsFormulaText(dim, member);
+        if (text !== null) {
+            return { dim, member, text };
+        }
+    }
+    return null;
+}
+
 function hsRenderMeasureList() {
     const list = document.querySelector("#measureList");
     const measureDim = hsState.model.measure_dimension;
@@ -184,11 +200,34 @@ function hsRenderMeasureList() {
         return;
     }
     const selected = hsState.layout.filters[measureDim] || null; // null = all
-    list.innerHTML = hsMembers(measureDim).map(m => `
-        <label class="measure-item">
-            <input type="checkbox" value="${hsEscape(m)}" ${!selected || selected.includes(m) ? "checked" : ""}>
-            ${hsEscape(m)}
-        </label>`).join("") +
+    list.innerHTML = hsMembers(measureDim).map(m => {
+        const formula = hsFormulaText(measureDim, m);
+        return `
+        <div class="measure-row ${formula !== null ? "is-formula" : ""}">
+            <label class="measure-item">
+                <input type="checkbox" value="${hsEscape(m)}" ${!selected || selected.includes(m) ? "checked" : ""}>
+                ${formula !== null ? '<span class="fx-badge" aria-label="formula">ƒ</span>' : ""}
+                <span>${hsEscape(m)}</span>
+            </label>
+            ${formula !== null ? `
+            <div class="formula-line">
+                <span class="formula-text" title="${hsEscape(formula)}">= ${hsEscape(formula)}</span>
+                <button class="icon-button" type="button" data-edit="${hsEscape(m)}" aria-label="Edit formula ${hsEscape(m)}">✎</button>
+                <button class="icon-button danger" type="button" data-delete="${hsEscape(m)}" aria-label="Delete formula ${hsEscape(m)}">×</button>
+            </div>` : ""}
+        </div>`;
+    }).join("") +
+        `<div id="formulaEditor" class="formula-editor" hidden>
+            <label>Name <input id="formulaName" type="text" maxlength="100" placeholder="Kâr"></label>
+            <label>Formula <input id="formulaExpr" type="text" maxlength="500" placeholder="Gelir - Gider"></label>
+            <p class="hint">Use names: ${hsMembers(measureDim).filter(m => hsFormulaText(measureDim, m) === null).map(hsEscape).join(", ")}${Object.keys((hsState.model.formulas || {})[measureDim] || {}).length ? ", " + Object.keys(hsState.model.formulas[measureDim]).map(hsEscape).join(", ") : ""} · + − × / ( )</p>
+            <p id="formulaError" class="import-error"></p>
+            <div class="modal-actions">
+                <button id="formulaCancel" class="btn" type="button">Cancel</button>
+                <button id="formulaSave" class="btn primary" type="button">Save</button>
+            </div>
+        </div>
+        <button id="addFormulaButton" class="btn add-formula" type="button">+ Formula</button>` +
         (hsPlacement(measureDim)
             ? ""
             : '<p class="hint warn">"' + hsEscape(measureDim) +
@@ -196,7 +235,7 @@ function hsRenderMeasureList() {
 
     list.querySelectorAll("input[type=checkbox]").forEach(box => {
         box.addEventListener("change", function () {
-            const checked = [...list.querySelectorAll("input:checked")].map(b => b.value);
+            const checked = [...list.querySelectorAll("input[type=checkbox]:checked")].map(b => b.value);
             if (checked.length === 0) {
                 box.checked = true; // keep at least one
                 return;
@@ -210,6 +249,106 @@ function hsRenderMeasureList() {
             });
         });
     });
+
+    const editor = list.querySelector("#formulaEditor");
+    const nameInput = list.querySelector("#formulaName");
+    const exprInput = list.querySelector("#formulaExpr");
+    let editing = null;
+    const open = (name, expr) => {
+        editing = name;
+        nameInput.value = name || "";
+        exprInput.value = expr || "";
+        list.querySelector("#formulaError").textContent = "";
+        editor.hidden = false;
+        list.querySelector("#addFormulaButton").hidden = true;
+        (name ? exprInput : nameInput).focus();
+    };
+    const close = () => {
+        editor.hidden = true;
+        list.querySelector("#addFormulaButton").hidden = false;
+    };
+    const save = async () => {
+        const name = nameInput.value.trim();
+        const expr = exprInput.value.trim();
+        const errorBox = list.querySelector("#formulaError");
+        if (!name || !expr) {
+            errorBox.textContent = "Enter a name and a formula.";
+            return;
+        }
+        try {
+            await hsSaveFormula(measureDim, name, expr, editing);
+        } catch (error) {
+            errorBox.textContent = error.message;
+        }
+    };
+    list.querySelector("#addFormulaButton").addEventListener("click", () => open(null, ""));
+    list.querySelector("#formulaCancel").addEventListener("click", close);
+    list.querySelector("#formulaSave").addEventListener("click", save);
+    [nameInput, exprInput].forEach(input => input.addEventListener("keydown", event => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            save();
+        } else if (event.key === "Escape") {
+            close();
+        }
+    }));
+    list.querySelectorAll("[data-edit]").forEach(btn => btn.addEventListener("click", () => {
+        open(btn.dataset.edit, hsFormulaText(measureDim, btn.dataset.edit));
+    }));
+    list.querySelectorAll("[data-delete]").forEach(btn => btn.addEventListener("click", () => {
+        hsDeleteFormula(measureDim, btn.dataset.delete);
+    }));
+}
+
+async function hsReloadModel() {
+    // Reload dimensions/formulas but keep the user's layout
+    const model = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/model`);
+    hsState.model = model;
+    const valid = new Set(model.dimensions.map(d => d.name));
+    const l = hsState.layout;
+    l.rows = l.rows.filter(d => valid.has(d));
+    l.columns = l.columns.filter(d => valid.has(d));
+    l.filterDims = l.filterDims.filter(d => valid.has(d));
+    for (const [dim, members] of Object.entries(l.filters)) {
+        const existing = new Set(hsMembers(dim));
+        l.filters[dim] = members.filter(m => existing.has(m));
+        if (!valid.has(dim) || l.filters[dim].length === 0) {
+            delete l.filters[dim];
+        }
+    }
+    hsRenderPanels();
+    await hsRunPivot();
+}
+
+async function hsSaveFormula(dim, name, expression, previousName) {
+    if (previousName && previousName.toLowerCase() !== name.toLowerCase()) {
+        throw new Error("Renaming a formula is not supported yet; delete it and create a new one.");
+    }
+    await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/formulas`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dimension: dim, name, expression }),
+    });
+    // A new formula should be visible even if the measure list is filtered
+    const filtered = hsState.layout.filters[dim];
+    if (filtered && !filtered.some(m => m.toLowerCase() === name.toLowerCase())) {
+        filtered.push(name);
+    }
+    await hsReloadModel();
+    hsShowMessage(`Formula saved: ${name} = ${hsFormulaText(dim, name) ?? expression}`, false);
+}
+
+async function hsDeleteFormula(dim, name) {
+    try {
+        await hsFetchJson(
+            `${HS_API}/files/${encodeURIComponent(hsState.file)}/formulas?dimension=${encodeURIComponent(dim)}&member=${encodeURIComponent(name)}`,
+            { method: "DELETE" },
+        );
+        await hsReloadModel();
+        hsShowMessage(`Formula deleted: ${name}`, false);
+    } catch (error) {
+        hsShowMessage(`Not deleted: ${error.message}`, true);
+    }
 }
 
 function hsRenderZones() {
@@ -385,13 +524,20 @@ function hsSummedDimensions() {
         .filter(n => !(l.filters[n] && l.filters[n].length === 1));
 }
 
+function hsParamsFormula(params) {
+    if (!params.data || !hsState.lastResult) {
+        return null;
+    }
+    return hsCoordsFormula(hsCellCoords(params.data._r, params.colDef.field));
+}
+
 function hsValueColumn(colDef) {
     return {
         type: "rightAligned",
         valueFormatter: hsFormatValue,
         valueParser: p => p.newValue, // the server parses (Turkish format, empty = no data)
-        editable: () => hsState.writable,
-        cellClass: () => (hsState.writable ? "hs-editable" : "hs-aggregate"),
+        editable: params => hsState.writable && !hsParamsFormula(params),
+        cellClass: params => (hsParamsFormula(params) ? "hs-formula" : (hsState.writable ? "hs-editable" : "hs-aggregate")),
         minWidth: 64, // never narrower than an Excel column
         ...colDef,
     };
@@ -413,11 +559,13 @@ function hsBuildColumnTree(columnHeaders) {
         path.forEach((label, depth) => {
             const isLeaf = depth === path.length - 1;
             if (isLeaf) {
-                level.push(hsValueColumn({
-                    headerName: label,
-                    field: `c${index}`,
-                    width: 64,
-                }));
+                const colDims = hsState.layout.columns;
+                const isFormula = path.some((lab, i) => hsFormulaText(colDims[i], lab) !== null);
+                const colDef = { headerName: isFormula ? `ƒ ${label}` : label, field: `c${index}`, width: 64 };
+                if (isFormula) {
+                    colDef.headerClass = "ag-right-aligned-header hs-formula-header";
+                }
+                level.push(hsValueColumn(colDef));
                 return;
             }
             let group = level.length ? level[level.length - 1] : null;
@@ -442,7 +590,10 @@ function hsRenderPivotGrid(result) {
         editable: false,
         width: 64,
         minWidth: 64,
-        cellClass: "pivot-row-header",
+        cellClass: params => {
+            const label = params.data && result.row_headers[params.data._r] ? result.row_headers[params.data._r][i] : null;
+            return hsFormulaText(dim, label) !== null ? "pivot-row-header hs-formula-label" : "pivot-row-header";
+        },
     }));
 
     if (l.columns.length === 0) {
@@ -554,6 +705,7 @@ window.hsPasteText = async function (text) {
     const rowCount = gridApi.getDisplayedRowCount();
     const cells = [];
     let skipped = 0;
+    let formulaSkipped = 0;
     lines.forEach((line, r) => {
         line.split("\t").forEach((raw, c) => {
             const rowIndex = focused.rowIndex + r;
@@ -563,10 +715,18 @@ window.hsPasteText = async function (text) {
                 return;
             }
             const node = gridApi.getDisplayedRowAtIndex(rowIndex);
-            cells.push({ coords: hsCellCoords(node.data._r, column.getColDef().field), value: raw.trim() });
+            const coords = hsCellCoords(node.data._r, column.getColDef().field);
+            if (hsCoordsFormula(coords)) {
+                formulaSkipped += 1; // calculated cells are never overwritten
+                return;
+            }
+            cells.push({ coords, value: raw.trim() });
         });
     });
     if (cells.length === 0) {
+        if (formulaSkipped) {
+            hsShowMessage("Those cells are formulas; they are calculated and cannot be pasted into.", true);
+        }
         return;
     }
     try {
@@ -577,7 +737,10 @@ window.hsPasteText = async function (text) {
         });
         await hsRunPivot();
         gridApi.setFocusedCell(focused.rowIndex, focused.column.getColId());
-        const extra = skipped ? ` · ${skipped} values were outside the table and skipped` : "";
+        let extra = skipped ? ` · ${skipped} values were outside the table and skipped` : "";
+        if (formulaSkipped) {
+            extra += ` · ${formulaSkipped} formula cells were left unchanged`;
+        }
         hsShowMessage(`Pasted ${cells.length} cells${extra}`, false);
     } catch (error) {
         hsShowMessage(`Nothing pasted: ${error.message}`, true);
@@ -586,16 +749,20 @@ window.hsPasteText = async function (text) {
 
 // Called from hypersheet.js when Delete / Backspace is pressed in pivot mode
 window.hsClearFocused = function () {
-    if (!hsState.writable) {
-        hsShowMessage("This view is read-only: some dimensions are added together.", true);
-        return;
-    }
     const focused = gridApi.getFocusedCell();
-    if (!focused || !focused.column.getColDef().field.startsWith("c")) {
+    if (!focused || !(focused.column.getColDef().field || "").startsWith("c")) {
         return;
     }
     const node = gridApi.getDisplayedRowAtIndex(focused.rowIndex);
     const field = focused.column.getColDef().field;
+    if (hsCoordsFormula(hsCellCoords(node.data._r, field))) {
+        hsShowMessage("This is a formula cell: change the formula in the formula bar or in Measures.", true);
+        return;
+    }
+    if (!hsState.writable) {
+        hsShowMessage("This view is read-only: some dimensions are added together.", true);
+        return;
+    }
     const oldValue = node.data[field];
     if (oldValue === null || oldValue === undefined) {
         return;
@@ -635,8 +802,12 @@ function hsFocusedInfo() {
     }
     const field = colDef.field || focused.column.getColId();
     const isPivotValue = Boolean(window.hsPivotMode && field.startsWith("c"));
-    const editable = window.hsPivotMode ? (isPivotValue && hsState.writable) : colDef.editable !== false;
+    const formula = isPivotValue && node.data ? hsCoordsFormula(hsCellCoords(node.data._r, field)) : null;
+    const editable = window.hsPivotMode
+        ? (isPivotValue && (formula !== null || hsState.writable))
+        : colDef.editable !== false;
     return {
+        formula,
         node,
         field,
         colId: focused.column.getColId(),
@@ -663,7 +834,11 @@ function hsUpdateFormulaBar() {
     address.value = info.address;
     address.title = info.isPivotValue ? Object.values(hsCellCoords(info.node.data._r, info.field)).join(" / ") : "";
     const v = info.value;
-    input.value = v === null || v === undefined ? "" : (typeof v === "number" ? hsPlainNumber.format(v) : String(v));
+    if (info.formula) {
+        input.value = `=${info.formula.text}`;
+    } else {
+        input.value = v === null || v === undefined ? "" : (typeof v === "number" ? hsPlainNumber.format(v) : String(v));
+    }
     input.readOnly = !info.editable;
     input.title = info.editable ? "" : (window.hsPivotMode ? "Read-only cell" : "");
 }
@@ -675,6 +850,17 @@ function hsApplyFormulaBar() {
         return;
     }
     const oldValue = info.value;
+    if (info.formula) {
+        // Editing a formula cell changes the formula itself: every cell follows
+        const f = info.formula;
+        hsSaveFormula(f.dim, f.member, input.value, f.member)
+            .catch(error => hsShowMessage(`Formula not saved: ${error.message}`, true))
+            .finally(() => {
+                gridApi.setFocusedCell(info.rowIndex, info.colId);
+                hsUpdateFormulaBar();
+            });
+        return;
+    }
     if (info.isPivotValue) {
         hsSetCellSilently(info.node, info.field, input.value);
         hsWriteCell(info.node, info.field, input.value, oldValue).then(hsUpdateFormulaBar);

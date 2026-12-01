@@ -22,8 +22,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
+import json
+import sys
+
 import duckdb
 import numpy as np
+
+from app.storage import formula as fx
 
 FORMAT_VERSION = "1"
 
@@ -57,6 +62,7 @@ class HyperFile:
             " name VARCHAR NOT NULL, sort_order INTEGER NOT NULL)"
         )
         con.execute("CREATE TABLE hs_cells (value DOUBLE)")
+        con.execute("CREATE TABLE hs_formulas (member_id INTEGER, tokens VARCHAR NOT NULL)")
         con.execute("COMMIT")
         return cls(con, path)
 
@@ -74,6 +80,8 @@ class HyperFile:
         if row is None or row[0] != FORMAT_VERSION:
             con.close()
             raise HyperFileError(f"Desteklenmeyen dosya surumu: {row[0] if row else '?'}")
+        # Formul destegi sonradan eklendi: eski dosyalara tabloyu ekle
+        con.execute("CREATE TABLE IF NOT EXISTS hs_formulas (member_id INTEGER, tokens VARCHAR NOT NULL)")
         return cls(con, path)
 
     def close(self) -> None:
@@ -212,7 +220,12 @@ class HyperFile:
         dim_id = self._dim_id(name)
         if self._cell_count() > 0 and keep_member is None:
             raise HyperFileError("Dosyada veri var: hangi elemanin verisinin kalacagini secmelisiniz (keep_member)")
+        if keep_member is not None and self._member_id(dim_id, keep_member) in self._formula_rows():
+            raise HyperFileError(f"'{keep_member}' bir formül; verisi olan bir eleman seçin")
         with self._transaction():
+            self._con.execute(
+                "DELETE FROM hs_formulas WHERE member_id IN (SELECT id FROM hs_members WHERE dimension_id = ?)", [dim_id]
+            )
             if keep_member is not None:
                 keep_id = self._member_id(dim_id, keep_member)
                 self._con.execute(f"DELETE FROM hs_cells WHERE d_{dim_id} IS DISTINCT FROM ?", [keep_id])
@@ -300,9 +313,87 @@ class HyperFile:
         """Elemani ve ona ait tum hucreleri her yerden siler."""
         dim_id = self._dim_id(dimension)
         mid = self._member_id(dim_id, name)
+        users = self._formulas_using(mid)
+        if users:
+            raise HyperFileError(f"'{name}' şu formüllerde kullanılıyor: {', '.join(users)}. Önce onları değiştirin ya da silin.")
         with self._transaction():
             self._con.execute(f"DELETE FROM hs_cells WHERE d_{dim_id} = ?", [mid])
+            self._con.execute("DELETE FROM hs_formulas WHERE member_id = ?", [mid])
             self._con.execute("DELETE FROM hs_members WHERE id = ?", [mid])
+
+    # ------------------------------------------------------------------
+    # Formuller (adlandirilmis, Improv tarzi)
+    # ------------------------------------------------------------------
+
+    def _formula_rows(self) -> dict[int, list]:
+        """member_id -> tokens"""
+        return {mid: json.loads(t) for mid, t in self._con.execute("SELECT member_id, tokens FROM hs_formulas").fetchall()}
+
+    def _member_name(self, mid: int) -> str:
+        row = self._con.execute("SELECT name FROM hs_members WHERE id = ?", [mid]).fetchone()
+        return row[0] if row else "?"
+
+    def _formulas_using(self, mid: int) -> list[str]:
+        return [self._member_name(fid) for fid, tokens in self._formula_rows().items() if mid in fx.references(tokens)]
+
+    def formulas(self) -> dict[str, dict[str, str]]:
+        """{boyut: {eleman: "Gelir - Gider"}}"""
+        out: dict[str, dict[str, str]] = {}
+        rows = self._con.execute(
+            "SELECT d.name, m.name, f.tokens FROM hs_formulas f JOIN hs_members m ON m.id = f.member_id"
+            " JOIN hs_dimensions d ON d.id = m.dimension_id ORDER BY d.sort_order, m.sort_order"
+        ).fetchall()
+        for dim_name, member_name, tokens in rows:
+            out.setdefault(dim_name, {})[member_name] = fx.render(json.loads(tokens), self._member_name)
+        return out
+
+    def set_formula(self, dimension: str, name: str, expression: str) -> None:
+        """Formul ekler ya da gunceller. Ad, boyutta yeni bir eleman olur.
+
+        Formul ayni boyuttaki elemanlara isimleriyle basvurur.
+        """
+        dim_id = self._dim_id(dimension)
+        name = name.strip()
+        if not name:
+            raise HyperFileError("Formül adı boş olamaz")
+        members = dict(
+            (n.lower(), mid)
+            for mid, n in self._con.execute("SELECT id, name FROM hs_members WHERE dimension_id = ?", [dim_id]).fetchall()
+        )
+        existing = members.get(name.lower())
+        formulas = self._formula_rows()
+        if existing is not None and existing not in formulas:
+            raise HyperFileError(f"'{name}' adında verisi olan bir eleman zaten var; formüle başka bir ad verin")
+        try:
+            tokens = fx.tokenize(expression, members)
+        except fx.FormulaError as error:
+            raise HyperFileError(str(error))
+        # Dongu kontrolu (kendine ya da dolayli olarak kendine basvuru)
+        graph = {fid: fx.references(t) for fid, t in formulas.items()}
+        me = existing if existing is not None else -1
+        graph[me] = fx.references(tokens)
+
+        def reaches(start, target, seen=()):
+            for ref in graph.get(start, ()):
+                if ref == target or (ref not in seen and reaches(ref, target, seen + (ref,))):
+                    return True
+            return False
+
+        if me in graph[me] or reaches(me, me):
+            raise HyperFileError("Formül kendine (dolaylı olarak da olsa) başvuramaz")
+        with self._transaction():
+            if existing is None:
+                existing = self._insert_member(dim_id, name)
+            else:
+                self._con.execute("DELETE FROM hs_formulas WHERE member_id = ?", [existing])
+            self._con.execute("INSERT INTO hs_formulas VALUES (?, ?)", [existing, json.dumps(tokens)])
+
+    def delete_formula(self, dimension: str, name: str) -> None:
+        dim_id = self._dim_id(dimension)
+        mid = self._member_id(dim_id, name)
+        if mid not in self._formula_rows():
+            raise HyperFileError(f"'{name}' bir formül değil")
+        self.delete_member(dimension, name)
 
     # ------------------------------------------------------------------
     # Hucreler
@@ -326,6 +417,7 @@ class HyperFile:
         for mid, did, mname in self._con.execute("SELECT id, dimension_id, name FROM hs_members").fetchall():
             members[did][mname.lower()] = mid
 
+        formula_ids = set(self._formula_rows())
         dim_ids = [did for did, _ in dims]
         columns: dict[int, list[int]] = {did: [] for did in dim_ids}
         values: list[float] = []
@@ -339,6 +431,8 @@ class HyperFile:
                 mid = members[did].get(str(member_name).lower())
                 if mid is None:
                     raise HyperFileError(f"'{real_name}' boyutunda eleman bulunamadi: {member_name}")
+                if mid in formula_ids:
+                    raise HyperFileError(f"'{member_name}' bir formül; değeri hesaplanır, üzerine yazılamaz")
                 columns[did].append(mid)
                 seen.add(did)
             if len(seen) != len(dim_ids):
@@ -377,9 +471,19 @@ class HyperFile:
 
     def get_cell(self, coords: Mapping[str, str]) -> float | None:
         ids = self._coords_to_ids(coords)
-        where = " AND ".join(f"d_{d} = ?" for d in ids)
-        row = self._con.execute(f"SELECT value FROM hs_cells WHERE {where}", list(ids.values())).fetchone()
-        return None if row is None else row[0]
+        formulas = {mid: fx.parse(t) for mid, t in self._formula_rows().items()}
+
+        def value(ids: dict[int, int], depth: int = 0) -> float | None:
+            if depth > 50:
+                raise HyperFileError("Formüller çok derin iç içe")
+            for dim, mid in ids.items():
+                if mid in formulas:
+                    return fx.evaluate(formulas[mid], lambda ref: value({**ids, dim: ref}, depth + 1))
+            where = " AND ".join(f"d_{d} = ?" for d in ids)
+            row = self._con.execute(f"SELECT value FROM hs_cells WHERE {where}", list(ids.values())).fetchone()
+            return None if row is None else row[0]
+
+        return value(ids)
 
     # ------------------------------------------------------------------
     # Pivot sorgusu
@@ -440,14 +544,92 @@ class HyperFile:
 
         row_axis = axis(row_ids)
         col_axis = axis(col_ids)
-        nr = len(row_ids)
         lookup = {tuple(r[:-1]): r[-1] for r in result}
-        values = [
-            [lookup.get(tuple(m[0] for m in ra) + tuple(m[0] for m in ca)) for ca in col_axis]
-            for ra in row_axis
-        ]
+
+        formulas = {mid: fx.parse(t) for mid, t in self._formula_rows().items()}
+        formula_dims: dict[int, set[int]] = {}
+        if formulas:
+            for mid, did in self._con.execute(
+                f"SELECT id, dimension_id FROM hs_members WHERE id IN ({', '.join('?' * len(formulas))})", list(formulas)
+            ).fetchall():
+                formula_dims.setdefault(did, set()).add(mid)
+        filter_ids = {}
+        for fname, wanted in filters.items():
+            d = self._dim_id(fname)
+            filter_ids[d] = {self._member_id(d, n) for n in ([wanted] if isinstance(wanted, str) else wanted)}
+        axis_dims = row_ids + col_ids
+        relevant = [d for d in formula_dims if d in axis_dims or (filter_ids.get(d, set()) & formula_dims[d])]
+
+        if not relevant:
+            values = [
+                [lookup.get(tuple(m[0] for m in ra) + tuple(m[0] for m in ca)) for ca in col_axis]
+                for ra in row_axis
+            ]
+        else:
+            values = self._pivot_with_formulas(row_ids, col_ids, row_axis, col_axis, relevant, filter_ids, formulas)
         return {
             "row_headers": [[m[1] for m in ra] for ra in row_axis],
             "column_headers": [[m[1] for m in ca] for ca in col_axis],
             "values": values,
         }
+
+    def _pivot_with_formulas(self, row_ids, col_ids, row_axis, col_axis, relevant, filter_ids, formulas):
+        """Formul iceren pivot: once toplanir, sonra formul hesaplanir.
+
+        Formul boyutlari (relevant) SQL'de filtrelenmez, gruplanir; formul,
+        ayni baglamdaki toplanmis degerler uzerinden Python'da hesaplanir.
+        Boylece Kâr Marjı = Kâr / Gelir toplam satirinda da dogru cikar.
+        """
+        axis_dims = row_ids + col_ids
+        extra = [d for d in relevant if d not in axis_dims]
+        group_dims = axis_dims + extra
+        where, params = [], []
+        for d, mids in filter_ids.items():
+            if d in relevant:
+                continue
+            where.append(f"d_{d} IN ({', '.join('?' * len(mids))})")
+            params += list(mids)
+        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        cols = [f"d_{d}" for d in group_dims]
+        rows = self._con.execute(
+            f"SELECT {', '.join(cols)}, sum(value) FROM hs_cells {where_sql} GROUP BY {', '.join(cols)}", params
+        ).fetchall()
+        lookup = {tuple(r[:-1]): r[-1] for r in rows}
+        memo: dict[tuple, float | None] = {}
+        sys.setrecursionlimit(max(sys.getrecursionlimit(), 5000))
+
+        def cell(key: tuple, depth: int = 0) -> float | None:
+            if key in memo:
+                return memo[key]
+            if depth > 50:
+                raise HyperFileError("Formüller çok derin iç içe")
+            result = None
+            for pos, mid in enumerate(key):
+                if mid in formulas:
+                    result = fx.evaluate(
+                        formulas[mid], lambda ref: cell(key[:pos] + (ref,) + key[pos + 1:], depth + 1)
+                    )
+                    break
+            else:
+                result = lookup.get(key)
+            memo[key] = result
+            return result
+
+        # Eksende olmayan formul boyutlari: filtredeki elemanlarin toplami
+        extra_sets = [sorted(filter_ids[d]) for d in extra]
+
+        def total(base: tuple) -> float | None:
+            combos = [()]
+            for members in extra_sets:
+                combos = [c + (m,) for c in combos for m in members]
+            acc = None
+            for combo in combos:
+                v = cell(base + combo)
+                if v is not None:
+                    acc = v if acc is None else acc + v
+            return acc
+
+        return [
+            [total(tuple(m[0] for m in ra) + tuple(m[0] for m in ca)) for ca in col_axis]
+            for ra in row_axis
+        ]
