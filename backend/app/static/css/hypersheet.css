@@ -182,8 +182,8 @@ th {
     --ag-font-family: Arial, Helvetica, sans-serif;
     --ag-font-size: 12px;
 
-    --ag-row-height: 24px;
-    --ag-header-height: 26px;
+    --ag-row-height: 20px;
+    --ag-header-height: 20px;
 
     --ag-grid-size: 4px;
     --ag-cell-horizontal-padding: 6px;
@@ -210,13 +210,13 @@ th {
     display: flex;
     align-items: center;
 
-    padding-left: 6px;
-    padding-right: 6px;
+    padding-left: 3px;
+    padding-right: 3px;
 
     border-right: 1px solid #e1e1e1;
     border-bottom: 1px solid #e1e1e1;
 
-    line-height: 23px;
+    line-height: 19px;
 }
 
 /* Satırlar */
@@ -228,8 +228,8 @@ th {
 /* Başlık hücreleri */
 .ag-theme-quartz .ag-header-cell,
 .ag-theme-alpine .ag-header-cell {
-    padding-left: 6px;
-    padding-right: 6px;
+    padding-left: 3px;
+    padding-right: 3px;
 
     border-right: 1px solid #c8c8c8;
 
@@ -781,4 +781,14 @@ body {
 .zone-chip,
 .measure-item {
     font-size: 12px;
+}
+
+/* Pivot data entry */
+.ag-theme-quartz .hs-aggregate {
+    color: #6b7280;
+    background-color: #f7f7f8;
+}
+
+.ag-theme-quartz .hs-editable {
+    background-color: #ffffff;
 }

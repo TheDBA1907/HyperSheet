@@ -17,6 +17,8 @@ const hsState = {
     layout: null,        // { rows: [], columns: [], filterDims: [], filters: {dim: [members]} }
     history: [],         // previous layouts (undo)
     importSession: null, // preview response while the import dialog is open
+    lastResult: null,    // last pivot response (headers are needed to write cells)
+    writable: false,     // true when every pivot cell maps to exactly one stored cell
 };
 
 const hsNumber = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 2 });
@@ -25,6 +27,9 @@ document.addEventListener("DOMContentLoaded", function () {
     hsSetupImport();
     hsSetupZones();
     document.querySelector("#undoLayoutButton").addEventListener("click", hsUndoLayout);
+    if (typeof gridApi !== "undefined" && gridApi) {
+        gridApi.addEventListener("cellValueChanged", hsOnCellValueChanged);
+    }
     hsRefreshFileList();
 });
 
@@ -355,17 +360,36 @@ async function hsRunPivot() {
         }
         hsRenderPivotGrid(result);
         const ms = Math.round(performance.now() - started);
-        const summed = hsState.model.dimensions
-            .map(d => d.name)
-            .filter(n => !l.rows.includes(n) && !l.columns.includes(n))
-            .filter(n => !(l.filters[n] && l.filters[n].length === 1));
-        const summedText = summed.length ? ` · added together: ${summed.join(", ")}` : "";
+        const summed = hsSummedDimensions();
+        const summedText = summed.length
+            ? ` · added together: ${summed.join(", ")} — read-only. To edit, put them on Rows/Columns or pick one item in Filters.`
+            : " · click a cell to edit";
         hsShowMessage(`${result.values.length} rows · ${ms} ms${summedText}`, false);
     } catch (error) {
         if (requestId === hsPivotRequestId) {
             hsShowMessage(error.message, true);
         }
     }
+}
+
+function hsSummedDimensions() {
+    const l = hsState.layout;
+    return hsState.model.dimensions
+        .map(d => d.name)
+        .filter(n => !l.rows.includes(n) && !l.columns.includes(n))
+        .filter(n => !(l.filters[n] && l.filters[n].length === 1));
+}
+
+function hsValueColumn(colDef) {
+    return {
+        type: "rightAligned",
+        valueFormatter: hsFormatValue,
+        valueParser: p => p.newValue, // the server parses (Turkish format, empty = no data)
+        editable: () => hsState.writable,
+        cellClass: () => (hsState.writable ? "hs-editable" : "hs-aggregate"),
+        minWidth: 64, // never narrower than an Excel column
+        ...colDef,
+    };
 }
 
 function hsFormatValue(params) {
@@ -384,14 +408,11 @@ function hsBuildColumnTree(columnHeaders) {
         path.forEach((label, depth) => {
             const isLeaf = depth === path.length - 1;
             if (isLeaf) {
-                level.push({
+                level.push(hsValueColumn({
                     headerName: label,
                     field: `c${index}`,
-                    type: "rightAligned",
-                    valueFormatter: hsFormatValue,
-                    editable: false,
-                    width: 120,
-                });
+                    width: 64,
+                }));
                 return;
             }
             let group = level.length ? level[level.length - 1] : null;
@@ -414,25 +435,26 @@ function hsRenderPivotGrid(result) {
         field: `r${i}`,
         pinned: "left",
         editable: false,
-        width: 150,
+        width: 64,
+        minWidth: 64,
         cellClass: "pivot-row-header",
     }));
 
     if (l.columns.length === 0) {
-        columnDefs.push({
+        columnDefs.push(hsValueColumn({
             headerName: "Total",
             field: "c0",
-            type: "rightAligned",
-            valueFormatter: hsFormatValue,
-            editable: false,
-            width: 140,
-        });
+            width: 64,
+        }));
     } else {
         columnDefs.push(...hsBuildColumnTree(result.column_headers));
     }
 
+    hsState.lastResult = result;
+    hsState.writable = hsSummedDimensions().length === 0;
+
     const rowData = result.row_headers.map((headers, r) => {
-        const row = {};
+        const row = { _r: r };
         headers.forEach((label, i) => {
             // show a row label only when it changes (pivot style)
             const prev = r > 0 ? result.row_headers[r - 1] : null;
@@ -447,7 +469,85 @@ function hsRenderPivotGrid(result) {
 
     gridApi.setGridOption("columnDefs", columnDefs);
     gridApi.setGridOption("rowData", rowData);
+    // Like Excel widening a column for long numbers: start at 64 px, grow to fit content
+    setTimeout(() => gridApi.autoSizeAllColumns(), 0);
 }
+
+// ---------------------------------------------------------------------------
+// Data entry (write-back)
+// ---------------------------------------------------------------------------
+
+function hsSetCellSilently(node, field, value) {
+    // Update the grid without firing cellValueChanged (which would write again)
+    node.data[field] = value;
+    gridApi.refreshCells({ rowNodes: [node], columns: [field], force: true });
+}
+
+function hsCellCoords(rowIndex, field) {
+    // Full coordinates of a pivot cell: row headers + column headers + single-item filters
+    const l = hsState.layout;
+    const result = hsState.lastResult;
+    const coords = {};
+    const rowHeaders = result.row_headers[rowIndex] || [];
+    l.rows.forEach((dim, i) => { coords[dim] = rowHeaders[i]; });
+    const col = Number(field.slice(1));
+    const colHeaders = result.column_headers[col] || [];
+    l.columns.forEach((dim, i) => { coords[dim] = colHeaders[i]; });
+    for (const [dim, members] of Object.entries(l.filters)) {
+        if (!(dim in coords) && members.length === 1) {
+            coords[dim] = members[0];
+        }
+    }
+    return coords;
+}
+
+async function hsWriteCell(node, field, rawValue, oldValue) {
+    const coords = hsCellCoords(node.data._r, field);
+    try {
+        const body = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/cells`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cells: [{ coords, value: rawValue === undefined ? null : rawValue }] }),
+        });
+        hsSetCellSilently(node, field, body.values[0]);
+        const where = Object.values(coords).join(" / ");
+        hsShowMessage(body.values[0] === null ? `Cleared: ${where}` : `Saved: ${where}`, false);
+    } catch (error) {
+        hsSetCellSilently(node, field, oldValue);
+        hsShowMessage(`Not saved: ${error.message}`, true);
+    }
+}
+
+function hsOnCellValueChanged(event) {
+    if (!window.hsPivotMode || !hsState.writable || event.source === "api") {
+        return;
+    }
+    const field = event.colDef.field;
+    if (!field || !field.startsWith("c")) {
+        return;
+    }
+    hsWriteCell(event.node, field, event.newValue, event.oldValue);
+}
+
+// Called from hypersheet.js when Delete / Backspace is pressed in pivot mode
+window.hsClearFocused = function () {
+    if (!hsState.writable) {
+        hsShowMessage("This view is read-only: some dimensions are added together.", true);
+        return;
+    }
+    const focused = gridApi.getFocusedCell();
+    if (!focused || !focused.column.getColDef().field.startsWith("c")) {
+        return;
+    }
+    const node = gridApi.getDisplayedRowAtIndex(focused.rowIndex);
+    const field = focused.column.getColDef().field;
+    const oldValue = node.data[field];
+    if (oldValue === null || oldValue === undefined) {
+        return;
+    }
+    hsSetCellSilently(node, field, null);
+    hsWriteCell(node, field, null, oldValue);
+};
 
 // ---------------------------------------------------------------------------
 // Import dialog

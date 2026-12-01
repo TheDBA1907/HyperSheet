@@ -1,0 +1,119 @@
+import io
+
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import Workbook
+
+import app.api.v1.hyper as hyper_api
+from app.main import app
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(hyper_api, "WORKBOOKS_DIR", tmp_path / "workbooks")
+    monkeypatch.setattr(hyper_api, "UPLOADS_DIR", tmp_path / "uploads")
+    return TestClient(app)
+
+
+def excel_bytes():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Veri"
+    ws.append(["Bölge", "Senaryo", "Gelir", "Gider"])
+    ws.append(["Ege", "Bütçe", 100, 60])
+    ws.append(["Ege", "Gerçek", 90, 50])
+    ws.append(["Marmara", "Bütçe", 200, 120])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def import_file(client, name="test"):
+    r = client.post("/api/v1/hyper/import/preview", files={"file": ("veri.xlsx", excel_bytes())})
+    assert r.status_code == 200
+    p = r.json()
+    r = client.post("/api/v1/hyper/import/commit", json={
+        "upload_id": p["upload_id"], "sheet": p["sheet"], "name": name,
+        "columns": [{"name": c["name"], "role": c["role"]} for c in p["columns"]],
+    })
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def pivot(client, **body):
+    r = client.post("/api/v1/hyper/files/test/pivot", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_import_and_pivot(client):
+    stats = import_file(client)
+    assert stats["cells"] == 6
+    assert [f["name"] for f in client.get("/api/v1/hyper/files").json()] == ["test"]
+    p = pivot(client, rows=["Bölge"], columns=["Ölçü"], filters={"Senaryo": ["Bütçe"]})
+    assert p["values"] == [[100, 60], [200, 120]]
+
+
+def test_duplicate_name_needs_overwrite(client):
+    import_file(client)
+    r = client.post("/api/v1/hyper/import/preview", files={"file": ("veri.xlsx", excel_bytes())})
+    p = r.json()
+    body = {"upload_id": p["upload_id"], "sheet": p["sheet"], "name": "test",
+            "columns": [{"name": c["name"], "role": c["role"]} for c in p["columns"]]}
+    assert client.post("/api/v1/hyper/import/commit", json=body).status_code == 409
+    assert client.post("/api/v1/hyper/import/commit", json={**body, "overwrite": True}).status_code == 200
+
+
+def test_write_cells(client):
+    import_file(client)
+    ege_butce_gelir = {"Bölge": "Ege", "Senaryo": "Bütçe", "Ölçü": "Gelir"}
+    marmara_gercek_gelir = {"Bölge": "Marmara", "Senaryo": "Gerçek", "Ölçü": "Gelir"}  # bos hucre
+    r = client.post("/api/v1/hyper/files/test/cells", json={"cells": [
+        {"coords": ege_butce_gelir, "value": "1.250,5"},   # Turkce bicim
+        {"coords": marmara_gercek_gelir, "value": 0},      # gercek sifir
+    ]})
+    assert r.status_code == 200, r.text
+    assert r.json()["values"] == [1250.5, 0]
+    p = pivot(client, rows=["Bölge"], columns=["Senaryo"], filters={"Ölçü": ["Gelir"]})
+    assert p["values"] == [[1250.5, 90], [200, 0]]
+
+    # Bos deger = hucreyi temizle (0 degil)
+    r = client.post("/api/v1/hyper/files/test/cells", json={"cells": [{"coords": marmara_gercek_gelir, "value": ""}]})
+    assert r.json()["values"] == [None]
+    p = pivot(client, rows=["Bölge"], columns=["Senaryo"], filters={"Ölçü": ["Gelir"]})
+    assert p["values"][1] == [200, None]
+
+
+def test_write_rejects_bad_input(client):
+    import_file(client)
+    coords = {"Bölge": "Ege", "Senaryo": "Bütçe", "Ölçü": "Gelir"}
+    r = client.post("/api/v1/hyper/files/test/cells", json={"cells": [{"coords": coords, "value": "abc"}]})
+    assert r.status_code == 400 and "Sayı değil" in r.json()["detail"]
+    r = client.post("/api/v1/hyper/files/test/cells", json={"cells": [{"coords": {"Bölge": "Ege"}, "value": 1}]})
+    assert r.status_code == 400 and "eksik boyut" in r.json()["detail"]
+    r = client.post("/api/v1/hyper/files/yok/cells", json={"cells": [{"coords": coords, "value": 1}]})
+    assert r.status_code == 404
+    # Hicbir sey degismedi
+    p = pivot(client, rows=["Bölge"], filters={"Senaryo": ["Bütçe"], "Ölçü": ["Gelir"]})
+    assert p["values"] == [[100], [200]]
+
+
+def test_bad_file_names(client):
+    assert client.get("/api/v1/hyper/files/..%2F..%2Fetc/model").status_code in (400, 404)
+    assert client.get("/api/v1/hyper/files/a;b/model").status_code == 400
+
+
+def test_concurrent_writes_do_not_conflict(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import_file(client)
+    coords = {"Bölge": "Ege", "Senaryo": "Bütçe", "Ölçü": "Gelir"}
+
+    def write(i):
+        return client.post("/api/v1/hyper/files/test/cells", json={"cells": [{"coords": coords, "value": i}]}).status_code
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        codes = list(pool.map(write, range(40)))
+    assert codes == [200] * 40
+    p = pivot(client, rows=["Bölge"], filters={"Senaryo": ["Bütçe"], "Ölçü": ["Gelir"]})
+    assert p["values"][0][0] in range(40)  # tek hucre, cift kayit yok

@@ -6,11 +6,13 @@ Uc noktalar (/api/v1/hyper):
   GET  /files                   .hyper dosyalarini listele
   GET  /files/{name}/model      Boyutlar ve elemanlar
   POST /files/{name}/pivot      Pivot sorgusu
+  POST /files/{name}/cells      Hucrelere deger yaz (veri girisi)
 """
 
 from __future__ import annotations
 
 import re
+import threading
 import uuid
 from pathlib import Path
 
@@ -26,6 +28,9 @@ BACKEND_DIR = Path(__file__).resolve().parents[3]
 WORKBOOKS_DIR = BACKEND_DIR / "workbooks"
 UPLOADS_DIR = BACKEND_DIR / "uploads"
 MAX_PIVOT_CELLS = 200_000
+
+# DuckDB: ayni dosyaya ayni anda iki yazma islemi cakisir. Yazmalari sirayla yap.
+_WRITE_LOCK = threading.Lock()
 
 _SAFE_NAME = re.compile(r"^[\w\- .()]{1,100}$", re.UNICODE)
 
@@ -113,6 +118,11 @@ def import_commit(req: CommitRequest):
     source = _upload_path(req.upload_id)
     target = _hyper_path(req.name)
     WORKBOOKS_DIR.mkdir(exist_ok=True)
+    with _WRITE_LOCK:
+        return _commit_locked(req, source, target)
+
+
+def _commit_locked(req: "CommitRequest", source: Path, target: Path):
     if target.exists():
         if not req.overwrite:
             raise HTTPException(409, f"'{target.stem}' adında bir dosya zaten var")
@@ -179,3 +189,44 @@ def file_pivot(name: str, req: PivotRequest):
         raise HTTPException(400, str(error))
     finally:
         f.close()
+
+
+class CellWrite(BaseModel):
+    coords: dict[str, str]
+    value: float | str | None = None
+
+
+class CellsRequest(BaseModel):
+    cells: list[CellWrite]
+
+
+def _parse_cell_value(value) -> float | None:
+    """Bos -> None (veri yok). Metin ise Turkce bicim dahil sayiya cevrilir."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        if value.strip() == "":
+            return None
+        number = import_service.to_number(value)
+        if number is None:
+            raise HTTPException(400, f"Sayı değil: {value}")
+        return number
+    return float(value)
+
+
+@router.post("/files/{name}/cells")
+def write_cells(name: str, req: CellsRequest):
+    if not req.cells:
+        return {"written": 0, "values": []}
+    if len(req.cells) > 100_000:
+        raise HTTPException(400, "Tek seferde en fazla 100.000 hücre yazılabilir")
+    parsed = [(c.coords, _parse_cell_value(c.value)) for c in req.cells]
+    with _WRITE_LOCK:
+        f = _open(name)
+        try:
+            f.set_cells(parsed)
+            return {"written": len(parsed), "values": [f.get_cell(coords) for coords, _ in parsed[:1000]]}
+        except HyperFileError as error:
+            raise HTTPException(400, str(error))
+        finally:
+            f.close()

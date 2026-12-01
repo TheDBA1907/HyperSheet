@@ -26,11 +26,16 @@ document.addEventListener("DOMContentLoaded", function () {
             filter: false,
             resizable: true,
             editable: true,
-            width: 100,
-            minWidth: 60,
+            width: 64,
+            minWidth: 20,
             maxWidth: 400,
             cellClass: getCellSelectionClass,
         },
+
+        // Excel defaults: rows 20 px (15 pt), column headers 20 px, columns 64 px (8.43 chars)
+        rowHeight: 20,
+        headerHeight: 20,
+        groupHeaderHeight: 20,
 
         rowSelection: "multiple",
         animateRows: false,
@@ -166,9 +171,9 @@ function createRowNumberColumn() {
             return params.node.rowIndex + 1;
         },
 
-        width: 48,
-        minWidth: 48,
-        maxWidth: 48,
+        width: 36,
+        minWidth: 36,
+        maxWidth: 36,
 
         pinned: "left",
         lockPosition: true,
@@ -207,8 +212,8 @@ function createEmptyColumns() {
             field: `col_${columnIndex}`,
             colId: `col_${columnIndex}`,
 
-            width: 100,
-            minWidth: 60,
+            width: 64,
+            minWidth: 20,
             maxWidth: 400,
 
             editable: true,
@@ -1163,7 +1168,7 @@ async function pasteIntoSelectedCell() {
 
 function pasteClipboardText(text) {
     if (window.hsPivotMode) {
-        return; // pivot view is read-only for now
+        return; // multi-cell paste into the pivot view is not supported yet
     }
 
     const startCell =
@@ -1302,7 +1307,10 @@ function pasteClipboardText(text) {
 
 function clearSelectedCells() {
     if (window.hsPivotMode) {
-        return; // pivot view is read-only for now
+        if (window.hsClearFocused) {
+            window.hsClearFocused();
+        }
+        return;
     }
 
     const bounds =
@@ -1353,7 +1361,10 @@ function clearSelectedCells() {
 
 function clearFocusedCell() {
     if (window.hsPivotMode) {
-        return; // pivot view is read-only for now
+        if (window.hsClearFocused) {
+            window.hsClearFocused();
+        }
+        return;
     }
 
     const focusedCell =
