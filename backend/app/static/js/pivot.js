@@ -35,6 +35,7 @@ document.addEventListener("DOMContentLoaded", function () {
     }
     hsSetupFormulaBar();
     hsSetupContextMenuClipboard();
+    hsSetupAlignment();
     hsRefreshFileList();
 });
 
@@ -537,7 +538,11 @@ function hsValueColumn(colDef) {
         valueFormatter: hsFormatValue,
         valueParser: p => p.newValue, // the server parses (Turkish format, empty = no data)
         editable: params => hsState.writable && !hsParamsFormula(params),
-        cellClass: params => (hsParamsFormula(params) ? "hs-formula" : (hsState.writable ? "hs-editable" : "hs-aggregate")),
+        cellClass: params => [
+            "ag-right-aligned-cell", // numbers sit right, like Excel (the column type's class is replaced here)
+            typeof getCellSelectionClass === "function" ? getCellSelectionClass(params) : "",
+            hsParamsFormula(params) ? "hs-formula" : (hsState.writable ? "hs-editable" : "hs-aggregate"),
+        ].join(" "),
         minWidth: 64, // never narrower than an Excel column
         ...colDef,
     };
@@ -590,9 +595,14 @@ function hsRenderPivotGrid(result) {
         editable: false,
         width: 64,
         minWidth: 64,
+        headerClass: "hs-header-left",
         cellClass: params => {
             const label = params.data && result.row_headers[params.data._r] ? result.row_headers[params.data._r][i] : null;
-            return hsFormulaText(dim, label) !== null ? "pivot-row-header hs-formula-label" : "pivot-row-header";
+            return [
+                typeof getCellSelectionClass === "function" ? getCellSelectionClass(params) : "",
+                "pivot-row-header",
+                hsFormulaText(dim, label) !== null ? "hs-formula-label" : "",
+            ].join(" ");
         },
     }));
 
@@ -1005,6 +1015,164 @@ function hsSetupContextMenuClipboard() {
             }
         }
     });
+}
+
+// ---------------------------------------------------------------------------
+// Alignment (Left / Center / Right)
+//
+// Pivot view: alignment follows the ITEM, not the cell (Improv idea): set it on
+// a Kâr Marjı cell and Kâr Marjı stays centered however the pivot is turned.
+//   value cell  -> its measure (or, without one, its column item)
+//   row label   -> its dimension (all Şube labels)
+// Blank sheet: per cell, in memory (the blank sheet is not saved yet).
+// ---------------------------------------------------------------------------
+
+const hsBlankAlign = {};
+
+function hsFormats() {
+    const f = (hsState.model && hsState.model.formats) || {};
+    f.members = f.members || {};
+    f.dims = f.dims || {};
+    return f;
+}
+
+function hsAlignTarget(rowIndex, field) {
+    // Where the alignment of a pivot cell is stored: {kind: "dim"|"member", dim, member}
+    if (field.startsWith("r")) {
+        const dim = hsState.layout.rows[Number(field.slice(1))];
+        return dim ? { kind: "dim", dim } : null;
+    }
+    if (!field.startsWith("c") || !hsState.lastResult) {
+        return null;
+    }
+    const node = gridApi.getDisplayedRowAtIndex(rowIndex);
+    if (!node || !node.data) {
+        return null;
+    }
+    const coords = hsCellCoords(node.data._r, field);
+    const measureDim = hsState.model.measure_dimension;
+    if (measureDim && coords[measureDim]) {
+        return { kind: "member", dim: measureDim, member: coords[measureDim] };
+    }
+    const colDims = hsState.layout.columns;
+    if (colDims.length) {
+        const dim = colDims[colDims.length - 1];
+        return { kind: "member", dim, member: coords[dim] };
+    }
+    return null;
+}
+
+function hsAlignmentOf(rowIndex, field) {
+    if (!window.hsPivotMode) {
+        return hsBlankAlign[`${rowIndex}:${field}`] || null;
+    }
+    const target = hsAlignTarget(rowIndex, field);
+    if (!target) {
+        return null;
+    }
+    const f = hsFormats();
+    return target.kind === "dim"
+        ? f.dims[target.dim] || null
+        : (f.members[target.dim] || {})[target.member] || null;
+}
+
+// Used by getCellSelectionClass (hypersheet.js) for every cell
+window.hsAlignClass = function (params) {
+    if (!params.colDef || params.node == null || params.node.rowIndex == null) {
+        return "";
+    }
+    const field = params.colDef.field || params.column.getColId();
+    const align = hsAlignmentOf(params.node.rowIndex, field);
+    return align ? `hs-align-${align}` : "";
+};
+
+function hsSelectedCells() {
+    const cells = [];
+    const bounds = typeof getSelectionBounds === "function" ? getSelectionBounds() : null;
+    if (bounds) {
+        for (let r = bounds.firstRow; r <= bounds.lastRow; r++) {
+            for (let c = bounds.firstColumn; c <= bounds.lastColumn; c++) {
+                const col = bounds.displayedColumns[c];
+                cells.push({ rowIndex: r, field: col.getColDef().field || col.getColId() });
+            }
+        }
+        if (cells.length) {
+            return cells;
+        }
+    }
+    const focused = gridApi.getFocusedCell();
+    if (focused && focused.column) {
+        cells.push({ rowIndex: focused.rowIndex, field: focused.column.getColDef().field || focused.column.getColId() });
+    }
+    return cells;
+}
+
+function hsUpdateAlignButtons() {
+    const focused = gridApi && gridApi.getFocusedCell();
+    const align = focused && focused.column
+        ? hsAlignmentOf(focused.rowIndex, focused.column.getColDef().field || focused.column.getColId())
+        : null;
+    document.querySelectorAll(".align-button").forEach(btn => {
+        btn.setAttribute("aria-pressed", String(btn.dataset.align === align));
+    });
+}
+
+async function hsApplyAlignment(align) {
+    const cells = hsSelectedCells();
+    if (cells.length === 0) {
+        hsShowMessage("Select cells first, then choose an alignment.", true);
+        return;
+    }
+    if (!window.hsPivotMode) {
+        cells.forEach(c => { hsBlankAlign[`${c.rowIndex}:${c.field}`] = align; });
+        gridApi.refreshCells({ force: true });
+        hsUpdateAlignButtons();
+        return;
+    }
+    const f = JSON.parse(JSON.stringify(hsFormats()));
+    const names = new Set();
+    cells.forEach(c => {
+        const t = hsAlignTarget(c.rowIndex, c.field);
+        if (!t) {
+            return;
+        }
+        if (t.kind === "dim") {
+            f.dims[t.dim] = align;
+            names.add(`${t.dim} labels`);
+        } else {
+            f.members[t.dim] = f.members[t.dim] || {};
+            f.members[t.dim][t.member] = align;
+            names.add(t.member);
+        }
+    });
+    if (names.size === 0) {
+        return;
+    }
+    try {
+        const saved = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/formats`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(f),
+        });
+        hsState.model.formats = saved;
+        gridApi.refreshCells({ force: true });
+        hsUpdateAlignButtons();
+        const label = { left: "left", center: "center", right: "right" }[align];
+        hsShowMessage(`Aligned ${label}: ${[...names].join(", ")} (follows the item wherever it appears)`, false);
+    } catch (error) {
+        hsShowMessage(`Alignment not saved: ${error.message}`, true);
+    }
+}
+
+function hsSetupAlignment() {
+    document.querySelectorAll(".align-button").forEach(btn => {
+        // keep the grid selection: don't steal focus on mousedown
+        btn.addEventListener("mousedown", event => event.preventDefault());
+        btn.addEventListener("click", () => hsApplyAlignment(btn.dataset.align));
+    });
+    if (typeof gridApi !== "undefined" && gridApi) {
+        gridApi.addEventListener("cellFocused", hsUpdateAlignButtons);
+    }
 }
 
 // ---------------------------------------------------------------------------

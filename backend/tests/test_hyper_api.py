@@ -142,3 +142,13 @@ def test_formula_api(client):
 
     d = client.delete("/api/v1/hyper/files/test/formulas", params={"dimension": "Ölçü", "member": "Kâr"})
     assert d.status_code == 200 and d.json()["formulas"] == {}
+
+
+def test_formats_api(client):
+    import_file(client)
+    body = {"members": {"Ölçü": {"Gelir": "center"}}, "dims": {"Bölge": "right"}}
+    r = client.put("/api/v1/hyper/files/test/formats", json=body)
+    assert r.status_code == 200 and r.json() == body
+    assert client.get("/api/v1/hyper/files/test/model").json()["formats"] == body
+    bad = client.put("/api/v1/hyper/files/test/formats", json={"dims": {"Bölge": "justify"}})
+    assert bad.status_code == 400

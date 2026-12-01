@@ -881,10 +881,13 @@ function getCellSelectionClass(params) {
         return "";
     }
 
+    // user-chosen alignment (pivot.js)
+    const alignClass = window.hsAlignClass ? window.hsAlignClass(params) : "";
+
     const bounds = getSelectionBounds();
 
     if (!bounds) {
-        return "";
+        return alignClass;
     }
 
     const columnIndex = bounds.displayedColumns.findIndex(
@@ -902,12 +905,16 @@ function getCellSelectionClass(params) {
         columnIndex <= bounds.lastColumn;
 
     if (!isSelected) {
-        return "";
+        return alignClass;
     }
 
     const classes = [
         "hypersheet-selected-cell"
     ];
+
+    if (alignClass) {
+        classes.push(alignClass);
+    }
 
     if (rowIndex === bounds.firstRow) {
         classes.push("hypersheet-selection-top");

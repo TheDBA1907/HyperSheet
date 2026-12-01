@@ -9,10 +9,12 @@ Uc noktalar (/api/v1/hyper):
   POST /files/{name}/cells      Hucrelere deger yaz (veri girisi)
   POST /files/{name}/formulas   Formul ekle / guncelle (Kâr = Gelir - Gider)
   DELETE /files/{name}/formulas Formulu sil
+  PUT  /files/{name}/formats    Bicimler (hizalama): olcuye / boyuta bagli
 """
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import uuid
@@ -160,6 +162,7 @@ def file_model(name: str):
             "dimensions": f.dimensions(),
             "measure_dimension": f.get_meta("measure_dimension"),
             "formulas": f.formulas(),
+            "formats": json.loads(f.get_meta("formats") or "{}"),
             "source_file": f.get_meta("source_file"),
             "source_sheet": f.get_meta("source_sheet"),
         }
@@ -269,5 +272,31 @@ def remove_formula(name: str, dimension: str, member: str):
             return {"formulas": f.formulas()}
         except HyperFileError as error:
             raise HTTPException(400, str(error))
+        finally:
+            f.close()
+
+
+_ALIGNMENTS = {"left", "center", "right"}
+
+
+class FormatsRequest(BaseModel):
+    # {"members": {boyut: {eleman: "left|center|right"}}, "dims": {boyut: "left|center|right"}}
+    members: dict[str, dict[str, str]] = {}
+    dims: dict[str, str] = {}
+
+
+@router.put("/files/{name}/formats")
+def save_formats(name: str, req: FormatsRequest):
+    values = list(req.dims.values()) + [v for m in req.members.values() for v in m.values()]
+    if any(v not in _ALIGNMENTS for v in values):
+        raise HTTPException(400, "Hizalama yalnızca left, center ya da right olabilir")
+    if len(values) > 10_000:
+        raise HTTPException(400, "Çok fazla biçim")
+    data = json.dumps({"members": req.members, "dims": req.dims}, ensure_ascii=False)
+    with _WRITE_LOCK:
+        f = _open(name)
+        try:
+            f.set_meta("formats", data)
+            return json.loads(data)
         finally:
             f.close()

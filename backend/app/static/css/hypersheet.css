@@ -239,7 +239,7 @@ th {
 /* Başlık yazısı */
 .ag-theme-quartz .ag-header-cell-label,
 .ag-theme-alpine .ag-header-cell-label {
-    justify-content: flex-start;
+    justify-content: center; /* like Excel: column headers centered */
 }
 
 /* Seçili hücre */
@@ -958,4 +958,77 @@ body {
 
 .formula-editor .modal-actions {
     margin-top: 0;
+}
+
+/* ---------- Alignment ---------- */
+/* keep header text clear of the column resize handle */
+.ag-theme-quartz .ag-header-cell,
+.ag-theme-quartz .ag-header-group-cell {
+    padding-right: 8px;
+}
+
+.ag-theme-quartz .ag-header-group-cell-label {
+    justify-content: center;
+}
+
+/* row-label headers (e.g. Şube) sit left, like Excel pivot tables */
+.ag-theme-quartz .hs-header-left .ag-header-cell-label {
+    justify-content: flex-start;
+}
+
+.ag-theme-quartz .row-number-cell {
+    justify-content: center;
+}
+
+/* user-chosen alignment (pivot: stored per measure / dimension; blank sheet: per cell) */
+.ag-theme-quartz .ag-cell.hs-align-left {
+    justify-content: flex-start !important;
+    text-align: left !important;
+}
+
+.ag-theme-quartz .ag-cell.hs-align-center {
+    justify-content: center !important;
+    text-align: center !important;
+}
+
+.ag-theme-quartz .ag-cell.hs-align-right {
+    justify-content: flex-end !important;
+    text-align: right !important;
+}
+
+.align-group {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid #3b4654;
+    border-radius: 6px;
+    background: #1b232d;
+}
+
+.align-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 26px;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: #cbd5e1;
+    cursor: pointer;
+}
+
+.align-button:hover {
+    background: #2a3440;
+    color: #ffffff;
+}
+
+.align-button[aria-pressed="true"] {
+    background: #3b4654;
+    color: #ffffff;
+}
+
+/* numbers right-aligned by default (cells are flex boxes) */
+.ag-theme-quartz .ag-cell.ag-right-aligned-cell {
+    justify-content: flex-end;
 }
