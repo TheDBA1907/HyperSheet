@@ -132,3 +132,20 @@ def test_open_rejects_other_files(tmp_path):
     duckdb.connect(str(p)).close()
     with pytest.raises(HyperFileError, match="HyperSheet dosyasi degil"):
         HyperFile.open(p)
+
+
+def test_insert_member_before(hf):
+    hf.add_member("Ay", "Nisan")
+    hf.add_member("Ay", "Ara", before="Subat")
+    assert hf.members("Ay") == ["Ocak", "Ara", "Subat", "Mart", "Nisan"]
+    with pytest.raises(HyperFileError):
+        hf.add_member("Ay", "x", before="Yok")
+
+
+def test_member_usage_and_last_member(hf):
+    hf.set_cells([({"Olcu": "Gelir", "Ay": "Ocak"}, 1), ({"Olcu": "Gider", "Ay": "Ocak"}, 2)])
+    assert hf.member_usage("Ay", "Ocak") == {"cells": 2, "is_formula": False, "used_by": [], "last_member": False}
+    hf.delete_member("Ay", "Subat")
+    hf.delete_member("Ay", "Mart")
+    with pytest.raises(HyperFileError, match="son elemanı"):
+        hf.delete_member("Ay", "Ocak")

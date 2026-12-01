@@ -36,9 +36,21 @@
 <div class="commandbar">
 <div class="menu">
     <div class="not-ready">File</div>
-    <div class="not-ready">Edit</div>
+    <div class="menu-item">
+        <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false">Edit</button>
+        <div class="menu-dropdown" role="menu" hidden>
+            <button type="button" role="menuitem" data-action="delete-row">Delete row <kbd>Ctrl −</kbd></button>
+            <button type="button" role="menuitem" data-action="delete-column">Delete column</button>
+        </div>
+    </div>
     <div class="not-ready">View</div>
-    <div class="not-ready">Insert</div>
+    <div class="menu-item">
+        <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false">Insert</button>
+        <div class="menu-dropdown" role="menu" hidden>
+            <button type="button" role="menuitem" data-action="insert-row">Insert row <kbd>Ctrl +</kbd></button>
+            <button type="button" role="menuitem" data-action="insert-column">Insert column</button>
+        </div>
+    </div>
     <div class="not-ready">Data</div>
     <div class="not-ready">Tools</div>
     <div class="not-ready">AI</div>
@@ -189,6 +201,19 @@
         <div class="modal-actions">
             <button id="importCancel" class="btn" type="button">Cancel</button>
             <button id="importConfirm" class="btn primary" type="button">Import</button>
+        </div>
+    </div>
+</div>
+
+<div id="hsDialog" class="modal-backdrop" hidden>
+    <div class="modal dialog-small" role="dialog" aria-modal="true" aria-labelledby="hsDialogTitle">
+        <h2 id="hsDialogTitle"></h2>
+        <p id="hsDialogText" class="dialog-text"></p>
+        <input id="hsDialogInput" type="text" maxlength="200" hidden>
+        <p id="hsDialogError" class="import-error"></p>
+        <div class="modal-actions">
+            <button id="hsDialogCancel" class="btn" type="button">Cancel</button>
+            <button id="hsDialogOk" class="btn primary" type="button">OK</button>
         </div>
     </div>
 </div>

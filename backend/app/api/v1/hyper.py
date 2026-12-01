@@ -12,6 +12,9 @@ Uc noktalar (/api/v1/hyper):
   PUT  /files/{name}/formats    Bicimler (hizalama): olcuye / boyuta bagli
   PUT  /files/{name}/layout     Pivot duzeni (satir / sutun / filtre), dosyayla birlikte saklanir
   POST /files/{name}/export     Gorunen pivotu Excel (.xlsx) olarak indir
+  POST /files/{name}/members    Yeni eleman (pivotta satir / sutun ekle)
+  GET  /files/{name}/members/usage   Silmeden once etkisi
+  DELETE /files/{name}/members  Eleman sil (her yerden, verisiyle)
 """
 
 from __future__ import annotations
@@ -372,3 +375,50 @@ def export_pivot(name: str, req: PivotRequest):
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename=\"export.xlsx\"; filename*=UTF-8''{quote(filename)}"},
     )
+
+
+class MemberRequest(BaseModel):
+    dimension: str
+    name: str
+    before: str | None = None
+
+
+@router.post("/files/{name}/members")
+def add_member(name: str, req: MemberRequest):
+    with _WRITE_LOCK:
+        f = _open(name)
+        try:
+            f.add_member(req.dimension, req.name, req.before)
+            return {"members": f.members(req.dimension)}
+        except HyperFileError as error:
+            raise HTTPException(400, str(error))
+        finally:
+            f.close()
+
+
+@router.get("/files/{name}/members/usage")
+def member_usage(name: str, dimension: str, member: str):
+    f = _open(name)
+    try:
+        return f.member_usage(dimension, member)
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+    finally:
+        f.close()
+
+
+@router.delete("/files/{name}/members")
+def delete_member(name: str, dimension: str, member: str):
+    with _WRITE_LOCK:
+        f = _open(name)
+        try:
+            usage = f.member_usage(dimension, member)
+            if usage["is_formula"]:
+                f.delete_formula(dimension, member)
+            else:
+                f.delete_member(dimension, member)
+            return {"deleted_cells": usage["cells"], "members": f.members(dimension)}
+        except HyperFileError as error:
+            raise HTTPException(400, str(error))
+        finally:
+            f.close()

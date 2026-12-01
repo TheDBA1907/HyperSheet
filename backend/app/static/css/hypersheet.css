@@ -1089,3 +1089,98 @@ body {
 .save-button {
     padding: 5px 10px;
 }
+
+/* Menus (Edit, Insert) */
+.menu-item {
+    position: relative;
+}
+
+.menu-button {
+    background: none;
+    border: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    padding: 4px 2px;
+}
+
+.menu-button:hover,
+.menu-button[aria-expanded="true"] {
+    color: #ffffff;
+}
+
+.menu-dropdown {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: -8px;
+    z-index: 1500;
+    min-width: 200px;
+    display: flex;
+    flex-direction: column;
+    padding: 4px;
+    background: #1b232d;
+    border: 1px solid #3b4654;
+    border-radius: 8px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.menu-dropdown button {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 18px;
+    background: none;
+    border: none;
+    border-radius: 5px;
+    color: #e5e7eb;
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    padding: 7px 10px;
+    cursor: pointer;
+}
+
+.menu-dropdown button:hover,
+.menu-dropdown button:focus-visible {
+    background: #2a3440;
+    outline: none;
+}
+
+.menu-dropdown kbd {
+    font-family: inherit;
+    font-size: 11px;
+    color: #8b97a6;
+}
+
+/* Small dialog (names, confirmations) */
+.dialog-small {
+    width: min(440px, 92vw);
+}
+
+.dialog-text {
+    margin: 6px 0 14px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #cbd5e1;
+    white-space: pre-line;
+}
+
+#hsDialogInput {
+    background: #202a35;
+    color: #f3f4f6;
+    border: 1px solid #3b4654;
+    border-radius: 5px;
+    padding: 8px 10px;
+    font: inherit;
+    font-size: 14px;
+}
+
+.btn.danger {
+    background: #7f1d1d;
+    border-color: #ef4444;
+}
+
+/* dropdown menus must not be clipped by the command bar */
+.commandbar {
+    overflow: visible;
+}

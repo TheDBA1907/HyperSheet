@@ -186,3 +186,23 @@ def test_export_xlsx(client):
     assert ws["A8"].value == "Marmara" and ws["E8"].value is None
     assert ws["D7"].font.italic is True
     assert ws.freeze_panes == "B7"
+
+
+def test_insert_and_delete_members_api(client):
+    import_file(client)
+    r = client.post("/api/v1/hyper/files/test/members", json={"dimension": "Bölge", "name": "Akdeniz", "before": "Marmara"})
+    assert r.status_code == 200 and r.json()["members"] == ["Ege", "Akdeniz", "Marmara"]
+    dup = client.post("/api/v1/hyper/files/test/members", json={"dimension": "Bölge", "name": "ege"})
+    assert dup.status_code == 400
+    u = client.get("/api/v1/hyper/files/test/members/usage", params={"dimension": "Bölge", "member": "Ege"}).json()
+    assert u["cells"] == 4 and u["last_member"] is False
+    d = client.delete("/api/v1/hyper/files/test/members", params={"dimension": "Bölge", "member": "Ege"})
+    assert d.status_code == 200 and d.json()["deleted_cells"] == 4
+    assert d.json()["members"] == ["Akdeniz", "Marmara"]
+    p = pivot(client, rows=["Bölge"], filters={"Ölçü": ["Gelir"]})
+    assert p["values"] == [[None], [200]]  # Akdeniz bos, Ege silindi
+    client.post("/api/v1/hyper/files/test/formulas", json={"dimension": "Ölçü", "name": "Kâr", "expression": "Gelir - Gider"})
+    blocked = client.delete("/api/v1/hyper/files/test/members", params={"dimension": "Ölçü", "member": "Gider"})
+    assert blocked.status_code == 400 and "formüllerde kullanılıyor" in blocked.json()["detail"]
+    f = client.delete("/api/v1/hyper/files/test/members", params={"dimension": "Ölçü", "member": "Kâr"})
+    assert f.status_code == 200 and "Kâr" not in f.json()["members"]

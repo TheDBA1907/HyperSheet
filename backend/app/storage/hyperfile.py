@@ -244,7 +244,8 @@ class HyperFile:
         ).fetchall()
         return [r[0] for r in rows]
 
-    def _insert_member(self, dim_id: int, name: str) -> int:
+    def _insert_member(self, dim_id: int, name: str, before_id: int | None = None) -> int:
+        """Eleman ekler: sona, ya da before_id'li elemanin hemen onune (Excel'de araya satir eklemek gibi)."""
         name = name.strip()
         if not name:
             raise HyperFileError("Eleman adi bos olamaz")
@@ -254,9 +255,16 @@ class HyperFile:
         if clash:
             raise HyperFileError(f"Bu boyutta ayni isimde eleman zaten var: {name}")
         mid = self._next_id()
-        order = self._con.execute(
-            "SELECT coalesce(max(sort_order), 0) + 1 FROM hs_members WHERE dimension_id = ?", [dim_id]
-        ).fetchone()[0]
+        if before_id is None:
+            order = self._con.execute(
+                "SELECT coalesce(max(sort_order), 0) + 1 FROM hs_members WHERE dimension_id = ?", [dim_id]
+            ).fetchone()[0]
+        else:
+            order = self._con.execute("SELECT sort_order FROM hs_members WHERE id = ?", [before_id]).fetchone()[0]
+            self._con.execute(
+                "UPDATE hs_members SET sort_order = sort_order + 1 WHERE dimension_id = ? AND sort_order >= ?",
+                [dim_id, order],
+            )
         self._con.execute("INSERT INTO hs_members VALUES (?, ?, ?, ?)", [mid, dim_id, name, order])
         return mid
 
@@ -292,8 +300,25 @@ class HyperFile:
         rows = self._con.execute("SELECT nextval('hs_id_seq') FROM range(?)", [count]).fetchall()
         return [r[0] for r in rows]
 
-    def add_member(self, dimension: str, name: str) -> None:
-        self._insert_member(self._dim_id(dimension), name)
+    def add_member(self, dimension: str, name: str, before: str | None = None) -> None:
+        """Yeni eleman. before verilirse o elemanin hemen onune eklenir."""
+        dim_id = self._dim_id(dimension)
+        before_id = self._member_id(dim_id, before) if before else None
+        with self._transaction():
+            self._insert_member(dim_id, name, before_id)
+
+    def member_usage(self, dimension: str, name: str) -> dict:
+        """Silmeden once: kac hucre gider, formul mu, hangi formuller kullaniyor, son eleman mi."""
+        dim_id = self._dim_id(dimension)
+        mid = self._member_id(dim_id, name)
+        cells = self._con.execute(f"SELECT count(*) FROM hs_cells WHERE d_{dim_id} = ?", [mid]).fetchone()[0]
+        count = self._con.execute("SELECT count(*) FROM hs_members WHERE dimension_id = ?", [dim_id]).fetchone()[0]
+        return {
+            "cells": cells,
+            "is_formula": mid in self._formula_rows(),
+            "used_by": self._formulas_using(mid),
+            "last_member": count <= 1,
+        }
 
     def rename_member(self, dimension: str, old: str, new: str) -> None:
         dim_id = self._dim_id(dimension)
@@ -313,6 +338,9 @@ class HyperFile:
         """Elemani ve ona ait tum hucreleri her yerden siler."""
         dim_id = self._dim_id(dimension)
         mid = self._member_id(dim_id, name)
+        count = self._con.execute("SELECT count(*) FROM hs_members WHERE dimension_id = ?", [dim_id]).fetchone()[0]
+        if count <= 1:
+            raise HyperFileError(f"'{name}', {dimension} boyutunun son elemanı; silinemez")
         users = self._formulas_using(mid)
         if users:
             raise HyperFileError(f"'{name}' şu formüllerde kullanılıyor: {', '.join(users)}. Önce onları değiştirin ya da silin.")

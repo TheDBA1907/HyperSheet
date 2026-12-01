@@ -39,6 +39,7 @@ document.addEventListener("DOMContentLoaded", function () {
     hsSetupSelectAll();
     hsSetupSaving();
     hsSetupExport();
+    hsSetupMenus();
     hsRefreshFileList();
 });
 
@@ -1532,6 +1533,344 @@ function hsSetupExport() {
     if (button) {
         button.addEventListener("click", hsExportExcel);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Small dialog: hsDialog({title, text, input, okText, danger}) -> value / true / null
+// ---------------------------------------------------------------------------
+
+function hsDialog({ title, text, input = null, okText = "OK", danger = false, validate = null }) {
+    const box = document.querySelector("#hsDialog");
+    const field = document.querySelector("#hsDialogInput");
+    const ok = document.querySelector("#hsDialogOk");
+    const cancel = document.querySelector("#hsDialogCancel");
+    const error = document.querySelector("#hsDialogError");
+    document.querySelector("#hsDialogTitle").textContent = title;
+    document.querySelector("#hsDialogText").textContent = text || "";
+    error.textContent = "";
+    field.hidden = !input;
+    field.value = input && input.value ? input.value : "";
+    field.placeholder = input && input.placeholder ? input.placeholder : "";
+    ok.textContent = okText;
+    ok.classList.toggle("danger", danger);
+    ok.classList.toggle("primary", !danger);
+    box.hidden = false;
+    (input ? field : cancel).focus();
+
+    return new Promise(resolve => {
+        const close = value => {
+            box.hidden = true;
+            ok.removeEventListener("click", onOk);
+            cancel.removeEventListener("click", onCancel);
+            box.removeEventListener("keydown", onKey);
+            resolve(value);
+        };
+        const onOk = () => {
+            if (input) {
+                const v = field.value.trim();
+                const problem = !v ? "Please enter a name." : (validate ? validate(v) : null);
+                if (problem) {
+                    error.textContent = problem;
+                    return;
+                }
+                close(v);
+            } else {
+                close(true);
+            }
+        };
+        const onCancel = () => close(null);
+        const onKey = event => {
+            if (event.key === "Escape") {
+                event.preventDefault();
+                onCancel();
+            } else if (event.key === "Enter" && (input || document.activeElement === ok)) {
+                event.preventDefault();
+                onOk();
+            }
+        };
+        ok.addEventListener("click", onOk);
+        cancel.addEventListener("click", onCancel);
+        box.addEventListener("keydown", onKey);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Insert / delete rows and columns
+//
+// Pivot view: a row or column is an ITEM of a dimension. Inserting a row adds a
+// new item (e.g. a new branch) before the selected one; it appears everywhere
+// (every month, every scenario). Deleting removes the item and all its data
+// everywhere, so it asks first.
+// Blank sheet: like Excel, cells shift.
+// ---------------------------------------------------------------------------
+
+function hsFocusOrFirst() {
+    const focused = gridApi.getFocusedCell();
+    if (focused && focused.column && focused.column.getColId() !== "rowNumber") {
+        return focused;
+    }
+    const first = hsDataColumns()[0];
+    return focused && first ? { rowIndex: focused.rowIndex, column: first } : null;
+}
+
+function hsSelectionCount(kind) {
+    const b = typeof getSelectionBounds === "function" ? getSelectionBounds() : null;
+    if (!b) {
+        return 1;
+    }
+    return kind === "row" ? b.lastRow - b.firstRow + 1 : b.lastColumn - b.firstColumn + 1;
+}
+
+// The item a row / column of the pivot stands for: innermost dimension on that axis
+function hsAxisItem(kind) {
+    const focused = hsFocusOrFirst();
+    if (!focused || !hsState.lastResult) {
+        return null;
+    }
+    const l = hsState.layout;
+    if (kind === "row") {
+        if (!l.rows.length) {
+            return { error: "There is no dimension on Rows. Drag one onto Rows first." };
+        }
+        const node = gridApi.getDisplayedRowAtIndex(focused.rowIndex);
+        const headers = node && node.data ? hsState.lastResult.row_headers[node.data._r] : null;
+        const dim = l.rows[l.rows.length - 1];
+        return headers ? { dim, member: headers[headers.length - 1] } : null;
+    }
+    if (!l.columns.length) {
+        return { error: "There is no dimension on Columns. Drag one onto Columns first." };
+    }
+    let field = focused.column.getColDef().field || "";
+    if (!field.startsWith("c")) {
+        field = "c0"; // a row label is focused: use the first column
+    }
+    const headers = hsState.lastResult.column_headers[Number(field.slice(1))];
+    const dim = l.columns[l.columns.length - 1];
+    return headers ? { dim, member: headers[headers.length - 1] } : null;
+}
+
+async function hsInsert(kind) {
+    if (!gridApi.getFocusedCell()) {
+        hsShowMessage(`Select a cell first: the new ${kind} goes before it.`, true);
+        return;
+    }
+    if (!window.hsPivotMode) {
+        hsBlankInsert(kind, hsSelectionCount(kind));
+        return;
+    }
+    const item = hsAxisItem(kind);
+    if (!item || item.error) {
+        hsShowMessage(item ? item.error : "Select a cell first.", true);
+        return;
+    }
+    const existing = new Set(hsMembers(item.dim).map(m => m.toLowerCase()));
+    const name = await hsDialog({
+        title: `Insert ${kind}: new ${item.dim}`,
+        text: `A new ${item.dim} item is added before “${item.member}”.\nIt appears everywhere this ${item.dim} is used, and starts empty.`,
+        input: { placeholder: `Name of the new ${item.dim}` },
+        okText: "Insert",
+        validate: v => (existing.has(v.toLowerCase()) ? `“${v}” already exists in ${item.dim}.` : null),
+    });
+    if (!name) {
+        return;
+    }
+    try {
+        await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/members`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dimension: item.dim, name, before: item.member }),
+        });
+        const filtered = hsState.layout.filters[item.dim];
+        if (filtered && !filtered.includes(name)) {
+            filtered.push(name); // keep the new item visible in a filtered view
+        }
+        await hsReloadModel();
+        hsShowMessage(`Inserted ${item.dim}: ${name}`, false);
+    } catch (error) {
+        hsShowMessage(`Not inserted: ${error.message}`, true);
+    }
+}
+
+async function hsDelete(kind) {
+    if (!gridApi.getFocusedCell()) {
+        hsShowMessage(`Select a cell in the ${kind} to delete.`, true);
+        return;
+    }
+    if (!window.hsPivotMode) {
+        hsBlankDelete(kind, hsSelectionCount(kind));
+        return;
+    }
+    const item = hsAxisItem(kind);
+    if (!item || item.error) {
+        hsShowMessage(item ? item.error : "Select a cell first.", true);
+        return;
+    }
+    const base = `${HS_API}/files/${encodeURIComponent(hsState.file)}/members`;
+    const query = `dimension=${encodeURIComponent(item.dim)}&member=${encodeURIComponent(item.member)}`;
+    let usage;
+    try {
+        usage = await hsFetchJson(`${base}/usage?${query}`);
+    } catch (error) {
+        hsShowMessage(error.message, true);
+        return;
+    }
+    if (usage.last_member) {
+        hsShowMessage(`“${item.member}” is the last ${item.dim}; it cannot be deleted.`, true);
+        return;
+    }
+    if (usage.used_by.length) {
+        hsShowMessage(`“${item.member}” is used by: ${usage.used_by.join(", ")}. Change or delete those formulas first.`, true);
+        return;
+    }
+    const cells = usage.cells.toLocaleString("tr-TR");
+    const ok = await hsDialog({
+        title: usage.is_formula ? `Delete formula “${item.member}”?` : `Delete ${item.dim} “${item.member}”?`,
+        text: usage.is_formula
+            ? "The formula is removed everywhere."
+            : usage.cells
+                ? `“${item.member}” is removed everywhere it appears, with its ${cells} cells of data.\nThis cannot be undone.`
+                : `“${item.member}” is removed everywhere it appears. It has no data yet.`,
+        okText: "Delete",
+        danger: true,
+    });
+    if (!ok) {
+        return;
+    }
+    try {
+        const result = await hsFetchJson(`${base}?${query}`, { method: "DELETE" });
+        await hsReloadModel();
+        hsShowMessage(`Deleted ${item.dim} “${item.member}”${result.deleted_cells ? ` and ${result.deleted_cells.toLocaleString("tr-TR")} cells` : ""}`, false);
+    } catch (error) {
+        hsShowMessage(`Not deleted: ${error.message}`, true);
+    }
+}
+
+// --- blank sheet: shift cells like Excel (the blank sheet is not saved yet)
+
+function hsBlankInsert(kind, count) {
+    const focused = hsFocusOrFirst();
+    if (kind === "row") {
+        const b = getSelectionBounds();
+        const at = b ? b.firstRow : focused.rowIndex;
+        const rows = typeof createEmptyRows === "function" ? createEmptyRows(count) : Array.from({ length: count }, () => ({}));
+        gridApi.applyTransaction({ add: rows, addIndex: at });
+        gridApi.refreshCells({ force: true }); // row numbers
+        hsShowMessage(`Inserted ${count} row${count > 1 ? "s" : ""}`, false);
+        return;
+    }
+    const cols = hsDataColumns().map(c => c.getColId());
+    const b = getSelectionBounds();
+    const start = b ? b.firstColumn : cols.indexOf(focused.column.getColId());
+    gridApi.forEachNode(node => {
+        for (let i = cols.length - 1; i >= start + count; i--) {
+            node.data[cols[i]] = node.data[cols[i - count]];
+        }
+        for (let i = start; i < start + count && i < cols.length; i++) {
+            node.data[cols[i]] = "";
+        }
+    });
+    gridApi.refreshCells({ force: true });
+    hsShowMessage(`Inserted ${count} column${count > 1 ? "s" : ""}`, false);
+}
+
+function hsBlankDelete(kind, count) {
+    const focused = hsFocusOrFirst();
+    if (kind === "row") {
+        const b = getSelectionBounds();
+        const from = b ? b.firstRow : focused.rowIndex;
+        const doomed = [];
+        for (let r = from; r < from + count; r++) {
+            const node = gridApi.getDisplayedRowAtIndex(r);
+            if (node) {
+                doomed.push(node.data);
+            }
+        }
+        gridApi.applyTransaction({ remove: doomed });
+        gridApi.refreshCells({ force: true });
+        hsShowMessage(`Deleted ${doomed.length} row${doomed.length > 1 ? "s" : ""}`, false);
+        return;
+    }
+    const cols = hsDataColumns().map(c => c.getColId());
+    const b = getSelectionBounds();
+    const start = b ? b.firstColumn : cols.indexOf(focused.column.getColId());
+    gridApi.forEachNode(node => {
+        for (let i = start; i < cols.length; i++) {
+            node.data[cols[i]] = i + count < cols.length ? node.data[cols[i + count]] : "";
+        }
+    });
+    gridApi.refreshCells({ force: true });
+    hsShowMessage(`Deleted ${count} column${count > 1 ? "s" : ""}`, false);
+}
+
+// --- menus and shortcuts
+
+function hsCloseMenus() {
+    document.querySelectorAll(".menu-dropdown").forEach(m => { m.hidden = true; });
+    document.querySelectorAll(".menu-button").forEach(b => b.setAttribute("aria-expanded", "false"));
+}
+
+function hsRunAction(action) {
+    hsCloseMenus();
+    const [verb, kind] = action.split("-");
+    if (verb === "insert") {
+        hsInsert(kind);
+    } else if (verb === "delete") {
+        hsDelete(kind);
+    }
+}
+
+function hsSetupMenus() {
+    document.querySelectorAll(".menu-item").forEach(item => {
+        const button = item.querySelector(".menu-button");
+        const dropdown = item.querySelector(".menu-dropdown");
+        button.addEventListener("mousedown", event => event.preventDefault()); // keep the grid selection
+        button.addEventListener("click", () => {
+            const open = dropdown.hidden;
+            hsCloseMenus();
+            dropdown.hidden = !open;
+            button.setAttribute("aria-expanded", String(open));
+            if (open) {
+                const first = dropdown.querySelector("button");
+                if (first) {
+                    first.focus({ preventScroll: true });
+                }
+            }
+        });
+        dropdown.querySelectorAll("[data-action]").forEach(entry => {
+            entry.addEventListener("mousedown", event => event.preventDefault());
+            entry.addEventListener("click", () => hsRunAction(entry.dataset.action));
+        });
+    });
+    document.addEventListener("click", event => {
+        if (!event.target.closest || !event.target.closest(".menu-item")) {
+            hsCloseMenus();
+        }
+    });
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape") {
+            hsCloseMenus();
+        }
+    });
+
+    // Excel shortcuts: Ctrl + (insert) and Ctrl - (delete). Whole columns selected -> columns, else rows.
+    const gridElement = document.querySelector("#hypersheet-grid");
+    gridElement.addEventListener("keydown", event => {
+        const ctrl = event.ctrlKey || event.metaKey;
+        if (!ctrl || (typeof isTextEditorTarget === "function" && isTextEditorTarget(event.target))) {
+            return;
+        }
+        const plus = event.key === "+" || (event.key === "=" && event.shiftKey) || event.code === "NumpadAdd";
+        const minus = event.key === "-" || event.code === "NumpadSubtract";
+        if (!plus && !minus) {
+            return;
+        }
+        event.preventDefault(); // not the browser's zoom
+        const b = getSelectionBounds();
+        const wholeColumns = b && b.firstRow === 0 && b.lastRow === gridApi.getDisplayedRowCount() - 1 &&
+            !(b.firstColumn === 0 && b.lastColumn === hsDataColumns().length - 1);
+        const kind = wholeColumns ? "column" : "row";
+        (plus ? hsInsert : hsDelete)(kind);
+    }, true);
 }
 
 // ---------------------------------------------------------------------------
