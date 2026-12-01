@@ -38,6 +38,7 @@ document.addEventListener("DOMContentLoaded", function () {
     hsSetupAlignment();
     hsSetupSelectAll();
     hsSetupSaving();
+    hsSetupExport();
     hsRefreshFileList();
 });
 
@@ -140,6 +141,7 @@ async function hsOpenFile(name) {
         }
         hsSave.failed = false;
         hsShowSaveStatus();
+        document.querySelector("#exportExcelButton").disabled = false;
         hsRenderPanels();
         await hsRunPivot();
     } catch (error) {
@@ -1483,6 +1485,53 @@ function hsSetupSaving() {
             event.returnValue = "";
         }
     });
+}
+
+// ---------------------------------------------------------------------------
+// Export: the table you see -> .xlsx
+// ---------------------------------------------------------------------------
+
+async function hsExportExcel() {
+    if (!hsState.file) {
+        hsShowMessage("Open or import a file first.", true);
+        return;
+    }
+    const button = document.querySelector("#exportExcelButton");
+    const l = hsState.layout;
+    button.disabled = true;
+    hsShowMessage("Preparing Excel file…", false);
+    try {
+        const response = await fetch(`${HS_API}/files/${encodeURIComponent(hsState.file)}/export`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ rows: l.rows, columns: l.columns, filters: l.filters }),
+        });
+        if (!response.ok) {
+            const body = await response.json().catch(() => ({}));
+            throw new Error(body.detail || `HTTP ${response.status}`);
+        }
+        const blob = await response.blob();
+        const stamp = new Date().toISOString().slice(0, 10);
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = `${hsState.file} ${stamp}.xlsx`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+        hsShowMessage(`Downloaded: ${link.download}`, false);
+    } catch (error) {
+        hsShowMessage(`Export failed: ${error.message}`, true);
+    } finally {
+        button.disabled = false;
+    }
+}
+
+function hsSetupExport() {
+    const button = document.querySelector("#exportExcelButton");
+    if (button) {
+        button.addEventListener("click", hsExportExcel);
+    }
 }
 
 // ---------------------------------------------------------------------------

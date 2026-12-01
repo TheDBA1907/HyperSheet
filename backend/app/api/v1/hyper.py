@@ -11,6 +11,7 @@ Uc noktalar (/api/v1/hyper):
   DELETE /files/{name}/formulas Formulu sil
   PUT  /files/{name}/formats    Bicimler (hizalama): olcuye / boyuta bagli
   PUT  /files/{name}/layout     Pivot duzeni (satir / sutun / filtre), dosyayla birlikte saklanir
+  POST /files/{name}/export     Gorunen pivotu Excel (.xlsx) olarak indir
 """
 
 from __future__ import annotations
@@ -21,10 +22,12 @@ import threading
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from urllib.parse import quote
+
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import import_service
+from app.services import export_service, import_service
 from app.storage.hyperfile import HyperFile, HyperFileError
 
 router = APIRouter(prefix="/hyper", tags=["HyperSheet"])
@@ -178,20 +181,24 @@ class PivotRequest(BaseModel):
     filters: dict[str, list[str]] = {}
 
 
+def _check_pivot_size(f: HyperFile, req: "PivotRequest") -> None:
+    """Tablo cok buyukse hesaplamadan once uyar."""
+    size = 1
+    for dim in req.rows + req.columns:
+        wanted = req.filters.get(dim)
+        size *= len(wanted) if wanted else len(f.members(dim))
+    if size > MAX_PIVOT_CELLS:
+        raise HTTPException(
+            400,
+            f"Tablo çok büyük ({size:,} hücre). Bir boyutu filtreye taşıyın ya da eleman seçin.".replace(",", "."),
+        )
+
+
 @router.post("/files/{name}/pivot")
 def file_pivot(name: str, req: PivotRequest):
     f = _open(name)
     try:
-        # Tablo cok buyukse hesaplamadan once uyar
-        size = 1
-        for dim in req.rows + req.columns:
-            wanted = req.filters.get(dim)
-            size *= len(wanted) if wanted else len(f.members(dim))
-        if size > MAX_PIVOT_CELLS:
-            raise HTTPException(
-                400,
-                f"Tablo çok büyük ({size:,} hücre). Bir boyutu filtreye taşıyın ya da eleman seçin.".replace(",", "."),
-            )
+        _check_pivot_size(f, req)
         return f.pivot(rows=req.rows, columns=req.columns, filters={k: v for k, v in req.filters.items() if v})
     except HyperFileError as error:
         raise HTTPException(400, str(error))
@@ -328,3 +335,40 @@ def save_layout(name: str, req: LayoutRequest):
             return {"saved": True}
         finally:
             f.close()
+
+
+@router.post("/files/{name}/export")
+def export_pivot(name: str, req: PivotRequest):
+    f = _open(name)
+    try:
+        _check_pivot_size(f, req)
+        filters = {k: v for k, v in req.filters.items() if v}
+        pivot = f.pivot(rows=req.rows, columns=req.columns, filters=filters)
+        placed = set(req.rows) | set(req.columns)
+        summed = [
+            d["name"] for d in f.dimensions()
+            if d["name"] not in placed and not (d["name"] in filters and len(filters[d["name"]]) == 1)
+        ]
+        shown_filters = {k: v for k, v in filters.items() if k not in placed}
+        stem = _hyper_path(name).stem
+        data = export_service.build_xlsx(
+            file_name=stem,
+            rows=req.rows,
+            columns=req.columns,
+            filters=shown_filters,
+            summed=summed,
+            pivot=pivot,
+            formulas=f.formulas(),
+            formats=json.loads(f.get_meta("formats") or "{}"),
+            measure_dimension=f.get_meta("measure_dimension"),
+        )
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+    finally:
+        f.close()
+    filename = f"{stem}.xlsx"
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=\"export.xlsx\"; filename*=UTF-8''{quote(filename)}"},
+    )

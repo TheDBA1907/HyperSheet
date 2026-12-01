@@ -163,3 +163,26 @@ def test_layout_is_saved_with_the_file(client):
     assert client.get("/api/v1/hyper/files/test/model").json()["layout"] == layout
     bad = client.put("/api/v1/hyper/files/test/layout", json={"rows": ["Yok"]})
     assert bad.status_code == 400 and "Bilinmeyen boyut" in bad.json()["detail"]
+
+
+def test_export_xlsx(client):
+    from openpyxl import load_workbook
+
+    import_file(client)
+    client.post("/api/v1/hyper/files/test/formulas", json={"dimension": "Ölçü", "name": "Kâr", "expression": "Gelir - Gider"})
+    r = client.post("/api/v1/hyper/files/test/export",
+                    json={"rows": ["Bölge"], "columns": ["Senaryo", "Ölçü"], "filters": {}})
+    assert r.status_code == 200, r.text
+    assert "spreadsheetml" in r.headers["content-type"]
+    wb = load_workbook(io.BytesIO(r.content))
+    ws = wb.active
+    assert ws["A1"].value == "test"
+    # Basliklar: satir 5 senaryo (birlesik), satir 6 olculer
+    assert ws["B5"].value == "Bütçe" and ws["E5"].value == "Gerçek"
+    assert [ws.cell(row=6, column=c).value for c in range(2, 5)] == ["Gelir", "Gider", "ƒ Kâr"]
+    assert "B5:D5" in [str(m) for m in ws.merged_cells.ranges]
+    # Veriler: Ege Bütçe 100 / 60 / 40 ; Marmara Gerçek bos (veri yok)
+    assert ws["A7"].value == "Ege" and [ws.cell(row=7, column=c).value for c in range(2, 5)] == [100, 60, 40]
+    assert ws["A8"].value == "Marmara" and ws["E8"].value is None
+    assert ws["D7"].font.italic is True
+    assert ws.freeze_panes == "B7"
