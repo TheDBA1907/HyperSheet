@@ -76,6 +76,7 @@
         fetchedAt: null,
         loading: false,
         openMenu: null,
+        flash: {},
     };
 
     // ------------------------------------------------------------ storage (may be unavailable)
@@ -144,6 +145,78 @@
         const td = document.createElement("td");
         td.textContent = text;
         if (className) td.className = className;
+        return td;
+    }
+
+    // ------------------------------------------------------------ row icons (drawn here, nothing loaded from outside)
+
+    const CURRENCY_SIGNS = {
+        USD: "$", EUR: "€", GBP: "£", CHF: "Fr", JPY: "¥", CNY: "¥", RUB: "₽", KRW: "₩", AZN: "₼", KZT: "₸",
+        AUD: "A$", CAD: "C$", NZD: "N$", SEK: "kr", NOK: "kr", DKK: "kr", INR: "₹", TRY: "₺", XDR: "SDR",
+    };
+    const ICONS = {
+        GOLDGRAMTRY: ["Au", "gold"], XAUUSD: ["Au", "gold"], SILVERGRAMTRY: ["Ag", "silver"], XAGUSD: ["Ag", "silver"],
+        XPTUSD: ["Pt", "silver"], XPDUSD: ["Pd", "silver"],
+        BTCUSD: ["₿", "crypto"], ETHUSD: ["Ξ", "crypto"], LTCUSD: ["Ł", "crypto"], BCHUSD: ["₿", "crypto"],
+        BRENT: ["B", "oil"], WTI: ["W", "oil"], NATGAS: ["G", "oil"],
+        COPPER: ["Cu", "metal"], ALUMINIUM: ["Al", "metal"], NICKEL: ["Ni", "metal"], ZINC: ["Zn", "metal"],
+        WHEAT: ["Wh", "agri"], CORN: ["Co", "agri"], SOYBEANS: ["So", "agri"], COFFEE: ["Cf", "agri"], SUGAR: ["Su", "agri"], COTTON: ["Ct", "agri"],
+        SP500: ["S", "index"], NASDAQCOM: ["N", "index"], NASDAQ100: ["N", "index"], DJIA: ["D", "index"], NIKKEI225: ["N", "index"],
+        BIST100: ["B", "index"], BIST30: ["B", "index"], DAX: ["D", "index"], FTSE100: ["F", "index"], CAC40: ["C", "index"],
+        STOXX50: ["E", "index"], HANGSENG: ["H", "index"], SHCOMP: ["S", "index"],
+        VIX: ["V", "risk"], VXN: ["V", "risk"], TR_CDS: ["C", "risk"],
+    };
+
+    function iconFor(group, it) {
+        if (ICONS[it.code]) return ICONS[it.code];
+        if (group.id === "fx_try" || group.id === "fx_world") {
+            const base = it.code === "USDBROAD" ? "USD" : it.code.slice(0, 3);
+            return [CURRENCY_SIGNS[base] || base.slice(0, 2), "fx"];
+        }
+        if (group.id === "rates" || it.kind === "rate") return ["%", "rate"];
+        return [it.code.slice(0, 2), "other"];
+    }
+
+    function shortCode(group, it) {
+        if (group.id === "fx_try") return it.code.replace(/TRY$/, "");
+        return "";
+    }
+
+    // TRY rates: "USD  US Dollar" (currency name in the chosen language) instead of "USD  USD/TRY"
+    function displayName(group, it) {
+        const code = shortCode(group, it);
+        if (code && code !== "XDR" && typeof Intl.DisplayNames === "function") {
+            try {
+                const label = new Intl.DisplayNames([locale()], { type: "currency" }).of(code);
+                if (label && label !== code) return label;
+            } catch (e) { /* fall back to the catalog name */ }
+        }
+        return nameOf(it.name);
+    }
+
+    function nameCell(group, it) {
+        const td = document.createElement("td");
+        const wrap = document.createElement("div");
+        wrap.className = "cell-name";
+        td.appendChild(wrap);
+        const [glyph, kind] = iconFor(group, it);
+        const icon = document.createElement("span");
+        icon.className = "row-icon icon-" + kind;
+        icon.textContent = glyph;
+        icon.setAttribute("aria-hidden", "true");
+        wrap.appendChild(icon);
+        const code = shortCode(group, it);
+        if (code) {
+            const c = document.createElement("span");
+            c.className = "row-code";
+            c.textContent = code;
+            wrap.appendChild(c);
+        }
+        const n = document.createElement("span");
+        n.className = "row-name";
+        n.textContent = displayName(group, it);
+        wrap.appendChild(n);
+        td.title = it.code + (it.source ? " · " + it.source : "");
         return td;
     }
 
@@ -274,6 +347,10 @@
             section.className = "market-group";
             const h2 = document.createElement("h2");
             h2.textContent = nameOf(group.name);
+            const count = document.createElement("span");
+            count.className = "group-count";
+            count.textContent = items.length;
+            h2.appendChild(count);
             section.appendChild(h2);
 
             const table = document.createElement("table");
@@ -291,10 +368,8 @@
             items.forEach(function (it) {
                 const q = state.quotes[it.code];
                 const tr = document.createElement("tr");
-                tr.dataset.search = (nameOf(it.name) + " " + it.name.en + " " + it.code + " " + nameOf(group.name)).toLowerCase();
-                const name = cell(nameOf(it.name));
-                name.title = it.code + (it.source ? " · " + it.source : "");
-                tr.appendChild(name);
+                tr.dataset.search = (displayName(group, it) + " " + nameOf(it.name) + " " + it.name.en + " " + it.code + " " + nameOf(group.name)).toLowerCase();
+                tr.appendChild(nameCell(group, it));
                 if (!q) {
                     const td = cell("…", "muted");
                     td.colSpan = 5;
@@ -304,7 +379,8 @@
                     td.colSpan = 5;
                     tr.appendChild(td);
                 } else {
-                    tr.appendChild(cell(formatValue(q.last, it.kind)));
+                    const flash = state.flash[it.code];
+                    tr.appendChild(cell(formatValue(q.last, it.kind), "last" + (flash ? " flash-" + flash : "")));
                     tr.appendChild(changeCell(q.ch_1d, it.kind));
                     tr.appendChild(changeCell(q.ch_1m, it.kind));
                     tr.appendChild(changeCell(q.ch_ytd, it.kind));
@@ -414,7 +490,16 @@
             const res = await fetch("/api/v1/market/quotes?codes=" + encodeURIComponent(codes.join(",")) + (refresh ? "&refresh=true" : ""));
             if (!res.ok) throw new Error("HTTP " + res.status);
             const data = await res.json();
+            // briefly mark values that moved since the last load
+            state.flash = {};
+            Object.entries(data.quotes).forEach(function ([code, q]) {
+                const old = state.quotes[code];
+                if (old && !old.error && !q.error && old.last !== q.last) state.flash[code] = q.last > old.last ? "up" : "down";
+            });
             Object.assign(state.quotes, data.quotes);
+            if (Object.keys(state.flash).length) {
+                setTimeout(function () { state.flash = {}; renderGroups(); }, 1600);
+            }
             state.fetchedAt = data.fetched_at;
             state.loading = false;
             renderGroups();
