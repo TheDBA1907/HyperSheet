@@ -9,7 +9,7 @@
             loading: "Loading…", refreshing: "Refreshing…", updated: "Updated", loadError: "Could not load market data",
             colInstrument: "Instrument", colLast: "Last", col1D: "1D", col1M: "1M", colYTD: "YTD", colDate: "Date",
             notAvailable: "Not available", noSource: "needs a data provider",
-            all: "All", none: "None", defaults: "Default",
+            all: "All", none: "None",
             emptySelection: "Nothing selected. Pick instruments from the menus above.",
             noMatch: "No selected instrument matches the search.",
             footerIntro: "End-of-day data for information only, not live prices. 1D = since the previous observation, 1M = since 30 days earlier, YTD = since the end of last year. Monthly series show the month.",
@@ -22,7 +22,7 @@
             loading: "Wird geladen…", refreshing: "Wird aktualisiert…", updated: "Aktualisiert", loadError: "Marktdaten konnten nicht geladen werden",
             colInstrument: "Instrument", colLast: "Letzter", col1D: "1T", col1M: "1M", colYTD: "Lfd. J.", colDate: "Datum",
             notAvailable: "Nicht verfügbar", noSource: "benötigt einen Datenanbieter",
-            all: "Alle", none: "Keine", defaults: "Standard",
+            all: "Alle", none: "Keine",
             emptySelection: "Nichts ausgewählt. Wählen Sie Instrumente in den Menüs oben.",
             noMatch: "Kein ausgewähltes Instrument passt zur Suche.",
             footerIntro: "Tagesschlussdaten nur zur Information, keine Echtzeitkurse. 1T = seit der vorherigen Beobachtung, 1M = seit 30 Tagen, Lfd. J. = seit Ende des Vorjahres. Monatliche Reihen zeigen den Monat.",
@@ -35,7 +35,7 @@
             loading: "Cargando…", refreshing: "Actualizando…", updated: "Actualizado", loadError: "No se pudieron cargar los datos de mercado",
             colInstrument: "Instrumento", colLast: "Último", col1D: "1D", col1M: "1M", colYTD: "En el año", colDate: "Fecha",
             notAvailable: "No disponible", noSource: "necesita un proveedor de datos",
-            all: "Todos", none: "Ninguno", defaults: "Predeterminado",
+            all: "Todos", none: "Ninguno",
             emptySelection: "No hay nada seleccionado. Elija instrumentos en los menús de arriba.",
             noMatch: "Ningún instrumento seleccionado coincide con la búsqueda.",
             footerIntro: "Datos de cierre solo informativos, no son precios en tiempo real. 1D = desde la observación anterior, 1M = desde hace 30 días, En el año = desde el cierre del año pasado. Las series mensuales muestran el mes.",
@@ -48,7 +48,7 @@
             loading: "Yükleniyor…", refreshing: "Yenileniyor…", updated: "Güncellendi", loadError: "Piyasa verileri yüklenemedi",
             colInstrument: "Araç", colLast: "Son", col1D: "1G", col1M: "1A", colYTD: "Yılbaşı", colDate: "Tarih",
             notAvailable: "Veri yok", noSource: "veri sağlayıcı gerekiyor",
-            all: "Tümü", none: "Hiçbiri", defaults: "Varsayılan",
+            all: "Tümü", none: "Hiçbiri",
             emptySelection: "Hiçbir şey seçili değil. Yukarıdaki menülerden araç seçin.",
             noMatch: "Aramaya uyan seçili araç yok.",
             footerIntro: "Gün sonu verileri yalnızca bilgi amaçlıdır, anlık fiyat değildir. 1G = önceki gözleme göre, 1A = 30 gün öncesine göre, Yılbaşı = geçen yıl sonuna göre. Aylık serilerde ay gösterilir.",
@@ -201,8 +201,7 @@
         const actions = document.createElement("div");
         actions.className = "menu-actions";
         [["all", function (it) { return it.available; }],
-         ["none", function () { return false; }],
-         ["defaults", function (it) { return group.default.includes(it.code); }]].forEach(function ([key, keep]) {
+         ["none", function () { return false; }]].forEach(function ([key, keep]) {
             const b = document.createElement("button");
             b.type = "button";
             b.textContent = t(key);
@@ -445,10 +444,9 @@
         state.catalog.groups.forEach(function (g) { g.items.forEach(function (it) { if (it.available) known.add(it.code); }); });
         let stored = null;
         try { stored = JSON.parse(load(SELECTION_KEY) || "null"); } catch (e) { stored = null; }
+        // First visit starts empty: the user picks what to see; later visits keep their choice.
         if (Array.isArray(stored)) {
             stored.forEach(function (c) { if (known.has(c)) state.selected.add(c); });
-        } else {
-            state.catalog.groups.forEach(function (g) { g.default.forEach(function (c) { state.selected.add(c); }); });
         }
 
         renderAll();
