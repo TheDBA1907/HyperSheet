@@ -42,7 +42,15 @@
 
 <div class="commandbar">
 <div class="menu">
-    <div class="not-ready">File</div>
+    <div class="menu-item">
+        <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false">File</button>
+        <div class="menu-dropdown" role="menu" hidden>
+            <button type="button" role="menuitem" data-action="file-import">Import data file…</button>
+            <div class="menu-separator" role="separator"></div>
+            <button type="button" role="menuitem" data-action="file-save" data-mirror="saveButton">Save <kbd>Ctrl S</kbd></button>
+            <button type="button" role="menuitem" data-action="file-export" data-mirror="exportExcelButton">Export Excel</button>
+        </div>
+    </div>
     <div class="menu-item">
         <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false">Edit</button>
         <div class="menu-dropdown" role="menu" hidden>
@@ -67,8 +75,8 @@
 <div class="commandbar-separator" aria-hidden="true"></div>
 
 <div class="toolbar">
-    <button class="btn" id="importExcelButton">
-        Import Excel
+    <button class="btn" id="importExcelButton" type="button" title="Import a data file (Excel .xlsx / .xlsm for now)">
+        Import Data File
     </button>
 
     <button class="btn" id="exportExcelButton" type="button" disabled title="Download the table you see as an Excel file">
@@ -105,7 +113,7 @@
         </div>
         <h3>Dimensions</h3>
         <div id="dimensionList" class="dim-list" data-zone="available">
-            <p class="hint">Import an Excel file or choose a workbook above.</p>
+            <p class="hint">Import a data file or choose a workbook above.</p>
         </div>
     </aside>
 
@@ -187,7 +195,7 @@
 
 <div id="importModal" class="modal-backdrop" hidden>
     <div class="modal">
-        <h2>Import Excel</h2>
+        <h2>Import Data File</h2>
         <p class="modal-file" id="importFileLabel"></p>
         <div class="modal-fields">
             <label>Sheet <select id="importSheet"></select></label>

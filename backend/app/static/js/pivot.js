@@ -1819,7 +1819,14 @@ function hsCloseMenus() {
 function hsRunAction(action) {
     hsCloseMenus();
     const [verb, kind] = action.split("-");
-    if (verb === "insert") {
+    if (verb === "file") {
+        // File menu: same as the buttons (Import Data File, Save, Export Excel)
+        const target = { import: "#importExcelButton", save: "#saveButton", export: "#exportExcelButton" }[kind];
+        const button = target && document.querySelector(target);
+        if (button && !button.disabled) {
+            button.click();
+        }
+    } else if (verb === "insert") {
         hsInsert(kind);
     } else if (verb === "delete") {
         hsDelete(kind);
@@ -1836,6 +1843,11 @@ function hsSetupMenus() {
             hsCloseMenus();
             dropdown.hidden = !open;
             button.setAttribute("aria-expanded", String(open));
+            // items that mirror a button are disabled when that button is (e.g. Export without a workbook)
+            dropdown.querySelectorAll("[data-mirror]").forEach(entry => {
+                const source = document.getElementById(entry.dataset.mirror);
+                entry.disabled = !source || source.disabled;
+            });
             if (open) {
                 const first = dropdown.querySelector("button");
                 if (first) {

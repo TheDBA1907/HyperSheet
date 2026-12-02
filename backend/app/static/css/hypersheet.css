@@ -1242,3 +1242,16 @@ body {
     transform: translateY(-50%);
     background: #3a4658;
 }
+
+/* File menu: separator and disabled items */
+.menu-separator {
+    height: 1px;
+    margin: 4px 6px;
+    background: #2b3440;
+}
+
+.menu-dropdown button:disabled {
+    opacity: 0.4;
+    cursor: default;
+    background: none;
+}
