@@ -172,6 +172,51 @@
         VIX: ["V", "risk"], VXN: ["V", "risk"], TR_CDS: ["C", "risk"],
     };
 
+    // Flags: flag-icons 7.6.0 (MIT), kept in static/vendor/flag-icons (flags.css, only the flags we use)
+    const CCY_FLAG = {
+        USD: "us", EUR: "eu", GBP: "gb", CHF: "ch", JPY: "jp", CNY: "cn", AUD: "au", CAD: "ca", DKK: "dk",
+        SEK: "se", NOK: "no", SAR: "sa", KWD: "kw", QAR: "qa", AED: "ae", RUB: "ru", RON: "ro", PKR: "pk",
+        KRW: "kr", AZN: "az", KZT: "kz", NZD: "nz", MXN: "mx", BRL: "br", INR: "in", SGD: "sg", HKD: "hk",
+        ZAR: "za", THB: "th", TRY: "tr",
+    };
+    const CODE_FLAG = {
+        SP500: "us", NASDAQCOM: "us", NASDAQ100: "us", DJIA: "us", NIKKEI225: "jp", BIST100: "tr", BIST30: "tr",
+        DAX: "de", FTSE100: "gb", CAC40: "fr", STOXX50: "eu", HANGSENG: "hk", SHCOMP: "cn",
+        FEDFUNDS: "us", US1M: "us", US3M: "us", US1Y: "us", US2Y: "us", US5Y: "us", US10Y: "us", US30Y: "us",
+        US10Y_REAL: "us", US10Y_BE: "us", US10Y2Y: "us", ECBDEPO: "eu", TCMB_POLICY: "tr", TR2Y: "tr", TR10Y: "tr",
+        DE10Y: "de", US_HY: "us", US_IG: "us", TR_CDS: "tr", USDBROAD: "us",
+    };
+    const BARS = { GOLDGRAMTRY: "gold", XAUUSD: "gold", SILVERGRAMTRY: "silver", XAGUSD: "silver", XPTUSD: "platinum", XPDUSD: "platinum" };
+
+    function flagFor(group, it) {
+        if (CODE_FLAG[it.code]) return CODE_FLAG[it.code];
+        if (group.id === "fx_try") return CCY_FLAG[it.code.slice(0, 3)];
+        if (group.id === "fx_world") {
+            const a = it.code.slice(0, 3), b = it.code.slice(3, 6);
+            return CCY_FLAG[a === "USD" ? b : a];
+        }
+        return null;
+    }
+
+    // A small metal bar, drawn here
+    function barIcon(kind) {
+        const colors = {
+            gold: ["#fde68a", "#f5c542", "#b7841b"],
+            silver: ["#f8fafc", "#cbd5e1", "#8391a5"],
+            platinum: ["#f1f5f9", "#b8c2cf", "#6b7a90"],
+        }[kind];
+        const ns = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(ns, "svg");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("class", "row-bar");
+        svg.setAttribute("aria-hidden", "true");
+        svg.innerHTML =
+            '<path d="M6.5 8.5h11l3.5 8h-18z" fill="' + colors[1] + '"/>' +
+            '<path d="M6.5 8.5h11l-1.2 2.6H7.7z" fill="' + colors[0] + '"/>' +
+            '<path d="M3 16.5h18l-0.6 1.5H3.6z" fill="' + colors[2] + '"/>';
+        return svg;
+    }
+
     function iconFor(group, it) {
         if (ICONS[it.code]) return ICONS[it.code];
         if (group.id === "fx_try" || group.id === "fx_world") {
@@ -204,12 +249,22 @@
         const wrap = document.createElement("div");
         wrap.className = "cell-name";
         td.appendChild(wrap);
-        const [glyph, kind] = iconFor(group, it);
-        const icon = document.createElement("span");
-        icon.className = "row-icon icon-" + kind;
-        icon.textContent = glyph;
-        icon.setAttribute("aria-hidden", "true");
-        wrap.appendChild(icon);
+        const flag = flagFor(group, it);
+        if (BARS[it.code]) {
+            wrap.appendChild(barIcon(BARS[it.code]));
+        } else if (flag) {
+            const img = document.createElement("span");
+            img.className = "row-flag flag-" + flag;
+            img.setAttribute("aria-hidden", "true");
+            wrap.appendChild(img);
+        } else {
+            const [glyph, kind] = iconFor(group, it);
+            const icon = document.createElement("span");
+            icon.className = "row-icon icon-" + kind;
+            icon.textContent = glyph;
+            icon.setAttribute("aria-hidden", "true");
+            wrap.appendChild(icon);
+        }
         const code = shortCode(group, it);
         if (code) {
             const c = document.createElement("span");

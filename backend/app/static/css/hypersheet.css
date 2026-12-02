@@ -1185,17 +1185,6 @@ body {
     overflow: visible;
 }
 
-/* Plain link in the menu row (Market Data) */
-.menu-link {
-    color: inherit;
-    text-decoration: none;
-    padding: 4px 2px;
-}
-
-.menu-link:hover {
-    color: #ffffff;
-}
-
 /* Page tabs next to the logo (same as the Market Data page) */
 .topbar {
     position: relative;
@@ -1236,4 +1225,20 @@ body {
     background: none;
     border-radius: 0;
     border-bottom-color: #4f46e5;
+}
+
+/* Thin line between the page tabs */
+.main-menu a + a {
+    position: relative;
+}
+
+.main-menu a + a::before {
+    content: "";
+    position: absolute;
+    left: -10px;
+    top: 50%;
+    width: 1px;
+    height: 14px;
+    transform: translateY(-50%);
+    background: #3a4658;
 }
