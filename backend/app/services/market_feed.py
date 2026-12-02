@@ -6,7 +6,10 @@ Sources (no API key needed):
 - FRED (Federal Reserve Bank of St. Louis) series as CSV:
   https://fred.stlouisfed.org/graph/fredgraph.csv?id=SERIES&cosd=YYYY-MM-DD
 
-Both publish end-of-day (or monthly) data, not live prices. Instruments with
+- canlidoviz.com (TEMPORARY, for testing only: no data licence): free-market
+  gold/silver prices parsed from the page's price ticker.
+
+TCMB and FRED publish end-of-day (or monthly) data, not live prices. Instruments with
 source=None are listed in the menus but need a (usually licensed) provider.
 Results are cached per source/series; one failing source never breaks others.
 """
@@ -20,12 +23,14 @@ import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from html.parser import HTMLParser
 
 import httpx
 
 TCMB_TODAY_URL = "https://www.tcmb.gov.tr/kurlar/today.xml"
 TCMB_ARCHIVE_URL = "https://www.tcmb.gov.tr/kurlar/{ym}/{dmy}.xml"
 FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+CANLIDOVIZ_URL = "https://canlidoviz.com/altin-fiyatlari/gram-altin"
 
 CACHE_SECONDS = 30 * 60
 MIN_REFRESH_SECONDS = 60
@@ -97,11 +102,12 @@ CATALOG = [
         "name": N("Precious metals", "Edelmetalle", "Metales preciosos", "Değerli madenler"),
         "default": [],
         "items": [
-            I("XAUUSD", N("Gold (USD/oz)", "Gold (USD/Unze)", "Oro (USD/onza)", "Altın (USD/ons)")),
+            I("GOLDGRAMTRY", N("Gold, gram (TRY)", "Gold, Gramm (TRY)", "Oro, gramo (TRY)", "Gram altın (TL)"), "canlidoviz", "32"),
+            I("SILVERGRAMTRY", N("Silver, gram (TRY)", "Silber, Gramm (TRY)", "Plata, gramo (TRY)", "Gram gümüş (TL)"), "canlidoviz", "20"),
+            I("XAUUSD", N("Gold (USD/oz)", "Gold (USD/Unze)", "Oro (USD/onza)", "Altın (USD/ons)"), "canlidoviz", "12"),
             I("XAGUSD", N("Silver (USD/oz)", "Silber (USD/Unze)", "Plata (USD/onza)", "Gümüş (USD/ons)")),
             I("XPTUSD", N("Platinum (USD/oz)", "Platin (USD/Unze)", "Platino (USD/onza)", "Platin (USD/ons)")),
             I("XPDUSD", N("Palladium (USD/oz)", "Palladium (USD/Unze)", "Paladio (USD/onza)", "Paladyum (USD/ons)")),
-            I("GOLDGRAMTRY", N("Gold, gram (TRY)", "Gold, Gramm (TRY)", "Oro, gramo (TRY)", "Gram altın (TL)")),
         ],
     },
     {
@@ -211,6 +217,15 @@ SOURCES = {
     },
 }
 
+SOURCES["canlidoviz"] = {
+    "name": "Canlı Döviz",
+    "url": "https://canlidoviz.com/altin-fiyatlari/gram-altin",
+    "note": N("Free-market gold and silver prices from canlidoviz.com; temporary source for testing, no data licence",
+              "Freimarktpreise für Gold und Silber von canlidoviz.com; vorläufige Testquelle, keine Datenlizenz",
+              "Precios de oro y plata del mercado libre de canlidoviz.com; fuente provisional de prueba, sin licencia de datos",
+              "canlidoviz.com serbest piyasa altın ve gümüş fiyatları; deneme için geçici kaynak, veri lisansı yok"),
+}
+
 ITEMS = {item["code"]: item for group in CATALOG for item in group["items"]}
 
 
@@ -286,6 +301,70 @@ def parse_fred_csv(text: str) -> list[tuple[date, float]]:
             continue
     points.sort()
     return points
+
+
+def _tr_number(text: str) -> float:
+    """'5.944,72' -> 5944.72"""
+    return float(text.strip().replace(".", "").replace(",", "."))
+
+
+class _TickerParser(HTMLParser):
+    """Collects <span cid=".." dt="amount">value</span> and <span cid=".." cp=".." dt="change">."""
+
+    def __init__(self):
+        super().__init__()
+        self.amount: dict[str, str] = {}
+        self.prev: dict[str, str] = {}
+        self._open: str | None = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "span":
+            return
+        a = dict(attrs)
+        cid, dt = a.get("cid"), a.get("dt")
+        if not cid:
+            return
+        if dt == "amount" and cid not in self.amount:
+            self._open = cid
+            self.amount[cid] = ""
+        elif dt == "change" and a.get("cp") and cid not in self.prev:
+            self.prev[cid] = a["cp"]
+
+    def handle_data(self, data):
+        if self._open:
+            self.amount[self._open] += data
+
+    def handle_endtag(self, tag):
+        if tag == "span":
+            self._open = None
+
+
+def parse_canlidoviz(html: str) -> dict[str, tuple[float, float | None]]:
+    """{cid: (last, previous close)} from the page's price ticker."""
+    p = _TickerParser()
+    p.feed(html)
+    out = {}
+    for cid, raw in p.amount.items():
+        try:
+            last = _tr_number(raw)
+        except ValueError:
+            continue
+        try:
+            prev = _tr_number(p.prev[cid]) if cid in p.prev else None
+        except ValueError:
+            prev = None
+        out[cid] = (last, prev)
+    if not out:
+        raise MarketFeedError("Canlı Döviz: no prices found on the page (layout changed?)")
+    return out
+
+
+def istanbul_today() -> date:
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("Europe/Istanbul")).date()
+    except Exception:  # noqa: BLE001 - no tz database
+        return date.today()
 
 
 # ---------------------------------------------------------------- changes
@@ -383,6 +462,22 @@ def fetch_tcmb() -> dict[str, list[tuple[date, float]]]:
     return series
 
 
+def fetch_canlidoviz() -> dict[str, list[tuple[date, float]]]:
+    """{cid: [(yesterday, previous close), (today, last)]} — only 1D change is known."""
+    try:
+        r = http_get(CANLIDOVIZ_URL)
+    except httpx.HTTPError as exc:
+        raise MarketFeedError(f"Canlı Döviz unreachable ({exc.__class__.__name__})") from exc
+    if r.status_code != 200:
+        raise MarketFeedError(f"Canlı Döviz returned HTTP {r.status_code}")
+    today = istanbul_today()
+    series = {}
+    for cid, (last, prev) in parse_canlidoviz(r.text).items():
+        points = [(today - timedelta(days=1), prev)] if prev is not None else []
+        series[cid] = points + [(today, last)]
+    return series
+
+
 # ---------------------------------------------------------------- cache
 
 class _Cache:
@@ -435,6 +530,8 @@ def quotes(codes: list[str], refresh: bool = False, today: date | None = None) -
         it = ITEMS[code]
         if it["source"] == "tcmb":
             loaders["tcmb"] = fetch_tcmb
+        elif it["source"] == "canlidoviz":
+            loaders["canlidoviz"] = fetch_canlidoviz
         elif it["source"] == "fred":
             series = it["series"]
             loaders[("fred", series)] = (lambda s=series: fetch_fred(s, fred_start))
@@ -449,10 +546,11 @@ def quotes(codes: list[str], refresh: bool = False, today: date | None = None) -
         if not it["source"]:
             out[code] = {"error": "no data source yet", "unavailable": True}
             continue
-        if it["source"] == "tcmb":
-            data = loaded["tcmb"]
+        if it["source"] in ("tcmb", "canlidoviz"):
+            data = loaded[it["source"]]
             if not isinstance(data, Exception):
-                data = data.get(it["series"]) or MarketFeedError("not in today's TCMB bulletin")
+                missing = "not in today's TCMB bulletin" if it["source"] == "tcmb" else "not found on the Canlı Döviz page"
+                data = data.get(it["series"]) or MarketFeedError(missing)
         else:
             data = loaded[("fred", it["series"])]
         if isinstance(data, Exception):

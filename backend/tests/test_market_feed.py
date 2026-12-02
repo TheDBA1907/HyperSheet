@@ -19,6 +19,19 @@ def tcmb_xml(day: date, usd: float, jpy_per_100: float = 30.0) -> bytes:
 </Tarih_Date>""".encode()
 
 
+CANLIDOVIZ_HTML = """<div class="wide-currency-price">
+  <span cid="32" dp="2" dt="amount" data-incr="true" class="text-theme">
+    5.944,72
+  </span>
+  <span cid="32" cp="5.915,78" dt="change" data-incr="true" class="wide-percentage-badge">%0,49</span>
+</div>
+<span cid="20" dt="amount" class="text-theme">71,8200</span>
+<span cid="20" cp="70,8329" dt="change">%1,39</span>
+<span cid="12" dp="2" dt="amount">3.636,37</span>
+<span cid="12" cp="3.610,39" dt="change">%0,72</span>
+<span cid="32" dt="amount">9.999,99</span>
+"""
+
 FRED_CSV = "observation_date,DGS10\n2025-12-31,4.00\n2026-10-30,4.20\n2026-11-27,\n2026-11-28,4.30\n2026-12-01,4.35\n"
 
 
@@ -65,6 +78,8 @@ def fake_network(fail_fred=False, fail_tcmb=False):
             if params["id"] == "DEXUSEU":
                 return FakeResponse(404, "not found")
             return FakeResponse(200, FRED_CSV.replace("DGS10", params["id"]))
+        if url == mf.CANLIDOVIZ_URL:
+            return FakeResponse(200, CANLIDOVIZ_HTML)
         if fail_tcmb:
             raise httpx.ConnectError("no route")
         if url == mf.TCMB_TODAY_URL:
@@ -81,6 +96,25 @@ def fake_network(fail_fred=False, fail_tcmb=False):
     return get
 
 
+def test_parse_canlidoviz_ticker():
+    prices = mf.parse_canlidoviz(CANLIDOVIZ_HTML)
+    assert prices["32"] == (5944.72, 5915.78)   # first occurrence wins
+    assert prices["20"] == (71.82, 70.8329)
+    with pytest.raises(mf.MarketFeedError):
+        mf.parse_canlidoviz("<html>nothing here</html>")
+
+
+def test_gram_gold_quote_has_only_a_daily_change(monkeypatch):
+    monkeypatch.setattr(mf, "http_get", fake_network())
+    mf.clear_cache()
+    q = mf.quotes(["GOLDGRAMTRY", "XAUUSD"])["quotes"]
+    assert q["GOLDGRAMTRY"]["last"] == 5944.72
+    assert q["GOLDGRAMTRY"]["ch_1d"] == pytest.approx(0.49)
+    assert q["GOLDGRAMTRY"]["ch_1m"] is None and q["GOLDGRAMTRY"]["ch_ytd"] is None
+    assert q["XAUUSD"]["last"] == 3636.37
+    mf.clear_cache()
+
+
 def test_catalog_lists_every_menu_in_four_languages():
     cat = mf.catalog()
     ids = [g["id"] for g in cat["groups"]]
@@ -94,14 +128,15 @@ def test_catalog_lists_every_menu_in_four_languages():
         # defaults only point at instruments that have a source
         avail = {it["code"] for it in g["items"] if it["available"]}
         assert set(g["default"]) <= avail
-    metals = next(g for g in cat["groups"] if g["id"] == "metals")
-    assert not any(it["available"] for it in metals["items"])
+    metals = {it["code"]: it["available"] for g in cat["groups"] if g["id"] == "metals" for it in g["items"]}
+    assert metals["GOLDGRAMTRY"] and metals["SILVERGRAMTRY"] and metals["XAUUSD"]
+    assert not metals["XPTUSD"]
 
 
 def test_quotes_combine_sources_and_report_row_errors(monkeypatch):
     monkeypatch.setattr(mf, "http_get", fake_network())
     mf.clear_cache()
-    data = mf.quotes(["USDTRY", "EURTRY", "US10Y", "EURUSD", "XAUUSD", "COPPER", "NOPE"],
+    data = mf.quotes(["USDTRY", "EURTRY", "US10Y", "EURUSD", "XPTUSD", "COPPER", "NOPE"],
                      today=date(2026, 12, 1))["quotes"]
     usd = data["USDTRY"]
     assert usd["last"] == 50.0 and usd["date"] == "2026-12-01"
@@ -111,7 +146,7 @@ def test_quotes_combine_sources_and_report_row_errors(monkeypatch):
     assert "not in today's TCMB bulletin" in data["EURTRY"]["error"]
     assert data["US10Y"]["ch_1d"] == 5.0
     assert "HTTP 404" in data["EURUSD"]["error"]
-    assert data["XAUUSD"]["unavailable"] is True
+    assert data["XPTUSD"]["unavailable"] is True
     assert data["COPPER"]["ch_1d"] is None        # monthly series: no 1-day change
     assert "NOPE" not in data
     mf.clear_cache()
