@@ -1184,3 +1184,56 @@ body {
 .commandbar {
     overflow: visible;
 }
+
+/* Plain link in the menu row (Market Data) */
+.menu-link {
+    color: inherit;
+    text-decoration: none;
+    padding: 4px 2px;
+}
+
+.menu-link:hover {
+    color: #ffffff;
+}
+
+/* Page tabs next to the logo (same as the Market Data page) */
+.topbar {
+    position: relative;
+}
+
+.topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+}
+
+.topbar .title {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    pointer-events: none;
+}
+
+.main-menu {
+    display: flex;
+    gap: 18px;
+    font-size: 13px;
+}
+
+.main-menu a {
+    color: #9ca3af;
+    text-decoration: none;
+    padding: 4px 0;
+    border-bottom: 2px solid transparent;
+}
+
+.main-menu a:hover {
+    color: #ffffff;
+}
+
+.main-menu a.active {
+    color: #ffffff;
+    background: none;
+    border-radius: 0;
+    border-bottom-color: #4f46e5;
+}

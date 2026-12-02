@@ -9,6 +9,7 @@ from fastapi.encoders import jsonable_encoder
 from app.api.v1.system import router as system_router
 from app.api.v1.excel import router as excel_router
 from app.api.v1.hyper import router as hyper_router
+from app.api.v1.market import router as market_router
 
 
 app = FastAPI(title="HyperSheet")
@@ -37,6 +38,7 @@ templates.env.globals["asset"] = asset
 app.include_router(system_router, prefix="/api/v1")
 app.include_router(excel_router, prefix="/api/v1")
 app.include_router(hyper_router, prefix="/api/v1")
+app.include_router(market_router, prefix="/api/v1")
 
 
 @app.get("/")
@@ -49,7 +51,7 @@ async def home(request: Request):
 
 
 # ---------------------------------------------------------
-# Market Network
+# Market Data (route kept as /market-network for old links)
 # ---------------------------------------------------------
 
 @app.get("/market-network")
