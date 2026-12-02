@@ -196,8 +196,7 @@ def suggest_role(header: str, values: list) -> str:
     return ROLE_MEASURE
 
 
-def preview(path: str | Path, sheet: str | None = None) -> dict:
-    names, sheet, headers, rows = read_sheet(path, sheet, max_rows=PREVIEW_ROWS)
+def _preview_columns(headers, rows) -> list[dict]:
     columns = []
     for i, h in enumerate(headers):
         values = [r[i] for r in rows]
@@ -211,6 +210,22 @@ def preview(path: str | Path, sheet: str | None = None) -> dict:
             if len(samples) >= SAMPLE_VALUES:
                 break
         columns.append({"name": h, "role": suggest_role(h, values), "samples": samples})
+    return columns
+
+
+def preview(path: str | Path, sheet: str | None = None) -> dict:
+    """Rol tahmini. Sayfa verilmezse ilk "veri sayfasi" secilir: sayisal (olcu) sutunu
+    olan ilk sayfa (Aciklama / Not gibi yazi sayfalari atlanir); yoksa ilk sayfa."""
+    names, chosen, headers, rows = read_sheet(path, sheet, max_rows=PREVIEW_ROWS)
+    columns = _preview_columns(headers, rows)
+    if sheet is None and not any(c["role"] == ROLE_MEASURE for c in columns):
+        for other in names[1:]:
+            _, _, h2, r2 = read_sheet(path, other, max_rows=PREVIEW_ROWS)
+            c2 = _preview_columns(h2, r2)
+            if any(c["role"] == ROLE_MEASURE for c in c2):
+                chosen, headers, rows, columns = other, h2, r2, c2
+                break
+    sheet = chosen
 
     warnings = []
     if not headers:

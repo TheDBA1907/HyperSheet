@@ -1940,24 +1940,45 @@ function hsRenderImportDialog(preview, keepName) {
         .map(s => `<option ${s === preview.sheet ? "selected" : ""}>${hsEscape(s)}</option>`).join("");
     document.querySelector("#importName").value = keepName || preview.suggested_name;
 
-    const roleLabels = { dimension: "Dimension", measure: "Measure", ignore: "Ignore" };
-    document.querySelector("#importColumns").innerHTML = preview.columns.map((c, i) => `
-        <tr>
-            <td class="col-name">${hsEscape(c.name)}</td>
-            <td class="col-samples">${c.samples.map(hsEscape).join(", ")}</td>
-            <td>
-                <select data-col="${i}">
-                    ${Object.entries(roleLabels).map(([value, label]) =>
-                        `<option value="${value}" ${value === c.role ? "selected" : ""}>${label}</option>`).join("")}
-                </select>
-            </td>
-        </tr>`).join("");
+    // One row per column: tick to import it, then mark it as Dimension or Measure
+    document.querySelector("#importColumns").innerHTML = preview.columns.map((c, i) => {
+        const use = c.role !== "ignore";
+        const kind = c.role === "measure" ? "measure" : "dimension";
+        const radio = (value, label) => `
+            <label class="role-option">
+                <input type="radio" name="role-${i}" value="${value}" ${kind === value ? "checked" : ""} ${use ? "" : "disabled"}>
+                <span>${label}</span>
+            </label>`;
+        return `
+        <tr class="${use ? "" : "col-skipped"}" data-col="${i}">
+            <td class="col-use"><input type="checkbox" class="col-use-box" ${use ? "checked" : ""} aria-label="Import ${hsEscape(c.name)}"></td>
+            <td class="col-name" title="${hsEscape(c.name)}">${hsEscape(c.name)}</td>
+            <td class="col-samples" title="${hsEscape(c.samples.join(", "))}">${c.samples.map(hsEscape).join(", ")}</td>
+            <td class="col-role"><div class="role-toggle">${radio("dimension", "Dimension")}${radio("measure", "Measure")}</div></td>
+        </tr>`;
+    }).join("");
+    document.querySelectorAll("#importColumns .col-use-box").forEach(box => {
+        box.addEventListener("change", () => {
+            const row = box.closest("tr");
+            row.classList.toggle("col-skipped", !box.checked);
+            row.querySelectorAll('input[type="radio"]').forEach(r => { r.disabled = !box.checked; });
+        });
+    });
 
     const warnings = document.querySelector("#importWarnings");
     warnings.innerHTML = preview.warnings.map(w => `<li>${hsEscape(w)}</li>`).join("");
     warnings.hidden = preview.warnings.length === 0;
     document.querySelector("#importError").textContent = "";
     modal.hidden = false;
+}
+
+function hsImportRole(i) {
+    const row = document.querySelector(`#importColumns tr[data-col="${i}"]`);
+    if (!row.querySelector(".col-use-box").checked) {
+        return "ignore";
+    }
+    const picked = row.querySelector('input[type="radio"]:checked');
+    return picked ? picked.value : "dimension";
 }
 
 function hsCloseImport() {
@@ -1971,7 +1992,7 @@ async function hsCommitImport(event, overwrite) {
     const name = document.querySelector("#importName").value.trim();
     const columns = session.columns.map((c, i) => ({
         name: c.name,
-        role: document.querySelector(`#importColumns select[data-col="${i}"]`).value,
+        role: hsImportRole(i),
     }));
     if (!name) {
         errorBox.textContent = "Please enter a file name.";

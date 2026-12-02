@@ -108,3 +108,23 @@ def test_turkish_numbers():
     assert svc.to_number("₺ 1.000") == 1000
     assert svc.to_number("abc") is None
     assert svc.to_number(True) is None
+
+
+def test_preview_skips_text_sheets_when_no_sheet_is_chosen(tmp_path):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Açıklama"
+    ws.append(["Bu dosya demo verisidir"])
+    ws.append(["İkinci satır, sadece yazı"])
+    data = wb.create_sheet("Satışlar")
+    for r in SALES:
+        data.append(r)
+    path = tmp_path / "demo.xlsx"
+    wb.save(path)
+
+    p = svc.preview(path)
+    assert p["sheets"] == ["Açıklama", "Satışlar"]
+    assert p["sheet"] == "Satışlar"
+    assert not p["warnings"]
+    # an explicitly chosen sheet is kept, even a text one
+    assert svc.preview(path, "Açıklama")["sheet"] == "Açıklama"

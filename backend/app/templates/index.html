@@ -201,10 +201,11 @@
             <label>Sheet <select id="importSheet"></select></label>
             <label>Save as <input id="importName" type="text" maxlength="100"></label>
         </div>
-        <p class="hint">Check what each column is. Dimensions describe the data (region, product, month); measures are the numbers to add up.</p>
+        <p class="hint">Tick the columns to import and mark each one. <b>Dimension</b> describes the data (region, product, month); <b>Measure</b> is a number to add up (revenue, cost, quantity).</p>
         <div class="modal-table-wrap">
             <table class="import-table">
-                <thead><tr><th>Column</th><th>Sample values</th><th>Role</th></tr></thead>
+                <colgroup><col class="c-use"><col class="c-name"><col class="c-samples"><col class="c-role"></colgroup>
+                <thead><tr><th></th><th>Column</th><th>Sample values</th><th>Type</th></tr></thead>
                 <tbody id="importColumns"></tbody>
             </table>
         </div>

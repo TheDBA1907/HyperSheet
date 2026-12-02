@@ -1255,3 +1255,83 @@ body {
     cursor: default;
     background: none;
 }
+
+/* Import dialog: tick columns, mark Dimension / Measure */
+.import-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+}
+
+.import-table .c-use { width: 34px; }
+.import-table .c-name { width: 30%; }
+.import-table .c-role { width: 196px; }
+
+.import-table .col-use {
+    text-align: center;
+    padding-right: 0;
+}
+
+.import-table .col-use input,
+.role-option input {
+    accent-color: #4f46e5;
+    cursor: pointer;
+}
+
+.import-table .col-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.import-table .col-samples {
+    max-width: none;
+}
+
+.role-toggle {
+    display: inline-flex;
+    border: 1px solid #3b4654;
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.role-option {
+    position: relative;
+    cursor: pointer;
+}
+
+.role-option input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.role-option span {
+    display: inline-block;
+    padding: 4px 11px;
+    font-size: 12.5px;
+    color: #9ca3af;
+}
+
+.role-option + .role-option span {
+    border-left: 1px solid #3b4654;
+}
+
+.role-option input:checked + span {
+    background: #4f46e5;
+    color: #ffffff;
+}
+
+.role-option input:focus-visible + span {
+    outline: 2px solid #8b93ff;
+    outline-offset: -2px;
+}
+
+.import-table tr.col-skipped .col-name,
+.import-table tr.col-skipped .col-samples,
+.import-table tr.col-skipped .role-toggle {
+    opacity: 0.35;
+}
+
+.import-table tr.col-skipped .role-option {
+    cursor: default;
+}
