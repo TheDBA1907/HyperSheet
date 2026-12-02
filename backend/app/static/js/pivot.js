@@ -122,7 +122,7 @@ async function hsRefreshFileList(selectName) {
     } catch (error) {
         hsShowMessage(`Could not list files: ${error.message}`, true);
     }
-    select.innerHTML = '<option value="">— choose a file —</option>' +
+    select.innerHTML = '<option value="">— choose a workbook —</option>' +
         files.map(f => `<option value="${hsEscape(f.name)}">${hsEscape(f.name)}</option>`).join("");
     if (selectName) {
         select.value = selectName;
