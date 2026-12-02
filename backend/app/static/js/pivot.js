@@ -64,7 +64,7 @@ function hsEscape(value) {
 
 function hsIsWrite(url, options) {
     const method = (options && options.method) || "GET";
-    return method !== "GET" && !url.includes("/pivot") && !url.includes("/import/preview");
+    return method !== "GET" && !url.includes("/pivot") && !url.includes("/import/preview") && !url.includes("/import/xray");
 }
 
 async function hsFetchJson(url, options) {
@@ -1910,6 +1910,10 @@ function hsSetupImport() {
         }
     });
     document.querySelector("#importCancel").addEventListener("click", hsCloseImport);
+    document.querySelector("#importXray").addEventListener("click", hsOpenXray);
+    document.querySelector("#xrayClose").addEventListener("click", () => {
+        document.querySelector("#xrayModal").hidden = true;
+    });
     document.querySelector("#importConfirm").addEventListener("click", hsCommitImport);
     document.querySelector("#importSheet").addEventListener("change", event => {
         hsPreview({ uploadId: hsState.importSession.upload_id, sheet: event.target.value });
@@ -1970,6 +1974,81 @@ function hsRenderImportDialog(preview, keepName) {
     warnings.hidden = preview.warnings.length === 0;
     document.querySelector("#importError").textContent = "";
     modal.hidden = false;
+}
+
+// ---------------------------------------------------------------------------
+// Excel X-ray: what does this file calculate?
+// ---------------------------------------------------------------------------
+
+async function hsOpenXray() {
+    const session = hsState.importSession;
+    if (!session) return;
+    const modal = document.querySelector("#xrayModal");
+    const body = document.querySelector("#xrayBody");
+    document.querySelector("#xrayFile").textContent = session.original_filename;
+    body.innerHTML = '<p class="hint">İnceleniyor…</p>';
+    modal.hidden = false;
+    try {
+        const x = await hsFetchJson(`${HS_API}/import/xray`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ upload_id: session.upload_id }),
+        });
+        body.innerHTML = hsRenderXray(x);
+    } catch (error) {
+        body.innerHTML = `<p class="import-error">${hsEscape(error.message)}</p>`;
+    }
+}
+
+function hsRenderXray(x) {
+    const e = hsEscape;
+    const list = items => items.map(e).join(", ");
+    const parts = [];
+    parts.push(`<div class="xray-headline">
+        <div><b>${x.formulas}</b><span>Excel formülü</span></div>
+        <div class="xray-arrow">→</div>
+        <div><b>${x.rules.length}</b><span>kural</span></div>
+        <div class="${x.issues.length ? "xray-bad" : "xray-good"}"><b>${x.issues.length}</b><span>şüpheli hücre</span></div>
+    </div>`);
+
+    parts.push("<h3>Kalıbı bozan hücreler</h3>");
+    if (x.issues.length) {
+        parts.push(`<ul class="xray-issues">${x.issues.map(i =>
+            `<li><b>${e(i.sheet)}!${e(i.cell)}</b> <span class="hint">(${e(i.context)})</span><br>${e(i.found)}.<br><span class="hint">Beklenen: ${e(i.expected)}.</span></li>`).join("")}</ul>`);
+    } else {
+        parts.push('<p class="xray-good">Bulunamadı. Formüller tutarlı görünüyor.</p>');
+    }
+    parts.push("<h3>Bu dosya aslında ne?</h3>");
+    for (const m of x.models) {
+        if (m.kind === "grid") {
+            const dims = m.dimensions.map(d => `<li>Boyut <b>${e(d.name)}</b>: ${list(d.members)}</li>`).join("");
+            const extra = [
+                m.inputs.length ? `<li>Elle girilen ölçüler: ${list(m.inputs)}</li>` : "",
+                m.formulas.length ? `<li>Hesaplanan ölçüler: ${list(m.formulas)}</li>` : "",
+                m.auto_totals.length ? `<li>${list(m.auto_totals)}: HyperSheet toplamları kendisi hesaplar, formül gerekmez.</li>` : "",
+                m.total_sheets.length ? `<li>${list(m.total_sheets)} sayfası: Ay toplamı, HyperSheet kendisi hesaplar.</li>` : "",
+            ].join("");
+            parts.push(`<p><b>${e(m.name)}</b> tek bir tablo olabilir:</p><ul>${dims}${extra}</ul>`);
+        } else if (m.kind === "table") {
+            parts.push(`<p><b>${e(m.name)}</b> zaten düzgün bir tablo: ${m.rows} satır. Boyutlar: ${list(m.dimensions)}. Ölçüler: ${list(m.measures)}.</p>`);
+        } else {
+            parts.push(`<p><b>${e(m.name)}</b> bir rapor: elle girilmiş rakam yok, her şey ${list(m.sources)} sayfalarından hesaplanıyor.</p>`);
+        }
+    }
+    if (x.text_sheets.length) {
+        parts.push(`<p class="hint">Hesap içermeyen sayfalar: ${list(x.text_sheets)}.</p>`);
+    }
+
+    parts.push("<h3>Formüller, okunur halde</h3>");
+    if (x.rules.length) {
+        parts.push(`<table class="xray-table"><thead><tr><th>Kural</th><th>Ne hesaplıyor</th><th>Hücre</th><th>Nerede</th></tr></thead><tbody>${
+            x.rules.map(r => `<tr><td><b>${e(r.name)}</b></td><td><code>${e(r.expr)}</code></td><td class="num">${r.count}</td><td>${e(r.where)}</td></tr>`).join("")
+        }</tbody></table>`);
+    } else {
+        parts.push('<p class="hint">Tekrarlanan formül bulunamadı.</p>');
+    }
+
+    return parts.join("");
 }
 
 function hsImportRole(i) {

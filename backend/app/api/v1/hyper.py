@@ -3,6 +3,7 @@
 Uc noktalar (/api/v1/hyper):
   POST /import/preview          Excel yukle (ya da onceki yuklemeyi kullan), rol tahmini al
   POST /import/commit           Onaylanan rollerle .hyper dosyasi olustur
+  POST /import/xray             Excel rontgeni: dosya ne hesapliyor, kalibi bozan hucreler
   GET  /files                   .hyper dosyalarini listele
   GET  /files/{name}/model      Boyutlar ve elemanlar
   POST /files/{name}/pivot      Pivot sorgusu
@@ -30,7 +31,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import export_service, import_service, market_feed
+from app.services import excel_xray, export_service, import_service, market_feed
 from app.storage.hyperfile import HyperFile, HyperFileError
 
 router = APIRouter(prefix="/hyper", tags=["HyperSheet"])
@@ -127,6 +128,21 @@ async def import_preview(
 
     suggested = Path(original).stem
     return {"upload_id": upload_id, "original_filename": original, "suggested_name": suggested, **result}
+
+
+class XrayRequest(BaseModel):
+    upload_id: str
+
+
+@router.post("/import/xray")
+def import_xray(req: XrayRequest):
+    """Excel rontgeni: dosya ne hesapliyor (sayfa yapisi, okunur kurallar, kalibi bozan hucreler)."""
+    path = _upload_path(req.upload_id)
+    try:
+        result = excel_xray.to_dict(excel_xray.analyze(str(path)))
+    except Exception as error:   # bozuk / desteklenmeyen dosya: kullaniciya anlasilir mesaj
+        raise HTTPException(400, f"Dosya incelenemedi: {error}")
+    return {"original_filename": path.name.split("_", 1)[1], **result}
 
 
 class ColumnRole(BaseModel):

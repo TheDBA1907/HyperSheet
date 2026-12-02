@@ -1,0 +1,534 @@
+"""Excel röntgeni (prototip).
+
+Bir Excel dosyasına bakar ve "bu dosya ne hesaplıyor" sorusunu cevaplar:
+  * aynı düzendeki sayfaları tek tabloya bağlar (12 ay sayfası -> Ay boyutu),
+  * yüzlerce hücre formülünü birkaç okunur kurala çevirir (=B4-B5 -> Kâr = Gelir − Gider),
+  * kalıbı bozan hücreleri gösterir (formül yerine elle yazılmış rakam, eksik ay, eksik bölge).
+
+Kullanım:  python -m app.services.excel_xray dosya.xlsx
+API:       POST /api/v1/hyper/import/xray  (önce /import/preview ile yüklenen dosya)
+"""
+from __future__ import annotations
+
+import re
+import sys
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+
+from openpyxl import load_workbook
+from openpyxl.utils import column_index_from_string, get_column_letter
+
+AYLAR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz",
+         "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+MONTHS_EN = ["January", "February", "March", "April", "May", "June", "July",
+             "August", "September", "October", "November", "December"]
+FUNC_TR = {"SUM": "TOPLA", "IF": "EĞER", "SUMIFS": "ÇOKETOPLA", "AVERAGE": "ORTALAMA",
+           "SUMPRODUCT": "TOPLA.ÇARPIM", "INDEX": "İNDİS", "MATCH": "KAÇINCI",
+           "IFERROR": "EĞERHATA", "ROUND": "YUVARLA", "MIN": "MİN", "MAX": "MAK"}
+
+# --------------------------------------------------------------------------- formül çözümleme
+
+_SHEET = r"(?:'(?P<qs>(?:[^']|'')+)'|(?P<s>[A-Za-z_À-ɏ][\wÀ-ɏ.]*(?::[A-Za-z_À-ɏ][\wÀ-ɏ.]*)?))!"
+_CELL = r"\$?[A-Z]{1,3}\$?\d+"
+REF_RE = re.compile(rf"(?<![\w$.])(?:{_SHEET})?(?P<a>{_CELL})(?::(?P<b>{_CELL}))?(?![\w(])")
+CELL_RE = re.compile(r"(\$?)([A-Z]{1,3})(\$?)(\d+)")
+
+
+@dataclass(frozen=True)
+class Ref:
+    sheets: tuple[str, ...] | None      # None = aynı sayfa; (a,) tek sayfa; (a, b) 3B aralık
+    a: tuple[int, int]                  # (satır, sütun) mutlak
+    b: tuple[int, int] | None
+    key: str                            # konumdan bağımsız (göreli) gösterim
+
+
+def _cell(text: str, row: int, col: int):
+    m = CELL_RE.fullmatch(text)
+    ca, cl, ra, rn = m.groups()
+    c, r = column_index_from_string(cl), int(rn)
+    kc = f"C{c}" if ca else f"C[{c - col}]"
+    kr = f"R{r}" if ra else f"R[{r - row}]"
+    return (r, c), kr + kc
+
+
+def parse_formula(text: str, row: int, col: int):
+    """Formülü (göreli anahtar, referans listesi, şablon) olarak döndürür."""
+    parts = re.split(r'("(?:[^"]|"")*")', text)          # metinleri ayır
+    refs: list[Ref] = []
+    out = []
+    for i, part in enumerate(parts):
+        if i % 2:
+            out.append(part)
+            continue
+
+        def sub(m):
+            sh = m.group("qs") or m.group("s")
+            sheets = None
+            if sh:
+                sh = sh.replace("''", "'")
+                sheets = tuple(sh.split(":")) if ":" in sh else (sh,)
+            a, ka = _cell(m.group("a"), row, col)
+            b, kb = (None, "")
+            if m.group("b"):
+                b, kb = _cell(m.group("b"), row, col)
+            key = (("@" + ":".join(sheets) + "!") if sheets else "") + ka + ((":" + kb) if kb else "")
+            refs.append(Ref(sheets, a, b, key))
+            return "\x00%d\x00" % (len(refs) - 1)
+
+        out.append(REF_RE.sub(sub, part))
+    template = "".join(out)
+    key = re.sub(r"\x00(\d+)\x00", lambda m: "{" + refs[int(m.group(1))].key + "}", template)
+    return key, refs, template
+
+
+# --------------------------------------------------------------------------- sayfa düzeni
+
+@dataclass
+class Grid:
+    name: str
+    header_row: int
+    label_col: int
+    col_labels: dict[int, str]
+    row_labels: dict[int, str]
+    corner: str | None
+    data: dict[tuple[int, int], object] = field(default_factory=dict)   # (r,c) -> değer/formül
+
+    def signature(self):
+        return (tuple(sorted(self.col_labels.items())), tuple(sorted(self.row_labels.items())))
+
+
+@dataclass
+class Flat:
+    name: str
+    header_row: int
+    columns: dict[int, str]
+    dims: list[str]
+    measures: list[str]
+    nrows: int
+    last_row: int
+    formulas: int
+
+
+def _is_formula(v):
+    return isinstance(v, str) and v.startswith("=")
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _is_text(v):
+    return isinstance(v, str) and not v.startswith("=") and v.strip() != ""
+
+
+def classify(ws):
+    cells = {(c.row, c.column): c.value for row in ws.iter_rows() for c in row if c.value is not None}
+    if not cells:
+        return None
+    # düz tablo: başlık satırı + en az 10 satır
+    rows = sorted({r for r, _ in cells})
+    for hr in rows[:5]:
+        hdr = {c: v for (r, c), v in cells.items() if r == hr and _is_text(v)}
+        if len(hdr) < 2:
+            continue
+        below = [r for r in rows if r > hr]
+        if len(below) < 10:
+            break
+        dims, meas, cols = [], [], {}
+        nform = 0
+        for c, label in sorted(hdr.items()):
+            vals = [cells.get((r, c)) for r in below]
+            filled = [v for v in vals if v is not None]
+            if len(filled) < 0.8 * len(below):
+                continue
+            cols[c] = label
+            nform += sum(1 for v in filled if _is_formula(v))
+            if sum(1 for v in filled if _is_text(v)) > 0.8 * len(filled):
+                dims.append(label)
+            else:
+                meas.append(label)
+        if dims and meas:
+            return Flat(ws.title, hr, cols, dims, meas, len(below), max(below), nform)
+        break
+    # ızgara: sayısal / formül hücrelerinin solunda etiket sütunu, üstünde başlık satırı
+    data = {k: v for k, v in cells.items() if _is_num(v) or _is_formula(v)}
+    if not data:
+        return None
+    r0 = min(r for r, _ in data); r1 = max(r for r, _ in data)
+    c0 = min(c for _, c in data); c1 = max(c for _, c in data)
+    hr = next((r for r in range(r0 - 1, 0, -1)
+               if any(_is_text(cells.get((r, c))) for c in range(c0, c1 + 1))), None)
+    lc = next((c for c in range(c0 - 1, 0, -1)
+               if any(_is_text(cells.get((r, c))) for r in range(r0, r1 + 1))), None)
+    if hr is None or lc is None:
+        return None
+    col_labels = {c: str(cells[(hr, c)]).strip() for c in range(c0, c1 + 1) if _is_text(cells.get((hr, c)))}
+    row_labels = {r: str(cells[(r, lc)]).strip() for r in range(r0, r1 + 1) if _is_text(cells.get((r, lc)))}
+    corner = cells.get((hr, lc)) if _is_text(cells.get((hr, lc))) else None
+    g = Grid(ws.title, hr, lc, col_labels, row_labels, corner)
+    g.data = {k: v for k, v in data.items() if k[0] in row_labels and k[1] in col_labels}
+    return g
+
+
+# --------------------------------------------------------------------------- etiketle anlatma
+
+class Describer:
+    def __init__(self, grids: dict[str, Grid], flats: dict[str, Flat], groups: dict[str, list[str]]):
+        self.grids, self.flats, self.groups = grids, flats, groups
+
+    def label(self, sheet, r, c, here):
+        g = self.grids.get(sheet)
+        if g is None:
+            return None
+        hr, hc, hs = here
+        rl, cl = g.row_labels.get(r), g.col_labels.get(c)
+        if c == g.label_col and r in g.row_labels:
+            return g.corner or "etiket"
+        if sheet == hs:
+            if c == hc and rl:
+                return rl
+            if r == hr and cl:
+                return cl
+        if rl and cl:
+            return f"{rl}·{cl}"
+        return None
+
+    def ref(self, ref: Ref, sheet: str, row: int, col: int):
+        here = (row, col, sheet)
+        target = ref.sheets[0] if ref.sheets else sheet
+        if ref.sheets and len(ref.sheets) == 2:          # 3B: Ocak:Aralık!B4
+            first, last = ref.sheets
+            inner = self.label(first, *ref.a, (row, col, first)) or get_column_letter(ref.a[1]) + str(ref.a[0])
+            return f"{inner} [{first}…{last}]"
+        if ref.b is None:
+            lab = self.label(target, *ref.a, here)
+            if ref.sheets:
+                return f"{target}:{lab}" if lab else f"{target}!{get_column_letter(ref.a[1])}{ref.a[0]}"
+            return lab or f"{get_column_letter(ref.a[1])}{ref.a[0]}"
+        (ra, ca), (rb, cb) = ref.a, ref.b
+        fl = self.flats.get(target)
+        if fl and ca == cb and ra <= fl.header_row + 1 and rb >= fl.last_row - 1 and ca in fl.columns:
+            return f"{target}[{fl.columns[ca]}]"
+        g = self.grids.get(target)
+        prefix = f"{target}:" if ref.sheets else ""
+        if g:
+            if ra == rb and ca in g.col_labels and cb in g.col_labels:
+                names = [g.col_labels[c] for c in range(ca, cb + 1) if c in g.col_labels]
+                return prefix + self._span(names)
+            if ca == cb and ra in g.row_labels and rb in g.row_labels:
+                names = [g.row_labels[r] for r in range(ra, rb + 1) if r in g.row_labels]
+                return prefix + self._span(names)
+        return f"{prefix}{get_column_letter(ca)}{ra}:{get_column_letter(cb)}{rb}"
+
+    @staticmethod
+    def _span(names):
+        if len(names) <= 3:
+            return ", ".join(names)
+        return f"{names[0]}…{names[-1]} ({len(names)})"
+
+    def formula(self, text, sheet, row, col):
+        key, refs, tpl = parse_formula(text, row, col)
+        # "Ocak!B4+Şubat!B4+..." -> tek ifade
+        body = tpl.lstrip("=").strip()
+        if refs and re.fullmatch(r"\x00\d+\x00(?:\s*\+\s*\x00\d+\x00)+", body):
+            if all(r.sheets and len(r.sheets) == 1 and r.b is None and r.a == (row, col) for r in refs):
+                used = [r.sheets[0] for r in refs]
+                return f"sayfaların toplamı: {self._span(used)}", used
+        words = [self.ref(r, sheet, row, col) for r in refs]
+        parts = re.split(r'("(?:[^"]|"")*")', tpl.lstrip("="))
+        for i in range(0, len(parts), 2):          # metin sabitlerine dokunma
+            t = re.sub(r"\b([A-Z][A-Z.]+)\(", lambda m: FUNC_TR.get(m.group(1), m.group(1)) + "(", parts[i])
+            t = t.replace("-", " − ").replace("+", " + ").replace("*", " × ").replace("/", " / ")
+            parts[i] = re.sub(r"\s+", " ", t).replace("( ", "(").replace(" )", ")")
+        out = "".join(parts)
+        out = re.sub(r"\x00(\d+)\x00", lambda m: words[int(m.group(1))], out)
+        return out.strip(), None
+
+
+# --------------------------------------------------------------------------- analiz
+
+@dataclass
+class Rule:
+    name: str
+    expr: str
+    count: int
+    where: str
+
+
+@dataclass
+class Issue:
+    sheet: str
+    cell: str
+    context: str
+    found: str
+    expected: str
+
+
+def _dim_name(names):
+    if set(names) <= set(AYLAR) or set(names) <= set(MONTHS_EN):
+        return "Ay"
+    return "Sayfa"
+
+
+def analyze(path):
+    wb = load_workbook(path)                       # formüller (değerler değil)
+    grids, flats, other = {}, {}, []
+    total_formulas = 0
+    for ws in wb.worksheets:
+        k = classify(ws)
+        n = sum(1 for row in ws.iter_rows() for c in row if _is_formula(c.value))
+        total_formulas += n
+        if isinstance(k, Grid):
+            grids[ws.title] = k
+        elif isinstance(k, Flat):
+            flats[ws.title] = k
+        else:
+            other.append(ws.title)
+
+    # aynı düzendeki ızgaraları grupla
+    by_sig = defaultdict(list)
+    for name, g in grids.items():
+        by_sig[g.signature()].append(name)
+    groups = {}
+    totals = {}                        # özet sayfa -> grup adı
+    for names in by_sig.values():
+        if len(names) < 2:
+            continue
+        # diğer sayfaları toplayan sayfa (Yıllık gibi) üye değil, özet sayılır
+        members = []
+        for n in names:
+            g = grids[n]
+            cross = sum(1 for v in g.data.values() if _is_formula(v) and "!" in v)
+            (totals.__setitem__(n, None) if cross >= 0.3 * len(g.data) else members.append(n))
+        gname = members[0]
+        groups[gname] = members
+        for n in names:
+            if n in totals:
+                totals[n] = gname
+    member_of = {n: gname for gname, ms in groups.items() for n in ms}
+
+    d = Describer(grids, flats, groups)
+    rules: list[Rule] = []
+    issues: list[Issue] = []
+    models = []
+
+    # --- ızgara grupları ve tek ızgaralar
+    units = [(gname, ms) for gname, ms in groups.items()]
+    units += [(n, [n]) for n in grids if n not in member_of and n not in totals]
+    for gname, ms in units:
+        g0 = grids[ms[0]]
+        # her konum için tür: formül anahtarı / 'sabit'
+        kinds = defaultdict(dict)       # (r,c) -> {sheet: kind}
+        texts = {}
+        for s in ms:
+            for (r, c), v in grids[s].data.items():
+                if _is_formula(v):
+                    key, _, _ = parse_formula(v, r, c)
+                    kinds[(r, c)][s] = key
+                    texts[(s, r, c)] = v
+                else:
+                    kinds[(r, c)][s] = "sabit"
+        # satır ve sütun bazında baskın tür
+        line_kind = {}
+        for axis in ("row", "col"):
+            buckets = defaultdict(list)
+            for (r, c), per in kinds.items():
+                buckets[r if axis == "row" else c].extend(per.values())
+            for idx, ks in buckets.items():
+                k, n = Counter(ks).most_common(1)[0]
+                if n >= 0.6 * len(ks) and len(ks) >= 2:
+                    line_kind[(axis, idx)] = (k, n, len(ks))
+
+        # kurallar: aynı anahtar = aynı kural
+        rule_cells = defaultdict(list)
+        for (r, c), per in kinds.items():
+            for s, k in per.items():
+                if k != "sabit":
+                    rule_cells[k].append((s, r, c))
+        inputs = Counter()
+        for (r, c), per in kinds.items():
+            for s, k in per.items():
+                if k == "sabit":
+                    inputs[r] += 1
+        for k, cl in sorted(rule_cells.items(), key=lambda kv: -len(kv[1])):
+            rows = {r for _, r, _ in cl}; cols = {c for _, _, c in cl}
+            # tek tük sapmaları kural sayma, onlar hata olarak çıkacak
+            dominant = any(line_kind.get(("row", r), ("",))[0] == k for r in rows) or \
+                any(line_kind.get(("col", c), ("",))[0] == k for c in cols)
+            if not dominant and len(cl) < 2:
+                continue
+            s, r, c = cl[0]
+            expr, _ = d.formula(texts[(s, r, c)], s, r, c)
+            if len(rows) == 1:
+                name = g0.row_labels.get(r, f"satır {r}")
+                where = "her sütunda" if len(cols) == len(g0.col_labels) else f"{len(cols)} sütunda"
+            elif len(cols) == 1:
+                name = g0.col_labels.get(c, f"sütun {get_column_letter(c)}")
+                where = "her satırda" if len(rows) == len(g0.row_labels) else f"{len(rows)} satırda"
+            else:
+                name = f"{g0.row_labels.get(r)}·{g0.col_labels.get(c)}"
+                where = f"{len(rows)} satır × {len(cols)} sütun"
+            if not dominant:
+                continue
+            rules.append(Rule(name, expr, len(cl), f"{gname if len(ms) == 1 else _dim_name(ms) + ' sayfaları'} · {where}"))
+
+        # sapmalar
+        seen = set()
+        for (r, c), per in kinds.items():
+            for s, k in per.items():
+                for axis, idx in (("row", r), ("col", c)):
+                    lk = line_kind.get((axis, idx))
+                    if not lk or lk[0] == k or lk[0] == "sabit" or (s, r, c) in seen:
+                        continue
+                    # sütun kuralı ile satır kuralı çakışıyorsa (ör. Toplam sütunu) diğer ekseni de kontrol et
+                    other_axis = line_kind.get(("col" if axis == "row" else "row", c if axis == "row" else r))
+                    if other_axis and other_axis[0] == k:
+                        continue
+                    seen.add((s, r, c))
+                    exp_cell = next((rc for rc, p in kinds.items()
+                                     if (rc[0] if axis == "row" else rc[1]) == idx and lk[0] in p.values()), None)
+                    es = next(ss for ss, kk in kinds[exp_cell].items() if kk == lk[0])
+                    exp_expr, _ = d.formula(texts[(es, *exp_cell)], es, *exp_cell)
+                    ctx = " · ".join(x for x in (s if len(ms) > 1 else None,
+                                                 g0.col_labels.get(c), g0.row_labels.get(r)) if x)
+                    if k == "sabit":
+                        val = grids[s].data[(r, c)]
+                        found = f"elle yazılmış rakam: {val:,.0f}".replace(",", ".")
+                    else:
+                        found, _ = d.formula(texts[(s, r, c)], s, r, c)
+                        found = "farklı formül: " + found
+                    issues.append(Issue(s, f"{get_column_letter(c)}{r}", ctx, found,
+                                        f"{exp_expr} (aynı satır/sütunda {lk[1]} hücre böyle)"))
+
+        # model önerisi
+        derived_cols = {c for c in g0.col_labels if line_kind.get(("col", c), ("sabit",))[0] != "sabit"
+                        and all(per.get(s, "sabit") != "sabit" for (rr, cc), per in kinds.items() if cc == c for s in ms)}
+        derived_rows = {r for r in g0.row_labels
+                        if line_kind.get(("row", r), ("sabit",))[0] != "sabit" or inputs[r] == 0}
+        members_c = [g0.col_labels[c] for c in sorted(g0.col_labels) if c not in derived_cols]
+        meas_in = [g0.row_labels[r] for r in sorted(g0.row_labels) if r not in derived_rows]
+        meas_f = [g0.row_labels[r] for r in sorted(g0.row_labels) if r in derived_rows]
+        if not any(k == "sabit" for per in kinds.values() for k in per.values()):
+            srcs = sorted({r.sheets[0] for s in ms for (rr, cc), v in grids[s].data.items() if _is_formula(v)
+                           for r in parse_formula(v, rr, cc)[1] if r.sheets})
+            models.append({"unit": gname, "report": srcs})
+            continue
+        dims = []
+        if len(ms) > 1:
+            dims.append((_dim_name(ms), ms))
+        dims.append(("(sütunlar, adını sen koy)", members_c))
+        models.append({
+            "unit": gname if len(ms) == 1 else f"{len(ms)} sayfa ({ms[0]}…{ms[-1]})",
+            "dims": dims, "inputs": meas_in, "formulas": meas_f,
+            "auto": [g0.col_labels[c] for c in sorted(derived_cols)],
+            "totals": [t for t, gn in totals.items() if gn == gname],
+        })
+
+    # --- özet sayfalar (Yıllık): her hücre tüm üyeleri toplamalı
+    for t, gname in totals.items():
+        if gname is None:
+            continue
+        ms = groups[gname]; g = grids[t]
+        cnt = 0
+        for (r, c), v in g.data.items():
+            if not _is_formula(v):
+                continue
+            expr, used = d.formula(v, t, r, c)
+            if used is None:
+                continue
+            cnt += 1
+            missing = [m for m in ms if m not in used]
+            if missing:
+                issues.append(Issue(t, f"{get_column_letter(c)}{r}",
+                                    f"{g.col_labels.get(c)} · {g.row_labels.get(r)}",
+                                    f"{len(used)} sayfayı topluyor, eksik: {', '.join(missing)}",
+                                    f"{len(ms)} sayfanın toplamı ({ms[0]}…{ms[-1]})"))
+        if cnt:
+            rules.append(Rule(f"{t} sayfası", f"{_dim_name(ms)} sayfalarının toplamı", cnt,
+                              f"{t} · {cnt} hücre"))
+
+    return {
+        "file": path, "sheets": len(wb.worksheets), "formulas": total_formulas,
+        "grids": grids, "flats": flats, "other": other, "groups": groups, "totals": totals,
+        "rules": rules, "issues": issues, "models": models,
+    }
+
+
+# --------------------------------------------------------------------------- JSON (arayüz için)
+
+def to_dict(a) -> dict:
+    models = []
+    for m in a["models"]:
+        if "report" in m:
+            models.append({"kind": "report", "name": m["unit"], "sources": m["report"]})
+        else:
+            models.append({"kind": "grid", "name": m["unit"],
+                           "dimensions": [{"name": n, "members": ms} for n, ms in m["dims"]],
+                           "inputs": m["inputs"], "formulas": m["formulas"],
+                           "auto_totals": m["auto"], "total_sheets": m["totals"]})
+    for f in a["flats"].values():
+        models.append({"kind": "table", "name": f.name, "rows": f.nrows,
+                       "dimensions": f.dims, "measures": f.measures})
+    return {
+        "sheets": a["sheets"],
+        "formulas": a["formulas"],
+        "models": models,
+        "text_sheets": a["other"],
+        "rules": [{"name": r.name, "expr": r.expr, "count": r.count, "where": r.where} for r in a["rules"]],
+        "issues": [{"sheet": i.sheet, "cell": i.cell, "context": i.context,
+                    "found": i.found, "expected": i.expected} for i in a["issues"]],
+    }
+
+
+# --------------------------------------------------------------------------- rapor
+
+def report(a) -> str:
+    L = []
+    w = L.append
+    w(f"# Excel röntgeni: {a['file'].split('/')[-1]}\n")
+    nrules = len(a["rules"])
+    w(f"**{a['sheets']} sayfa, {a['formulas']} formül → {nrules} kural.** "
+      f"**{len(a['issues'])} şüpheli hücre.**\n")
+
+    w("## Bu dosya aslında ne?\n")
+    for m in a["models"]:
+        if "report" in m:
+            src = " ve ".join(m["report"]) or "aynı sayfa"
+            w(f"**{m['unit']}** bir rapor: elle girilmiş rakam yok, her şey {src} sayfalarından hesaplanıyor. "
+              f"HyperSheet'te bu, bir pivot görünümü ve birkaç adlı formül olur.\n")
+            continue
+        w(f"**{m['unit']}** tek bir tablo olabilir:")
+        for name, members in m["dims"]:
+            w(f"- Boyut **{name}**: {', '.join(members)}")
+        if m["inputs"]:
+            w(f"- Elle girilen ölçüler: {', '.join(m['inputs'])}")
+        if m["formulas"]:
+            w(f"- Hesaplanan ölçüler: {', '.join(m['formulas'])}")
+        if m["auto"]:
+            w(f"- {', '.join(m['auto'])}: HyperSheet toplamları kendisi hesaplar, formül gerekmez.")
+        if m["totals"]:
+            w(f"- {', '.join(m['totals'])} sayfası: Ay boyutunun toplamı, HyperSheet kendisi hesaplar.")
+        w("")
+    for f in a["flats"].values():
+        w(f"**{f.name}** zaten düzgün bir tablo: {f.nrows} satır. "
+          f"Boyutlar: {', '.join(f.dims)}. Ölçüler: {', '.join(f.measures)}.\n")
+    if a["other"]:
+        w(f"Hesap içermeyen sayfalar: {', '.join(a['other'])}.\n")
+
+    w("## Formüller, okunur halde\n")
+    w("| Kural | Ne hesaplıyor | Kaç hücre | Nerede |")
+    w("|---|---|---|---|")
+    for r in a["rules"]:
+        w(f"| **{r.name}** | `{r.expr}` | {r.count} | {r.where} |")
+    w("")
+
+    w("## Kalıbı bozan hücreler\n")
+    if not a["issues"]:
+        w("Bulunamadı.")
+    for i in a["issues"]:
+        w(f"- **{i.sheet}!{i.cell}** ({i.context}): {i.found}. Beklenen: {i.expected}.")
+    return "\n".join(L)
+
+
+if __name__ == "__main__":
+    print(report(analyze(sys.argv[1])))
