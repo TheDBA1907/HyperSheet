@@ -40,7 +40,14 @@ document.addEventListener("DOMContentLoaded", function () {
     hsSetupSaving();
     hsSetupExport();
     hsSetupMenus();
-    hsRefreshFileList();
+    // /?file=Name opens that file (used by Market Data → Copy to sheet)
+    const wanted = new URLSearchParams(window.location.search).get("file");
+    hsRefreshFileList(wanted || undefined).then(() => {
+        if (wanted) {
+            window.history.replaceState(null, "", window.location.pathname);
+            hsOpenFile(wanted);
+        }
+    });
 });
 
 // ---------------------------------------------------------------------------
@@ -279,7 +286,7 @@ function hsRenderMeasureList() {
         `<div id="formulaEditor" class="formula-editor" hidden>
             <label>Name <input id="formulaName" type="text" maxlength="100" placeholder="Kâr"></label>
             <label>Formula <input id="formulaExpr" type="text" maxlength="500" placeholder="Gelir - Gider"></label>
-            <p class="hint">Use names: ${hsMembers(measureDim).filter(m => hsFormulaText(measureDim, m) === null).map(hsEscape).join(", ")}${Object.keys((hsState.model.formulas || {})[measureDim] || {}).length ? ", " + Object.keys(hsState.model.formulas[measureDim]).map(hsEscape).join(", ") : ""} · + − × / ( )</p>
+            <p class="hint">Use names: ${hsMembers(measureDim).filter(m => hsFormulaText(measureDim, m) === null).map(hsEscape).join(", ")}${Object.keys((hsState.model.formulas || {})[measureDim] || {}).length ? ", " + Object.keys(hsState.model.formulas[measureDim]).map(hsEscape).join(", ") : ""} · + − × / ( )<br>Market data by code, e.g. <code>Gelir / USDTRY</code> or <code>GOLDGRAMTRY</code> (codes on the <a href="/market-network">Market Data</a> page; latest value)</p>
             <p id="formulaError" class="import-error"></p>
             <div class="modal-actions">
                 <button id="formulaCancel" class="btn" type="button">Cancel</button>

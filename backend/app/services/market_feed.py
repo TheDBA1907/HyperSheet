@@ -229,6 +229,11 @@ SOURCES["canlidoviz"] = {
 ITEMS = {item["code"]: item for group in CATALOG for item in group["items"]}
 
 
+def formula_codes() -> frozenset[str]:
+    """Codes usable in HyperSheet formulas (instruments that have a source)."""
+    return frozenset(code for code, it in ITEMS.items() if it["source"])
+
+
 class MarketFeedError(Exception):
     pass
 

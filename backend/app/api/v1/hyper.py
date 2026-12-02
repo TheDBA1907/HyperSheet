@@ -30,7 +30,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import export_service, import_service
+from app.services import export_service, import_service, market_feed
 from app.storage.hyperfile import HyperFile, HyperFileError
 
 router = APIRouter(prefix="/hyper", tags=["HyperSheet"])
@@ -66,14 +66,32 @@ def _upload_path(upload_id: str) -> Path:
     return matches[0]
 
 
+def _market_resolver(f: HyperFile):
+    """Formullerde gecen piyasa kodlarinin son degerleri (bir kez, toplu; 30 dk onbellekli)."""
+    loaded: dict[str, float | None] | None = None
+
+    def value(code: str) -> float | None:
+        nonlocal loaded
+        if loaded is None:
+            codes = sorted(f.market_codes_used())
+            quotes = market_feed.quotes(codes)["quotes"] if codes else {}
+            loaded = {c: q.get("last") for c, q in quotes.items()}
+        return loaded.get(code)
+
+    return value
+
+
 def _open(name: str) -> HyperFile:
     path = _hyper_path(name)
     if not path.exists():
         raise HTTPException(404, f"Dosya bulunamadı: {path.stem}")
     try:
-        return HyperFile.open(path)
+        f = HyperFile.open(path)
     except HyperFileError as error:
         raise HTTPException(400, str(error))
+    f.market_codes = market_feed.formula_codes()
+    f.market_value = _market_resolver(f)
+    return f
 
 
 # ----------------------------------------------------------------------

@@ -11,6 +11,14 @@ Dil: sayilar (1.5 ya da 1,5), + - * /, parantez, eleman adlari.
 Ad bir islem isareti ya da parantez iceriyorsa [Köşeli Parantez] icine yazilir.
 Bastaki "=" istege baglidir.
 
+Piyasa verisi de adiyla kullanilabilir (Market Data sayfasindaki kodlar):
+
+    Gelir USD  = Gelir / USDTRY
+    Altın (gr) = Tutar / GOLDGRAMTRY
+
+Ayni adda bir eleman varsa eleman onceliklidir. Piyasa degeri, kaynagin en
+son degeridir (tarihe gore degil); veri gelmezse sonuc "veri yok" olur.
+
 Formul, eleman id'leri uzerinden saklanir (tokens); boylece eleman yeniden
 adlandirilinca formul bozulmaz, metni yeni adla gosterilir.
 """
@@ -33,10 +41,14 @@ class FormulaError(Exception):
 # Metin <-> token
 # ----------------------------------------------------------------------
 
-def tokenize(text: str, names: dict[str, int]) -> list:
-    """Metni token listesine cevirir. names: kucuk harfli ad -> eleman id.
+_WORD = re.compile(r"[A-Za-z0-9_]+")
 
-    Tokenlar JSON'a yazilabilir: ["num", 1.5], ["ref", 12], ["op", "+"], ["(", ""], [")", ""]
+
+def tokenize(text: str, names: dict[str, int], market: set[str] | frozenset[str] = frozenset()) -> list:
+    """Metni token listesine cevirir. names: kucuk harfli ad -> eleman id.
+    market: kullanilabilir piyasa kodlari (buyuk harf), ornek USDTRY.
+
+    Tokenlar JSON'a yazilabilir: ["num", 1.5], ["ref", 12], ["mkt", "USDTRY"], ["op", "+"], ["(", ""], [")", ""]
     """
     s = text.strip()
     if s.startswith("="):
@@ -64,9 +76,12 @@ def tokenize(text: str, names: dict[str, int]) -> list:
                 raise FormulaError("Kapanmayan köşeli parantez")
             name = s[i + 1:end].strip()
             mid = names.get(name.lower())
-            if mid is None:
+            if mid is not None:
+                tokens.append(["ref", mid])
+            elif name.upper() in market:
+                tokens.append(["mkt", name.upper()])
+            else:
                 raise FormulaError(f"Bilinmeyen ad: {name}")
-            tokens.append(["ref", mid])
             i = end + 1
             continue
         m = _NUMBER.match(s, i)
@@ -84,6 +99,11 @@ def tokenize(text: str, names: dict[str, int]) -> list:
                     i += len(name)
                     break
         else:
+            code = _WORD.match(s, i)
+            if code and code.group(0).upper() in market:
+                tokens.append(["mkt", code.group(0).upper()])
+                i = code.end()
+                continue
             word = re.match(r"[^\s+\-*/()\[\]]+(?:\s+[^\s+\-*/()\[\]]+)*", s[i:])
             raise FormulaError(f"Bilinmeyen ad: {word.group(0).strip() if word else s[i:]}")
     parse(tokens)  # sozdizimi kontrolu
@@ -97,6 +117,8 @@ def render(tokens: list, name_of: Callable[[int], str]) -> str:
         if kind == "ref":
             name = name_of(value)
             out.append(f"[{name}]" if _NEEDS_BRACKETS.search(name) else name)
+        elif kind == "mkt":
+            out.append(value)
         elif kind == "num":
             out.append(f"{value:g}".replace(".", ","))
         elif kind == "op":
@@ -109,6 +131,10 @@ def render(tokens: list, name_of: Callable[[int], str]) -> str:
 
 def references(tokens: list) -> set[int]:
     return {value for kind, value in tokens if kind == "ref"}
+
+
+def market_codes(tokens: list) -> set[str]:
+    return {value for kind, value in tokens if kind == "mkt"}
 
 
 # ----------------------------------------------------------------------
@@ -159,6 +185,9 @@ def parse(tokens: list):
         if tok[0] == "ref":
             take()
             return ("ref", tok[1])
+        if tok[0] == "mkt":
+            take()
+            return ("mkt", tok[1])
         if tok[0] == "(":
             take()
             node = expr()
@@ -171,7 +200,7 @@ def parse(tokens: list):
     node = expr()
     if pos != len(tokens):
         tok = tokens[pos]
-        if tok[0] in ("ref", "num"):
+        if tok[0] in ("ref", "num", "mkt"):
             raise FormulaError("Formülde beklenmeyen ifade: iki değer arasında + - * / eksik olabilir")
         raise FormulaError("Formülde beklenmeyen işaret: " + (tok[1] or tok[0]))
     return node
@@ -181,8 +210,12 @@ def parse(tokens: list):
 # Hesaplama
 # ----------------------------------------------------------------------
 
-def evaluate(node, value_of: Callable[[int], float | None]) -> float | None:
-    """None = veri yok.
+def evaluate(
+    node,
+    value_of: Callable[[int], float | None],
+    market_of: Callable[[str], float | None] | None = None,
+) -> float | None:
+    """None = veri yok. market_of: piyasa kodu -> son deger (yoksa None).
 
     - Toplama/cikarmada eksik taraf 0 sayilir; iki taraf da yoksa sonuc yok.
     - Carpma/bolmede eksik taraf varsa sonuc yok.
@@ -193,12 +226,14 @@ def evaluate(node, value_of: Callable[[int], float | None]) -> float | None:
         return node[1]
     if kind == "ref":
         return value_of(node[1])
+    if kind == "mkt":
+        return market_of(node[1]) if market_of else None
     if kind == "neg":
-        v = evaluate(node[1], value_of)
+        v = evaluate(node[1], value_of, market_of)
         return None if v is None else -v
     _, op, left, right = node
-    a = evaluate(left, value_of)
-    b = evaluate(right, value_of)
+    a = evaluate(left, value_of, market_of)
+    b = evaluate(right, value_of, market_of)
     if op in "+-":
         if a is None and b is None:
             return None

@@ -20,7 +20,7 @@ yazmayi yavaslatiyor). Hucre tekilligini bu sinif korur.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 import json
 import sys
@@ -45,6 +45,10 @@ class HyperFile:
     def __init__(self, con: duckdb.DuckDBPyConnection, path: str):
         self._con = con
         self.path = path
+        # Formullerde kullanilabilen piyasa kodlari ve degerleri (API katmani verir).
+        # market_value None ise piyasa verisi "veri yok" olarak hesaplanir.
+        self.market_codes: frozenset[str] = frozenset()
+        self.market_value: Callable[[str], float | None] | None = None
 
     @classmethod
     def create(cls, path: str | Path) -> "HyperFile":
@@ -361,6 +365,13 @@ class HyperFile:
         row = self._con.execute("SELECT name FROM hs_members WHERE id = ?", [mid]).fetchone()
         return row[0] if row else "?"
 
+    def market_codes_used(self) -> set[str]:
+        """Formullerde gecen piyasa kodlari."""
+        used: set[str] = set()
+        for tokens in self._formula_rows().values():
+            used |= fx.market_codes(tokens)
+        return used
+
     def _formulas_using(self, mid: int) -> list[str]:
         return [self._member_name(fid) for fid, tokens in self._formula_rows().items() if mid in fx.references(tokens)]
 
@@ -393,7 +404,7 @@ class HyperFile:
         if existing is not None and existing not in formulas:
             raise HyperFileError(f"'{name}' adında verisi olan bir eleman zaten var; formüle başka bir ad verin")
         try:
-            tokens = fx.tokenize(expression, members)
+            tokens = fx.tokenize(expression, members, self.market_codes)
         except fx.FormulaError as error:
             raise HyperFileError(str(error))
         # Dongu kontrolu (kendine ya da dolayli olarak kendine basvuru)
@@ -506,7 +517,7 @@ class HyperFile:
                 raise HyperFileError("Formüller çok derin iç içe")
             for dim, mid in ids.items():
                 if mid in formulas:
-                    return fx.evaluate(formulas[mid], lambda ref: value({**ids, dim: ref}, depth + 1))
+                    return fx.evaluate(formulas[mid], lambda ref: value({**ids, dim: ref}, depth + 1), self.market_value)
             where = " AND ".join(f"d_{d} = ?" for d in ids)
             row = self._con.execute(f"SELECT value FROM hs_cells WHERE {where}", list(ids.values())).fetchone()
             return None if row is None else row[0]
@@ -635,7 +646,9 @@ class HyperFile:
             for pos, mid in enumerate(key):
                 if mid in formulas:
                     result = fx.evaluate(
-                        formulas[mid], lambda ref: cell(key[:pos] + (ref,) + key[pos + 1:], depth + 1)
+                        formulas[mid],
+                        lambda ref: cell(key[:pos] + (ref,) + key[pos + 1:], depth + 1),
+                        self.market_value,
                     )
                     break
             else:

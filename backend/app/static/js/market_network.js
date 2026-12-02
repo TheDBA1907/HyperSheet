@@ -4,6 +4,7 @@
 (function () {
     const STRINGS = {
         en: {
+            toSheet: "⇩ Copy to sheet", toSheetTitle: "Copy the selected instruments into a new HyperSheet file (a snapshot; also usable in formulas by code, e.g. USDTRY)", askName: "Name of the new file:", fileExists: "A file with this name already exists. Replace it?", toSheetError: "Could not create the file", codeTitle: "Code for formulas in the spreadsheet, e.g. Revenue / USDTRY",
             tabSpreadsheet: "Spreadsheet", tabMarket: "Market Data",
             search: "Search instrument…", refresh: "⟳ Refresh", refreshTitle: "Fetch again from the sources",
             loading: "Loading…", refreshing: "Refreshing…", updated: "Updated", loadError: "Could not load market data",
@@ -17,6 +18,7 @@
             noProviderNote: "Greyed-out items have no free source yet (usually licensed data).",
         },
         de: {
+            toSheet: "⇩ In Tabelle übernehmen", toSheetTitle: "Ausgewählte Instrumente in eine neue HyperSheet-Datei kopieren (Momentaufnahme; in Formeln per Code nutzbar, z. B. USDTRY)", askName: "Name der neuen Datei:", fileExists: "Eine Datei mit diesem Namen gibt es schon. Ersetzen?", toSheetError: "Datei konnte nicht erstellt werden", codeTitle: "Code für Formeln in der Tabelle, z. B. Umsatz / USDTRY",
             tabSpreadsheet: "Tabelle", tabMarket: "Marktdaten",
             search: "Instrument suchen…", refresh: "⟳ Aktualisieren", refreshTitle: "Erneut von den Quellen abrufen",
             loading: "Wird geladen…", refreshing: "Wird aktualisiert…", updated: "Aktualisiert", loadError: "Marktdaten konnten nicht geladen werden",
@@ -30,6 +32,7 @@
             noProviderNote: "Ausgegraute Einträge haben noch keine kostenlose Quelle (meist lizenzierte Daten).",
         },
         es: {
+            toSheet: "⇩ Copiar a la hoja", toSheetTitle: "Copiar los instrumentos seleccionados a un nuevo archivo HyperSheet (una instantánea; también se usan en fórmulas por su código, p. ej. USDTRY)", askName: "Nombre del nuevo archivo:", fileExists: "Ya existe un archivo con ese nombre. ¿Reemplazarlo?", toSheetError: "No se pudo crear el archivo", codeTitle: "Código para fórmulas en la hoja, p. ej. Ingresos / USDTRY",
             tabSpreadsheet: "Hoja de cálculo", tabMarket: "Datos de mercado",
             search: "Buscar instrumento…", refresh: "⟳ Actualizar", refreshTitle: "Volver a consultar las fuentes",
             loading: "Cargando…", refreshing: "Actualizando…", updated: "Actualizado", loadError: "No se pudieron cargar los datos de mercado",
@@ -43,6 +46,7 @@
             noProviderNote: "Los elementos en gris aún no tienen una fuente gratuita (suelen ser datos con licencia).",
         },
         tr: {
+            toSheet: "⇩ Tabloya aktar", toSheetTitle: "Seçili araçları yeni bir HyperSheet dosyasına kopyala (anlık görüntü; formüllerde koduyla da kullanılır, örn. USDTRY)", askName: "Yeni dosyanın adı:", fileExists: "Bu adda bir dosya zaten var. Üzerine yazılsın mı?", toSheetError: "Dosya oluşturulamadı", codeTitle: "Tablodaki formüllerde kullanılacak kod, örn. Gelir / USDTRY",
             tabSpreadsheet: "Tablo", tabMarket: "Piyasa Verileri",
             search: "Araç ara…", refresh: "⟳ Yenile", refreshTitle: "Kaynaklardan yeniden çek",
             loading: "Yükleniyor…", refreshing: "Yenileniyor…", updated: "Güncellendi", loadError: "Piyasa verileri yüklenemedi",
@@ -67,6 +71,7 @@
     const refreshBtn = document.getElementById("marketRefresh");
     const searchEl = document.getElementById("marketSearch");
     const langEl = document.getElementById("marketLang");
+    const toSheetBtn = document.getElementById("marketToSheet");
 
     const state = {
         lang: "en",
@@ -212,10 +217,18 @@
             c.textContent = code;
             wrap.appendChild(c);
         }
+        const text = document.createElement("span");
+        text.className = "row-text";
         const n = document.createElement("span");
         n.className = "row-name";
         n.textContent = displayName(group, it);
-        wrap.appendChild(n);
+        text.appendChild(n);
+        const ticker = document.createElement("span");
+        ticker.className = "row-ticker";
+        ticker.textContent = it.code;
+        ticker.title = t("codeTitle");
+        text.appendChild(ticker);
+        wrap.appendChild(text);
         td.title = it.code + (it.source ? " · " + it.source : "");
         return td;
     }
@@ -543,7 +556,42 @@
         save(LANG_KEY, state.lang);
         renderAll();
     });
+    async function copyToSheet() {
+        const codes = [];
+        state.catalog.groups.forEach(function (g) {
+            g.items.forEach(function (it) { if (state.selected.has(it.code) && it.available) codes.push(it.code); });
+        });
+        if (!codes.length) { window.alert(t("emptySelection")); return; }
+        const today = new Date().toISOString().slice(0, 10);
+        const name = window.prompt(t("askName"), t("tabMarket") + " " + today);
+        if (!name || !name.trim()) return;
+        const send = function (overwrite) {
+            return fetch("/api/v1/market/to-sheet", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ codes: codes, name: name.trim(), lang: state.lang, overwrite: overwrite }),
+            });
+        };
+        toSheetBtn.disabled = true;
+        try {
+            let res = await send(false);
+            if (res.status === 409) {
+                if (!window.confirm(t("fileExists"))) return;
+                res = await send(true);
+            }
+            const data = await res.json().catch(function () { return {}; });
+            if (!res.ok) throw new Error(data.detail || ("HTTP " + res.status));
+            window.location.href = "/?file=" + encodeURIComponent(data.name);
+        } catch (err) {
+            renderStatus(err.message);
+            statusEl.textContent = t("toSheetError") + ": " + err.message;
+        } finally {
+            toSheetBtn.disabled = false;
+        }
+    }
+
     refreshBtn.addEventListener("click", function () { fetchQuotes(true); });
+    toSheetBtn.addEventListener("click", copyToSheet);
     searchEl.addEventListener("input", applySearch);
 
     init();
