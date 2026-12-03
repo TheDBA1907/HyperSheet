@@ -196,4 +196,73 @@ def month_links(members: list[str], year: int | None, day: int = 1) -> dict[str,
     return out
 
 
-GRAINS = {"Month": LEVELS[:4], "Date": ALL_LEVELS}   # levels shown for a dimension of that grain
+GRAINS = {"Half": LEVELS[:2], "Quarter": LEVELS[:3], "Month": LEVELS[:4],
+          "Date": ALL_LEVELS}   # levels shown for a dimension of that grain
+
+_YQ = re.compile(r"^(\d{4})\s*[-\s]?\s*([qh])\s*([1-4])$")
+_QY = re.compile(r"^([qh])\s*([1-4])\s*[-\s]?\s*(\d{4})$")
+
+
+def period_of(name: str) -> tuple[str, int | None, int] | None:
+    """A period label -> (grain, year or None, number).
+
+    'Ocak' -> ('Month', None, 1) · 'Ocak 2026' -> ('Month', 2026, 1)
+    '2026 Q1' / 'Q1 2026' -> ('Quarter', 2026, 1) · '2026 H2' -> ('Half', 2026, 2)
+    """
+    ym = month_of(name)
+    if ym is not None:
+        return "Month", ym[0], ym[1]
+    if not isinstance(name, str):
+        return None
+    s = name.strip().lower()
+    m = _YQ.match(s)
+    if m:
+        y, kind, n = int(m.group(1)), m.group(2), int(m.group(3))
+    else:
+        m = _QY.match(s)
+        if not m:
+            return None
+        kind, n, y = m.group(1), int(m.group(2)), int(m.group(3))
+    if kind == "h" and n > 2:
+        return None
+    return ("Half" if kind == "h" else "Quarter"), y, n
+
+
+def is_period_dimension(members: list[str]) -> bool:
+    names = [m for m in members if m != EMPTY]
+    periods = [period_of(m) for m in names]
+    return bool(names) and all(periods) and len({p[0] for p in periods}) == 1
+
+
+def has_years(members: list[str]) -> bool:
+    """Every period carries its year (as the Workbench calendar writes them)."""
+    names = [m for m in members if m != EMPTY]
+    return all((period_of(m) or (None, None))[1] is not None for m in names)
+
+
+def period_links(members: list[str], year: int | None) -> tuple[dict[str, str], str]:
+    """({member: 'YYYY-MM-DD' (first day of the period)}, grain). ValueError if not possible."""
+    names = [m for m in members if m != EMPTY]
+    periods = {m: period_of(m) for m in names}
+    unknown = [m for m, p in periods.items() if p is None]
+    if unknown:
+        raise ValueError("Dönem olarak okunamayan elemanlar: " + ", ".join(unknown[:8]))
+    grains = {p[0] for p in periods.values()}
+    if len(grains) > 1:
+        raise ValueError("Elemanlar karışık: aylar, çeyrekler ve yarıyıllar ayrı boyutlarda olmalı")
+    grain = grains.pop() if grains else "Month"
+    if grain == "Month":
+        return month_links(members, year), "Month"
+    out = {}
+    for name, (_, y, n) in periods.items():
+        y = y or year
+        if y is None:
+            raise ValueError("Yıl seçin (örnek: 2026)")
+        month = (n - 1) * (3 if grain == "Quarter" else 6) + 1
+        day = dt.date(y, month, 1)
+        if not in_calendar(day):
+            raise ValueError(f"{name}: takvim {CAL_START.year}–{CAL_END.year} arasında")
+        out[name] = day.isoformat()
+    if len(set(out.values())) != len(out):
+        raise ValueError("İki eleman aynı döneme düşüyor; elemanları kontrol edin")
+    return out, grain

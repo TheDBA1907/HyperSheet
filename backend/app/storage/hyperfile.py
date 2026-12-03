@@ -556,13 +556,29 @@ class HyperFile:
         return grains.get(dimension, "Date")
 
     def calendar_candidates(self) -> list[str]:
-        """Dimensions that look like months (Ocak … Aralık) and can be linked to the calendar."""
+        """Dimensions that look like periods (Ocak … Aralık, 2026 Q1 …) and can be linked to the calendar."""
         out = []
         for _, name in self._con.execute("SELECT id, name FROM hs_dimensions ORDER BY sort_order").fetchall():
             ms = self.members(name)
-            if not datelevels.is_date_dimension(ms) and datelevels.is_month_dimension(ms):
+            if not datelevels.is_date_dimension(ms) and datelevels.is_period_dimension(ms):
                 out.append(name)
         return out
+
+    def auto_link_calendar(self) -> list[str]:
+        """Link every period dimension whose members all carry their year ('Ocak 2026', '2026 Q1').
+
+        That is what the Workbench calendar writes, so a table made with it lands on the
+        calendar by itself. Month names without a year still wait for Link to calendar.
+        """
+        linked = []
+        for name in self.calendar_candidates():
+            if datelevels.has_years(self.members(name)):
+                try:
+                    self.link_to_calendar(name, None)
+                    linked.append(name)
+                except HyperFileError:
+                    pass
+        return linked
 
     def link_to_calendar(self, dimension: str, year: int | None, day: int = 1) -> dict[str, str]:
         """Month names -> dates on the built-in calendar ('Ocak' + 2026 -> 2026-01-01).
@@ -574,7 +590,7 @@ class HyperFile:
         dim_id = self._dim_id(dimension)
         members = self.members(dimension)
         try:
-            links = datelevels.month_links(members, year, day)
+            links, grain = datelevels.period_links(members, year)
         except ValueError as error:
             raise HyperFileError(str(error))
         with self._transaction():
@@ -586,11 +602,11 @@ class HyperFile:
                 self._con.execute("UPDATE hs_members SET sort_order = ? WHERE id = ?",
                                   [i, self._member_id(dim_id, name)])
         grains = json.loads(self.get_meta("date_grain") or "{}")
-        grains[dimension] = "Month"
+        grains[dimension] = grain
         self.set_meta("date_grain", json.dumps(grains, ensure_ascii=False))
         layout = json.loads(self.get_meta("layout") or "null")
         if isinstance(layout, dict):
-            month = datelevels.level_name(dimension, "Month")
+            month = datelevels.level_name(dimension, grain)
             for key in ("rows", "columns", "filterDims"):
                 layout[key] = [month if d == dimension else d for d in layout.get(key, [])]
             filters = layout.get("filters") or {}
@@ -598,7 +614,7 @@ class HyperFile:
                 labels = []
                 for old in filters.pop(dimension):
                     if old in links:
-                        label = datelevels.key_label(datelevels.parse(links[old]), "Month")[1]
+                        label = datelevels.key_label(datelevels.parse(links[old]), grain)[1]
                         labels.append(label)
                 if labels:
                     filters[month] = labels

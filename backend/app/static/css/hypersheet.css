@@ -1771,3 +1771,17 @@ body {
     color: #f3f4f6;
     font-weight: 600;
 }
+
+.cal-all {
+    background: none;
+    border: none;
+    color: #a5b4fc;
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+    padding: 0 4px;
+}
+
+.cal-all:hover {
+    text-decoration: underline;
+}

@@ -373,7 +373,12 @@ function hsRenderDatePanelEmpty(hint, candidates) {
     if (!panel) return;
     const counts = {};
     ((hsCalendar.info && hsCalendar.info.levels) || []).forEach(lv => { counts[lv.level] = lv.count; });
-    panel.innerHTML = `<h3>Date <span class="date-source">· ${hsCalendarCaption()}</span></h3>
+    const bench = window.hsView === "workbench";
+    if (bench) {
+        hint = "Select a cell, open <b>Calendar…</b>, pick months, quarters or days, then <b>Fill right</b> or <b>Fill down</b>. After <b>Make it a model</b> the workbook is on the calendar by itself.";
+    }
+    panel.innerHTML = `<h3 class="date-title">Date <span class="date-source">· ${hsCalendarCaption()}</span>
+        ${bench ? '<button class="btn cal-open" type="button" id="calFillOpen" title="Fill cells with months, quarters or days">Calendar…</button>' : ""}</h3>
         <div class="date-levels">
             ${["Year", "Half", "Quarter", "Month", "Week", "Date"].map((lv, i) =>
                 `<div class="dim-chip date-chip disabled" style="margin-left:${i * 8}px" title="Built-in calendar">
@@ -386,6 +391,8 @@ function hsRenderDatePanelEmpty(hint, candidates) {
             Link “${hsEscape(d)}” to calendar…</button>`).join("")}
         <p class="hint">${hint}</p>`;
     panel.querySelectorAll("[data-link]").forEach(btn => btn.addEventListener("click", () => hsLinkToCalendar(btn.dataset.link)));
+    const fillOpen = panel.querySelector("#calFillOpen");
+    if (fillOpen) fillOpen.addEventListener("click", hsOpenCalendarFill);
     if (!hsCalendar.info) {
         hsLoadCalendar().then(info => { if (info && panel.querySelector(".date-chip.disabled")) hsRenderDatePanel(); });
     }
@@ -455,7 +462,7 @@ function hsRenderDatePanel() {
 
 const HS_MONTHS_TR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
 const HS_LEVEL_ORDER = ["Year", "Half", "Quarter", "Month", "Week", "Date"];
-const hsCal = { dim: null, grain: "Date", year: null, month: null, level: null, picked: new Set(), data: null };
+const hsCal = { mode: "pick", dim: null, grain: "Date", year: null, month: null, level: null, picked: new Set(), data: null, anchor: null };
 
 function hsIsoWeek(d) {
     const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
@@ -486,6 +493,7 @@ function hsOpenCalendar(dimension) {
         Object.values(hsDateLabels(iso)).forEach(label => withData.add(label));
         years.push(Number(iso.slice(0, 4)));
     });
+    hsCal.mode = "pick";
     hsCal.dim = dimension;
     hsCal.grain = dd.grain || "Date";
     hsCal.data = withData;
@@ -511,7 +519,7 @@ function hsOpenCalendar(dimension) {
 }
 
 function hsCalTile(level, label, text, extraClass) {
-    const has = hsCal.data.has(label);
+    const has = hsCal.mode === "fill" || hsCal.data.has(label);
     const sel = hsCal.level === level && hsCal.picked.has(label);
     return `<button type="button" class="cal-tile ${has ? "has" : ""} ${sel ? "sel" : ""} ${extraClass || ""}"
                 data-level="${level}" data-label="${hsEscape(label)}" ${has ? "" : "disabled"}
@@ -526,10 +534,11 @@ function hsRenderCalendar() {
     document.querySelector("#calPrev").disabled = y <= minY;
     document.querySelector("#calNext").disabled = y >= maxY;
     const short = HS_MONTHS_TR.map(m => m.slice(0, 3));
+    const all = level => hsCal.mode === "fill" ? ` <button type="button" class="cal-all" data-all="${level}">all of ${y}</button>` : "";
     let html = `<div class="cal-label">Year</div><div class="cal-row">${hsCalTile("Year", String(y), String(y))}</div>
-        <div class="cal-label">Half</div><div class="cal-row">${[1, 2].map(h => hsCalTile("Half", `${y} H${h}`, `H${h}`)).join("")}</div>
-        <div class="cal-label">Quarter</div><div class="cal-row">${[1, 2, 3, 4].map(q => hsCalTile("Quarter", `${y} Q${q}`, `Q${q}`)).join("")}</div>
-        <div class="cal-label">Month</div>
+        <div class="cal-label">Half${all("Half")}</div><div class="cal-row">${[1, 2].map(h => hsCalTile("Half", `${y} H${h}`, `H${h}`)).join("")}</div>
+        <div class="cal-label">Quarter${all("Quarter")}</div><div class="cal-row">${[1, 2, 3, 4].map(q => hsCalTile("Quarter", `${y} Q${q}`, `Q${q}`)).join("")}</div>
+        <div class="cal-label">Month${all("Month")}</div>
         <div class="cal-row">${[0, 1, 2, 3, 4, 5].map(i => hsCalTile("Month", `${HS_MONTHS_TR[i]} ${y}`, short[i], hsCal.month === i ? "open" : "")).join("")}</div>
         <div class="cal-row">${[6, 7, 8, 9, 10, 11].map(i => hsCalTile("Month", `${HS_MONTHS_TR[i]} ${y}`, short[i], hsCal.month === i ? "open" : "")).join("")}</div>`;
     if (hsCal.grain !== "Month") {
@@ -565,14 +574,87 @@ function hsRenderCalendar() {
         if (!hsCal.picked.size) hsCal.level = null;
         hsRenderCalendar();
     }));
+    body.querySelectorAll("[data-all]").forEach(btn => btn.addEventListener("click", () => {
+        const level = btn.dataset.all;
+        const labels = level === "Half" ? [1, 2].map(h => `${y} H${h}`)
+            : level === "Quarter" ? [1, 2, 3, 4].map(q => `${y} Q${q}`)
+            : HS_MONTHS_TR.map(m => `${m} ${y}`);
+        if (hsCal.level !== level) { hsCal.level = level; hsCal.picked = new Set(); }
+        labels.forEach(l => hsCal.picked.add(l));
+        hsRenderCalendar();
+    }));
+    const fill = hsCal.mode === "fill";
     const sel = document.querySelector("#calSelection");
-    sel.innerHTML = hsCal.picked.size
-        ? `Picked (${hsCal.level}): <b>${[...hsCal.picked].map(hsEscape).join(", ")}</b>`
-        : "Click periods with data (bold). Click again to unselect.";
-    document.querySelectorAll("[data-cal-to]").forEach(b => { b.disabled = !hsCal.picked.size; });
+    const picked = hsCalSorted();
+    sel.innerHTML = picked.length
+        ? `Picked (${hsCal.level}, ${picked.length}): <b>${hsEscape(hsCalText(picked[0]))}${picked.length > 1 ? " … " + hsEscape(hsCalText(picked[picked.length - 1])) : ""}</b>`
+        : fill ? "Pick periods (any year), then fill the selected cell." : "Click periods with data (bold). Click again to unselect.";
+    document.querySelectorAll("[data-cal-to]").forEach(b => { b.hidden = fill; b.disabled = !picked.length; });
+    document.querySelectorAll("[data-cal-fill]").forEach(b => { b.hidden = !fill; b.disabled = !picked.length; });
+}
+
+// Order of picked periods (they may span years) and the text written into a cell
+function hsCalKey(label) {
+    let m;
+    if ((m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(label))) return Number(m[1] + m[2] + m[3]);
+    if ((m = /^(\d{4}) [HQW](\d+)$/.exec(label))) return Number(m[1]) * 100 + Number(m[2]);
+    if ((m = /^(\S+) (\d{4})$/.exec(label))) return Number(m[2]) * 100 + HS_MONTHS_TR.indexOf(m[1]) + 1;
+    return Number(label) || 0;
+}
+
+function hsCalSorted() {
+    return [...hsCal.picked].sort((a, b) => hsCalKey(a) - hsCalKey(b));
+}
+
+function hsCalText(label) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(label);
+    return m ? `${m[3]}.${m[2]}.${m[1]}` : label;   // days as 02.01.2026 (read back as dates)
+}
+
+function hsOpenCalendarFill() {
+    hsCal.mode = "fill";
+    hsCal.anchor = gridApi.getFocusedCell();
+    hsCal.dim = null;
+    hsCal.grain = "Date";
+    hsCal.data = new Set();
+    hsCal.level = null;
+    hsCal.picked = new Set();
+    hsCal.year = new Date().getFullYear();
+    hsCal.month = new Date().getMonth();
+    const info = hsCalendar.info;
+    document.querySelector("#calRange").textContent = info ? `${info.start.slice(0, 4)}–${info.end.slice(0, 4)}` : "";
+    const anchor = hsCal.anchor;
+    const cell = anchor ? `${anchor.column.getColDef().headerName || ""}${anchor.rowIndex + 1}` : "A1";
+    document.querySelector("#calTitle").textContent = `Calendar · fill from ${cell}`;
+    hsRenderCalendar();
+    document.querySelector("#calModal").hidden = false;
+}
+
+function hsCalendarFill(direction) {
+    const values = hsCalSorted().map(hsCalText);
+    if (!values.length) return;
+    const fields = hsBenchFields();
+    const anchor = hsCal.anchor;
+    const row0 = anchor ? anchor.rowIndex : 0;
+    const col0 = anchor ? Math.max(0, fields.indexOf(anchor.column.getColId())) : 0;
+    const targets = values.map((_, i) => direction === "right" ? [row0, col0 + i] : [row0 + i, col0]);
+    if (targets.some(([r, c]) => c >= fields.length || !gridApi.getDisplayedRowAtIndex(r))) {
+        hsShowMessage("Not enough room in the sheet for that many periods from this cell.", true);
+        return;
+    }
+    const filled = targets.filter(([r, c]) => String(gridApi.getDisplayedRowAtIndex(r).data[fields[c]] ?? "").trim() !== "");
+    if (filled.length && !confirm(`${filled.length} of these cells already have something in them. Write over them?`)) {
+        return;
+    }
+    targets.forEach(([r, c], i) => gridApi.getDisplayedRowAtIndex(r).setDataValue(fields[c], values[i]));
+    document.querySelector("#calModal").hidden = true;
+    const last = targets[targets.length - 1];
+    gridApi.setFocusedCell(last[0], fields[last[1]]);
+    hsShowMessage(`Wrote ${values.length} ${hsCal.level === "Date" ? "days" : hsCal.level.toLowerCase() + (values.length > 1 ? "s" : "")}: ${values[0]}${values.length > 1 ? " … " + values[values.length - 1] : ""}. Type the rest of the table, then Make it a model.`, false);
 }
 
 function hsCalFirstMonthWithData(y) {
+    if (hsCal.mode === "fill") return hsCal.month ?? 0;
     for (let i = 0; i < 12; i++) {
         if (hsCal.data.has(`${HS_MONTHS_TR[i]} ${y}`)) return i;
     }
@@ -607,6 +689,7 @@ function hsSetupCalendar() {
     document.querySelector("#calPrev").addEventListener("click", () => { hsCal.year -= 1; hsCal.month = null; hsRenderCalendar(); });
     document.querySelector("#calNext").addEventListener("click", () => { hsCal.year += 1; hsCal.month = null; hsRenderCalendar(); });
     document.querySelectorAll("[data-cal-to]").forEach(b => b.addEventListener("click", () => hsCalendarApply(b.dataset.calTo)));
+    document.querySelectorAll("[data-cal-fill]").forEach(b => b.addEventListener("click", () => hsCalendarFill(b.dataset.calFill)));
 }
 
 function hsFormulaText(dim, member) {
@@ -2221,6 +2304,7 @@ function hsShowWorkbench() {
     if (hsState.file) hsBench.lastFile = hsState.file;
     hsSetView("workbench");
     hsShowBlankGrid(hsBench.rows, HS_BENCH_HINT);
+    hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
     if (typeof setPageTitle === "function") setPageTitle("Workbench");
     hsShowMessage("", false);
     if (typeof focusFirstEditableCell === "function") focusFirstEditableCell();
@@ -3005,7 +3089,8 @@ async function hsCommitXray(box, overwrite) {
         await hsRefreshFileList(body.file);
         await hsOpenFile(body.file);
         const formulas = Object.entries(body.formulas).map(([k, v]) => `${k} = ${v}`).join(", ");
-        const head = `${body.cells} hücre aktarıldı` + (formulas ? ` · formüller: ${formulas}` : "");
+        const head = `${body.cells} hücre aktarıldı` + (formulas ? ` · formüller: ${formulas}` : "")
+            + ((body.calendar_linked || []).length ? ` · takvime bağlandı: ${body.calendar_linked.join(", ")} (Date paneli)` : "");
         hsShowMessage([head, ...body.notes.map(n => `• ${n}`)].join("\n"), false);
     } catch (error) {
         errorBox.textContent = error.message;
@@ -3132,7 +3217,8 @@ async function hsCommitImport(event, overwrite) {
         const skipped = body.skipped_text_values
             ? ` · ${body.skipped_text_values} non-numeric values in measure columns were skipped`
             : "";
-        hsShowMessage(`Imported ${body.source_rows} rows into ${body.cells} cells${skipped}`, false);
+        const linked = (body.calendar_linked || []).length ? ` · on the calendar: ${body.calendar_linked.join(", ")}` : "";
+        hsShowMessage(`Imported ${body.source_rows} rows into ${body.cells} cells${skipped}${linked}`, false);
     } catch (error) {
         errorBox.textContent = error.message;
     } finally {

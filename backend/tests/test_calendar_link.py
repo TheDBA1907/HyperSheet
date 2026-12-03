@@ -70,3 +70,60 @@ def test_api(tmp_path, monkeypatch):
     assert m["calendar_candidates"] == [] and m["date_dimensions"][0]["grain"] == "Month"
     bad = c.post("/api/v1/hyper/files/b/dimensions/Bölge/link-calendar", json={"year": 2026})
     assert bad.status_code == 400
+
+
+def test_period_parsing():
+    assert datelevels.period_of("2026 Q1") == ("Quarter", 2026, 1)
+    assert datelevels.period_of("Q3 2025") == ("Quarter", 2025, 3)
+    assert datelevels.period_of("2026 H2") == ("Half", 2026, 2)
+    assert datelevels.period_of("2026 H3") is None
+    assert datelevels.period_of("Ocak 2026") == ("Month", 2026, 1)
+    links, grain = datelevels.period_links(["2026 Q1", "2026 Q2"], None)
+    assert grain == "Quarter" and links["2026 Q2"] == "2026-04-01"
+    with pytest.raises(ValueError):
+        datelevels.period_links(["2026 Q1", "Ocak 2026"], None)        # karisik
+
+
+def _workbench_model(c, rows, column_dimension):
+    p = c.post("/api/v1/hyper/import/workbench", json={"name": "Plan", "rows": rows}).json()
+    assert c.post("/api/v1/hyper/import/xray", json={"upload_id": p["upload_id"]}).status_code == 200
+    r = c.post("/api/v1/hyper/import/xray/commit", json={
+        "upload_id": p["upload_id"], "name": "Plan", "column_dimension": column_dimension})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(hyper_api, "WORKBOOKS_DIR", tmp_path / "w")
+    monkeypatch.setattr(hyper_api, "UPLOADS_DIR", tmp_path / "u")
+    return TestClient(create_local_app())
+
+
+def test_workbench_months_from_calendar_link_by_themselves(client):
+    months = ["Ocak 2026", "Şubat 2026", "Mart 2026", "Nisan 2026"]
+    rows = [["Kalem"] + months, ["Gelir", "100", "200", "300", "400"], ["Gider", "50", "60", "70", "80"]]
+    out = _workbench_model(client, rows, "ay")
+    assert out["calendar_linked"] == ["Ay"]
+    m = client.get("/api/v1/hyper/files/Plan/model").json()
+    assert m["date_dimensions"][0]["grain"] == "Month"
+    p = client.post("/api/v1/hyper/files/Plan/pivot", json={"rows": ["Kalem"], "columns": ["Ay › Quarter"]}).json()
+    assert p["column_headers"] == [["2026 Q1"], ["2026 Q2"]]
+    gelir = dict(zip([h[0] for h in p["row_headers"]], p["values"]))["Gelir"]
+    assert gelir == [600, 400]
+
+
+def test_workbench_quarters_link_as_quarters(client):
+    rows = [["Kalem", "2026 Q1", "2026 Q2", "2026 Q3"], ["Gelir", "10", "20", "30"]]
+    out = _workbench_model(client, rows, "Çeyrek")
+    assert out["calendar_linked"] == ["Çeyrek"]
+    m = client.get("/api/v1/hyper/files/Plan/model").json()
+    dd = m["date_dimensions"][0]
+    assert dd["grain"] == "Quarter" and [lv["level"] for lv in dd["levels"]] == ["Year", "Half", "Quarter"]
+
+
+def test_months_without_year_wait_for_link(client):
+    rows = [["Kalem", "Ocak", "Şubat"], ["Gelir", "1", "2"]]
+    out = _workbench_model(client, rows, "Ay")
+    assert out["calendar_linked"] == []
+    assert client.get("/api/v1/hyper/files/Plan/model").json()["calendar_candidates"] == ["Ay"]

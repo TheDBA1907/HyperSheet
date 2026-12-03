@@ -232,7 +232,7 @@ def import_xray_commit(req: XrayCommitRequest):
         except HyperFileError as error:
             raise HTTPException(400, str(error))
         source.unlink(missing_ok=True)
-        return {"file": target.stem, **stats}
+        return {"file": target.stem, **stats, "calendar_linked": _auto_link(target)}
 
 
 class ColumnRole(BaseModel):
@@ -269,7 +269,16 @@ def _commit_locked(req: "CommitRequest", source: Path, target: Path):
     except HyperFileError as error:
         raise HTTPException(400, str(error))
     source.unlink(missing_ok=True)
-    return {"file": target.stem, **stats}
+    return {"file": target.stem, **stats, "calendar_linked": _auto_link(target)}
+
+
+def _auto_link(target: Path) -> list[str]:
+    """Periods with their year ('Ocak 2026', '2026 Q1') go on the calendar by themselves."""
+    try:
+        with HyperFile.open(target) as f:
+            return f.auto_link_calendar()
+    except HyperFileError:
+        return []
 
 
 # ----------------------------------------------------------------------
