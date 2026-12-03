@@ -45,9 +45,6 @@
     <div class="menu-item">
         <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false">File</button>
         <div class="menu-dropdown" role="menu" hidden>
-            <button type="button" role="menuitem" data-action="file-import">Import data file…</button>
-            <button type="button" role="menuitem" data-action="file-sql">Import from SQL Server…</button>
-            <div class="menu-separator" role="separator"></div>
             <button type="button" role="menuitem" data-action="file-save" data-mirror="saveButton">Save <kbd>Ctrl S</kbd></button>
             <button type="button" role="menuitem" data-action="file-export" data-mirror="exportExcelButton">Export Excel</button>
         </div>
@@ -67,7 +64,36 @@
             <button type="button" role="menuitem" data-action="insert-column">Insert column</button>
         </div>
     </div>
-    <div class="not-ready">Data</div>
+    <div class="menu-item">
+        <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false">Data</button>
+        <div class="menu-dropdown source-dropdown" role="menu" hidden>
+            <div class="menu-heading">Files</div>
+            <button type="button" role="menuitem" data-action="source-file">Excel or CSV file…</button>
+            <button type="button" role="menuitem" disabled title="Coming soon">Parquet file <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">JSON file <kbd>soon</kbd></button>
+            <div class="menu-heading">Databases</div>
+            <button type="button" role="menuitem" data-action="source-sql">SQL Server…</button>
+            <button type="button" role="menuitem" disabled title="Coming soon">Oracle Database <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">PostgreSQL <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">MySQL / MariaDB <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">SQLite <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">IBM Db2 <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">SAP HANA <kbd>soon</kbd></button>
+            <div class="menu-heading">Cloud</div>
+            <button type="button" role="menuitem" disabled title="Coming soon">Azure SQL Database <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">Snowflake <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">Google BigQuery <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">Amazon Redshift <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">Databricks <kbd>soon</kbd></button>
+            <div class="menu-heading">Online</div>
+            <button type="button" role="menuitem" disabled title="Coming soon">Google Sheets <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">SharePoint / OneDrive <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">REST API (JSON) <kbd>soon</kbd></button>
+            <button type="button" role="menuitem" disabled title="Coming soon">Web page table <kbd>soon</kbd></button>
+            <div class="menu-heading">Market</div>
+            <button type="button" role="menuitem" data-action="source-market">Market data (TCMB, FRED)…</button>
+        </div>
+    </div>
     <div class="not-ready">Tools</div>
     <div class="not-ready">AI</div>
     <div class="not-ready">Help</div>
@@ -76,13 +102,39 @@
 <div class="commandbar-separator" aria-hidden="true"></div>
 
 <div class="toolbar">
-    <button class="btn" id="importExcelButton" type="button" title="Import a data file (Excel .xlsx / .xlsm, CSV)">
-        Import Data File
-    </button>
+    <div class="menu-item source-menu">
+        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Import data from a file, a database or an online source">Data Source ▾</button>
+        <div class="menu-dropdown source-dropdown" role="menu" hidden>
+                <div class="menu-heading">Files</div>
+                <button type="button" role="menuitem" data-action="source-file">Excel or CSV file…</button>
+                <button type="button" role="menuitem" disabled title="Coming soon">Parquet file <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">JSON file <kbd>soon</kbd></button>
+                <div class="menu-heading">Databases</div>
+                <button type="button" role="menuitem" data-action="source-sql">SQL Server…</button>
+                <button type="button" role="menuitem" disabled title="Coming soon">Oracle Database <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">PostgreSQL <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">MySQL / MariaDB <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">SQLite <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">IBM Db2 <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">SAP HANA <kbd>soon</kbd></button>
+                <div class="menu-heading">Cloud</div>
+                <button type="button" role="menuitem" disabled title="Coming soon">Azure SQL Database <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">Snowflake <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">Google BigQuery <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">Amazon Redshift <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">Databricks <kbd>soon</kbd></button>
+                <div class="menu-heading">Online</div>
+                <button type="button" role="menuitem" disabled title="Coming soon">Google Sheets <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">SharePoint / OneDrive <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">REST API (JSON) <kbd>soon</kbd></button>
+                <button type="button" role="menuitem" disabled title="Coming soon">Web page table <kbd>soon</kbd></button>
+                <div class="menu-heading">Market</div>
+                <button type="button" role="menuitem" data-action="source-market">Market data (TCMB, FRED)…</button>
+        </div>
+    </div>
 
-    <button class="btn" id="importSqlButton" type="button" title="Run a query on SQL Server and import the result">
-        Import from SQL
-    </button>
+    <button id="importExcelButton" type="button" hidden></button>
+    <button id="importSqlButton" type="button" hidden></button>
 
     <button class="btn" id="exportExcelButton" type="button" disabled title="Download the table you see as an Excel file">
         Export Excel

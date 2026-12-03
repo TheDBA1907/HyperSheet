@@ -1505,3 +1505,35 @@ body {
     resize: vertical;
     min-height: 180px;
 }
+
+/* Data Source menu (toolbar button + Data menu) */
+.source-menu .menu-button.btn {
+    background: #202a35;
+    border: 1px solid #3b4654;
+    border-radius: 5px;
+    padding: 6px 11px;
+    color: white;
+}
+
+.source-menu .menu-button.btn:hover,
+.source-menu .menu-button.btn[aria-expanded="true"] {
+    background: #2a3440;
+}
+
+.source-dropdown {
+    min-width: 250px;
+    max-height: calc(100vh - 140px);
+    overflow-y: auto;
+}
+
+.menu-heading {
+    padding: 8px 10px 3px;
+    font-size: 11px;
+    color: #8b97a6;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.menu-heading:first-child {
+    padding-top: 4px;
+}

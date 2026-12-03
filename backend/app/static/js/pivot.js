@@ -1827,6 +1827,17 @@ function hsRunAction(action) {
         if (button && !button.disabled) {
             button.click();
         }
+    } else if (verb === "source") {
+        // Data Source: Excel / CSV, SQL Server, Market Data
+        if (kind === "market") {
+            window.location.href = "/market-network";
+            return;
+        }
+        const target = { file: "#importExcelButton", sql: "#importSqlButton" }[kind];
+        const button = target && document.querySelector(target);
+        if (button) {
+            button.click();
+        }
     } else if (verb === "insert") {
         hsInsert(kind);
     } else if (verb === "delete") {
