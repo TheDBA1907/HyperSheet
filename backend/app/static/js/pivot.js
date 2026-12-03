@@ -179,7 +179,7 @@ async function hsRefreshFileList(selectName) {
     hsState.files = files;
     const openNames = new Set(files.map(f => f.name));
     const recent = (await hsRecentList()).filter(r => !openNames.has(r.name));
-    let html = '<option value="">— choose a workbook —</option>';
+    let html = '<option value="">Open existing workbook</option>';
     if (files.length) {
         html += '<optgroup label="Open">' +
             files.map(f => `<option value="${hsEscape(f.name)}">${hsEscape(f.name)}</option>`).join("") + "</optgroup>";

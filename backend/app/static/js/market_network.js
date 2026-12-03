@@ -5,7 +5,7 @@
     const STRINGS = {
         en: {
             toSheet: "⇩ Copy to sheet", toSheetTitle: "Copy the selected instruments into a new HyperSheet file (a snapshot; also usable in formulas by code, e.g. USDTRY)", askName: "Name of the new file:", fileExists: "A file with this name already exists. Replace it?", toSheetError: "Could not create the file", codeTitle: "Code for formulas in the spreadsheet, e.g. Revenue / USDTRY",
-            tabSpreadsheet: "Spreadsheet", tabMarket: "Market Data",
+            tabSpreadsheet: "Workbook", tabMarket: "Market Data",
             search: "Search instrument…", refresh: "⟳ Refresh", refreshTitle: "Fetch again from the sources",
             loading: "Loading…", refreshing: "Refreshing…", updated: "Updated", loadError: "Could not load market data",
             colInstrument: "Instrument", colLast: "Last", col1D: "1D", col1M: "1M", colYTD: "YTD", colDate: "Date",
@@ -19,7 +19,7 @@
         },
         de: {
             toSheet: "⇩ In Tabelle übernehmen", toSheetTitle: "Ausgewählte Instrumente in eine neue HyperSheet-Datei kopieren (Momentaufnahme; in Formeln per Code nutzbar, z. B. USDTRY)", askName: "Name der neuen Datei:", fileExists: "Eine Datei mit diesem Namen gibt es schon. Ersetzen?", toSheetError: "Datei konnte nicht erstellt werden", codeTitle: "Code für Formeln in der Tabelle, z. B. Umsatz / USDTRY",
-            tabSpreadsheet: "Tabelle", tabMarket: "Marktdaten",
+            tabSpreadsheet: "Arbeitsmappe", tabMarket: "Marktdaten",
             search: "Instrument suchen…", refresh: "⟳ Aktualisieren", refreshTitle: "Erneut von den Quellen abrufen",
             loading: "Wird geladen…", refreshing: "Wird aktualisiert…", updated: "Aktualisiert", loadError: "Marktdaten konnten nicht geladen werden",
             colInstrument: "Instrument", colLast: "Letzter", col1D: "1T", col1M: "1M", colYTD: "Lfd. J.", colDate: "Datum",
@@ -33,7 +33,7 @@
         },
         es: {
             toSheet: "⇩ Copiar a la hoja", toSheetTitle: "Copiar los instrumentos seleccionados a un nuevo archivo HyperSheet (una instantánea; también se usan en fórmulas por su código, p. ej. USDTRY)", askName: "Nombre del nuevo archivo:", fileExists: "Ya existe un archivo con ese nombre. ¿Reemplazarlo?", toSheetError: "No se pudo crear el archivo", codeTitle: "Código para fórmulas en la hoja, p. ej. Ingresos / USDTRY",
-            tabSpreadsheet: "Hoja de cálculo", tabMarket: "Datos de mercado",
+            tabSpreadsheet: "Libro", tabMarket: "Datos de mercado",
             search: "Buscar instrumento…", refresh: "⟳ Actualizar", refreshTitle: "Volver a consultar las fuentes",
             loading: "Cargando…", refreshing: "Actualizando…", updated: "Actualizado", loadError: "No se pudieron cargar los datos de mercado",
             colInstrument: "Instrumento", colLast: "Último", col1D: "1D", col1M: "1M", colYTD: "En el año", colDate: "Fecha",
@@ -47,7 +47,7 @@
         },
         tr: {
             toSheet: "⇩ Tabloya aktar", toSheetTitle: "Seçili araçları yeni bir HyperSheet dosyasına kopyala (anlık görüntü; formüllerde koduyla da kullanılır, örn. USDTRY)", askName: "Yeni dosyanın adı:", fileExists: "Bu adda bir dosya zaten var. Üzerine yazılsın mı?", toSheetError: "Dosya oluşturulamadı", codeTitle: "Tablodaki formüllerde kullanılacak kod, örn. Gelir / USDTRY",
-            tabSpreadsheet: "Tablo", tabMarket: "Piyasa Verileri",
+            tabSpreadsheet: "Çalışma kitabı", tabMarket: "Piyasa Verileri",
             search: "Araç ara…", refresh: "⟳ Yenile", refreshTitle: "Kaynaklardan yeniden çek",
             loading: "Yükleniyor…", refreshing: "Yenileniyor…", updated: "Güncellendi", loadError: "Piyasa verileri yüklenemedi",
             colInstrument: "Araç", colLast: "Son", col1D: "1G", col1M: "1A", colYTD: "Yılbaşı", colDate: "Tarih",
@@ -620,7 +620,7 @@
         const today = new Date().toISOString().slice(0, 10);
         const name = window.prompt(t("askName"), t("tabMarket") + " " + today);
         if (!name || !name.trim()) return;
-        // The workbook is made in the browser on the Spreadsheet page, not on the server
+        // The workbook is made in the browser on the Workbook page, not on the server
         // (user data never goes to the server): hand the request over and go there.
         try {
             window.sessionStorage.setItem("hs-market-sheet", JSON.stringify({ codes: codes, name: name.trim(), lang: state.lang }));
