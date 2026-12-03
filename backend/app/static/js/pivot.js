@@ -115,7 +115,7 @@ function hsCloneLayout(layout) {
 // Files
 // ---------------------------------------------------------------------------
 
-async function hsRefreshFileList(selectKey) {
+async function hsRefreshFileList(selectName) {
     const select = document.querySelector("#hyperFileSelect");
     let files = [];
     try {
@@ -123,18 +123,10 @@ async function hsRefreshFileList(selectKey) {
     } catch (error) {
         hsShowMessage(`Could not list files: ${error.message}`, true);
     }
-    hsState.files = files;
-    // ayni adli iki kitap varsa klasoru de goster
-    const counts = {};
-    files.forEach(f => { counts[f.name] = (counts[f.name] || 0) + 1; });
-    const label = f => counts[f.name] > 1 ? `${f.name} — ${f.folder.split(/[\\/]/).pop()}` : f.name;
     select.innerHTML = '<option value="">— choose a workbook —</option>' +
-        files.map(f => `<option value="${hsEscape(f.id)}" title="${hsEscape(f.path)}">${hsEscape(label(f))}</option>`).join("");
-    if (selectKey) {
-        const hit = files.find(f => f.id === selectKey || f.name === selectKey);
-        if (hit) {
-            select.value = hit.id;
-        }
+        files.map(f => `<option value="${hsEscape(f.name)}">${hsEscape(f.name)}</option>`).join("");
+    if (selectName) {
+        select.value = selectName;
     }
     select.onchange = function () {
         if (select.value) {
@@ -143,25 +135,18 @@ async function hsRefreshFileList(selectKey) {
     };
 }
 
-async function hsOpenFile(key) {
+async function hsOpenFile(name) {
     try {
-        const model = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(key)}/model`);
-        const id = model.id || key;
-        hsState.file = id;
-        hsState.fileName = model.name || key;
-        hsState.filePath = model.path || "";
+        const model = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(name)}/model`);
+        hsState.file = name;
         hsState.model = model;
         hsState.history = [];
         hsState.layout = hsSanitizeLayout(model.layout, model) || hsDefaultLayout(model);
         window.hsPivotMode = true;
         document.querySelector("#pivotZones").hidden = false;
-        const select = document.querySelector("#hyperFileSelect");
-        if (![...select.options].some(o => o.value === id)) {
-            await hsRefreshFileList(id);
-        }
-        select.value = id;
+        document.querySelector("#hyperFileSelect").value = name;
         if (typeof setPageTitle === "function") {
-            setPageTitle(hsState.fileName);
+            setPageTitle(name);
         }
         hsSave.failed = false;
         hsShowSaveStatus();
@@ -171,205 +156,6 @@ async function hsOpenFile(key) {
     } catch (error) {
         hsShowMessage(`Could not open file: ${error.message}`, true);
     }
-}
-
-// ---------------------------------------------------------------------------
-// File → Open… / Save as…: workbooks live on the disk of the machine HyperSheet runs on
-// ---------------------------------------------------------------------------
-
-const hsFileDlg = { mode: "open", path: null, selected: null, places: [] };
-
-function hsFormatDate(seconds) {
-    if (!seconds) return "";
-    return new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
-}
-
-async function hsOpenFileDialog(mode) {
-    if (mode === "saveas" && !hsState.file) {
-        hsShowMessage("Open or import a workbook first.", true);
-        return;
-    }
-    hsFileDlg.mode = mode;
-    hsFileDlg.selected = null;
-    const saveAs = mode === "saveas";
-    document.querySelector("#fileTitle").textContent = saveAs ? "Save as" : "Open";
-    document.querySelector("#fileOk").textContent = saveAs ? "Save" : "Open";
-    document.querySelector("#fileNameRow").hidden = !saveAs;
-    document.querySelector("#fileRecentPane").hidden = saveAs;
-    document.querySelector(".file-panes").style.gridTemplateColumns = saveAs ? "1fr" : "";
-    document.querySelector("#fileError").textContent = "";
-    document.querySelector("#fileName").value = saveAs ? `${hsState.fileName} copy` : "";
-    document.querySelector("#fileModal").hidden = false;
-    if (!saveAs) {
-        await hsRenderRecent();
-    }
-    const start = saveAs && hsState.filePath ? hsState.filePath.replace(/[\\/][^\\/]*$/, "") : null;
-    await hsBrowse(start);
-    if (saveAs) {
-        const input = document.querySelector("#fileName");
-        input.focus();
-        input.select();
-    }
-}
-
-async function hsRenderRecent() {
-    const box = document.querySelector("#fileRecent");
-    let files = [];
-    try {
-        files = await hsFetchJson(`${HS_API}/files`);
-    } catch (error) {
-        files = [];
-    }
-    if (!files.length) {
-        box.innerHTML = '<div class="file-empty">No workbooks yet.</div>';
-        return;
-    }
-    box.innerHTML = files.slice(0, 20).map((f, i) => `
-        <button type="button" class="file-entry" data-i="${i}" title="${hsEscape(f.path)}">
-            <span class="file-icon">▦</span>
-            <span style="min-width:0">${hsEscape(f.name)}<span class="file-sub">${hsEscape(f.folder)}</span></span>
-        </button>`).join("");
-    box.querySelectorAll(".file-entry").forEach(el => {
-        el.addEventListener("click", () => hsOpenPath(files[Number(el.dataset.i)].path));
-    });
-}
-
-async function hsBrowse(path) {
-    const list = document.querySelector("#fileList");
-    const errorBox = document.querySelector("#fileError");
-    let b;
-    try {
-        b = await hsFetchJson(`${HS_API}/browse${path ? `?path=${encodeURIComponent(path)}` : ""}`);
-    } catch (error) {
-        errorBox.textContent = error.message;
-        return;
-    }
-    errorBox.textContent = "";
-    hsFileDlg.path = b.path;
-    hsFileDlg.selected = null;
-    document.querySelector("#filePath").innerHTML = `<bdi>${hsEscape(b.path)}</bdi>`;
-    document.querySelector("#filePath").title = b.path;
-    const up = document.querySelector("#fileUp");
-    up.disabled = !b.parent;
-    up.onclick = () => b.parent && hsBrowse(b.parent);
-
-    const places = [{ name: "HyperSheet workbooks", path: b.default }]
-        .concat(b.roots.map(r => ({ name: r.path, path: r.path })))
-        .filter((p, i, all) => all.findIndex(q => q.path === p.path) === i);
-    const roots = document.querySelector("#fileRoots");
-    roots.innerHTML = '<option value="">Places…</option>' +
-        places.map(p => `<option value="${hsEscape(p.path)}">${hsEscape(p.name)}</option>`).join("");
-    roots.onchange = () => {
-        if (roots.value) hsBrowse(roots.value);
-    };
-
-    const rows = [];
-    b.dirs.forEach((d, i) => rows.push(`
-        <button type="button" class="file-entry" data-kind="dir" data-i="${i}">
-            <span class="file-icon">📁</span><span>${hsEscape(d.name)}</span>
-        </button>`));
-    b.files.forEach((f, i) => rows.push(`
-        <button type="button" class="file-entry" data-kind="file" data-i="${i}" title="${hsEscape(f.path)}">
-            <span class="file-icon">▦</span><span>${hsEscape(f.name)}</span>
-            <span class="file-meta">${hsFormatDate(f.modified)}</span>
-        </button>`));
-    list.innerHTML = rows.length ? rows.join("") : '<div class="file-empty">No folders or .hyper files here.</div>';
-    list.querySelectorAll(".file-entry").forEach(el => {
-        const i = Number(el.dataset.i);
-        if (el.dataset.kind === "dir") {
-            el.addEventListener("click", () => hsBrowse(b.dirs[i].path));
-            return;
-        }
-        const file = b.files[i];
-        el.addEventListener("click", () => {
-            list.querySelectorAll(".file-entry.selected").forEach(x => x.classList.remove("selected"));
-            el.classList.add("selected");
-            hsFileDlg.selected = file;
-            if (hsFileDlg.mode === "saveas") {
-                document.querySelector("#fileName").value = file.name;
-            }
-        });
-        el.addEventListener("dblclick", () => {
-            if (hsFileDlg.mode === "open") hsOpenPath(file.path);
-            else hsSaveAsHere(false);
-        });
-    });
-}
-
-async function hsOpenPath(path) {
-    const errorBox = document.querySelector("#fileError");
-    try {
-        const opened = await hsFetchJson(`${HS_API}/files/open`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ path }),
-        });
-        document.querySelector("#fileModal").hidden = true;
-        await hsRefreshFileList(opened.id);
-        await hsOpenFile(opened.id);
-        hsShowMessage(`Opened: ${opened.path}`, false);
-    } catch (error) {
-        errorBox.textContent = error.message;
-    }
-}
-
-async function hsSaveAsHere(overwrite) {
-    const errorBox = document.querySelector("#fileError");
-    const name = document.querySelector("#fileName").value.trim();
-    if (!name) {
-        errorBox.textContent = "Enter a file name.";
-        return;
-    }
-    await hsSaveLayoutNow();
-    try {
-        const response = await fetch(`${HS_API}/files/${encodeURIComponent(hsState.file)}/save-as`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ folder: hsFileDlg.path, name, overwrite: Boolean(overwrite) }),
-        });
-        const body = await response.json().catch(() => ({}));
-        if (response.status === 409) {
-            errorBox.innerHTML = `${hsEscape(body.detail)}. <button class="link-button" id="fileOverwrite">Replace it</button>`;
-            document.querySelector("#fileOverwrite").addEventListener("click", () => hsSaveAsHere(true));
-            return;
-        }
-        if (!response.ok) {
-            throw new Error(body.detail || `HTTP ${response.status}`);
-        }
-        document.querySelector("#fileModal").hidden = true;
-        await hsRefreshFileList(body.id);
-        await hsOpenFile(body.id);
-        hsShowMessage(`Saved as: ${body.path}. You are now working on this copy.`, false);
-    } catch (error) {
-        errorBox.textContent = error.message;
-    }
-}
-
-function hsSetupFileDialog() {
-    document.querySelector("#fileCancel").addEventListener("click", () => {
-        document.querySelector("#fileModal").hidden = true;
-    });
-    document.querySelector("#fileOk").addEventListener("click", () => {
-        if (hsFileDlg.mode === "saveas") {
-            hsSaveAsHere(false);
-        } else if (hsFileDlg.selected) {
-            hsOpenPath(hsFileDlg.selected.path);
-        } else {
-            document.querySelector("#fileError").textContent = "Choose a .hyper file.";
-        }
-    });
-    document.querySelector("#fileName").addEventListener("keydown", event => {
-        if (event.key === "Enter") hsSaveAsHere(false);
-    });
-    document.addEventListener("keydown", event => {
-        if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "o") {
-            event.preventDefault();
-            hsOpenFileDialog("open");
-        }
-        if (event.key === "Escape" && !document.querySelector("#fileModal").hidden) {
-            document.querySelector("#fileModal").hidden = true;
-        }
-    });
 }
 
 // A saved layout may mention dimensions or items that no longer exist: keep the rest
@@ -1686,7 +1472,7 @@ async function hsSaveAll() {
     if (hsSave.failed) {
         hsShowMessage("Some changes could not be saved. Check the message above and try again.", true);
     } else {
-        hsShowMessage(`Saved: ${hsState.filePath || hsState.fileName}. Changes are also saved automatically as you work.`, false);
+        hsShowMessage(`Saved: ${hsState.file}. Changes are also saved automatically as you work.`, false);
     }
 }
 
@@ -1743,7 +1529,7 @@ async function hsExport(format) {
         const stamp = new Date().toISOString().slice(0, 10);
         const link = document.createElement("a");
         link.href = URL.createObjectURL(blob);
-        link.download = `${hsState.fileName || "HyperSheet"} ${stamp}.${format}`;
+        link.download = `${hsState.file} ${stamp}.${format}`;
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -2040,9 +1826,7 @@ function hsCloseMenus() {
 function hsRunAction(action) {
     hsCloseMenus();
     const [verb, kind] = action.split("-");
-    if (verb === "file" && (kind === "open" || kind === "saveas")) {
-        hsOpenFileDialog(kind);
-    } else if (verb === "file") {
+    if (verb === "file") {
         // File menu: same as the buttons (Import Data File, Save, Export Excel)
         const target = { import: "#importExcelButton", sql: "#importSqlButton", save: "#saveButton", export: "#exportExcelButton" }[kind];
         const button = target && document.querySelector(target);
@@ -2154,7 +1938,6 @@ function hsSetupImport() {
     });
     document.querySelector("#importConfirm").addEventListener("click", hsCommitImport);
     hsSetupSqlImport();
-    hsSetupFileDialog();
     document.querySelector("#importSheet").addEventListener("change", event => {
         hsPreview({ uploadId: hsState.importSession.upload_id, sheet: event.target.value });
     });
@@ -2367,8 +2150,8 @@ async function hsCommitXray(box, overwrite) {
         }
         document.querySelector("#xrayModal").hidden = true;
         hsCloseImport();
-        await hsRefreshFileList(body.id || body.file);
-        await hsOpenFile(body.id || body.file);
+        await hsRefreshFileList(body.file);
+        await hsOpenFile(body.file);
         const formulas = Object.entries(body.formulas).map(([k, v]) => `${k} = ${v}`).join(", ");
         const head = `${body.cells} hücre aktarıldı` + (formulas ? ` · formüller: ${formulas}` : "");
         hsShowMessage([head, ...body.notes.map(n => `• ${n}`)].join("\n"), false);
@@ -2490,8 +2273,8 @@ async function hsCommitImport(event, overwrite) {
             throw new Error(body.detail || `HTTP ${response.status}`);
         }
         hsCloseImport();
-        await hsRefreshFileList(body.id || body.file);
-        await hsOpenFile(body.id || body.file);
+        await hsRefreshFileList(body.file);
+        await hsOpenFile(body.file);
         const skipped = body.skipped_text_values
             ? ` · ${body.skipped_text_values} non-numeric values in measure columns were skipped`
             : "";

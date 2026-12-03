@@ -45,11 +45,7 @@
     <div class="menu-item">
         <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false">File</button>
         <div class="menu-dropdown" role="menu" hidden>
-            <button type="button" role="menuitem" data-action="file-open">Open… <kbd>Ctrl O</kbd></button>
-            <div class="menu-separator" role="separator"></div>
             <button type="button" role="menuitem" data-action="file-save" data-mirror="saveButton">Save <kbd>Ctrl S</kbd></button>
-            <button type="button" role="menuitem" data-action="file-saveas" data-mirror="exportExcelButton">Save as…</button>
-            <div class="menu-separator" role="separator"></div>
             <button type="button" role="menuitem" data-action="file-export" data-mirror="exportExcelButton">Export Excel</button>
         </div>
     </div>
@@ -289,30 +285,6 @@
             <button id="importXray" class="btn xray-button" type="button" title="Bu Excel dosyası ne hesaplıyor? Sayfa yapısı, okunur formüller, kalıbı bozan hücreler">Röntgen</button>
             <button id="importCancel" class="btn" type="button">Cancel</button>
             <button id="importConfirm" class="btn primary" type="button">Import</button>
-        </div>
-    </div>
-</div>
-
-<div id="fileModal" class="modal-backdrop" hidden>
-    <div class="modal modal-wide file-modal" role="dialog" aria-modal="true" aria-labelledby="fileTitle">
-        <h2 id="fileTitle">Open</h2>
-        <div class="file-bar">
-            <button id="fileUp" class="btn" type="button" title="Up one folder">↑</button>
-            <div id="filePath" class="file-path"></div>
-            <select id="fileRoots" title="Places"></select>
-        </div>
-        <div class="file-panes">
-            <div class="file-recent" id="fileRecentPane">
-                <div class="menu-heading">Recent</div>
-                <div id="fileRecent"></div>
-            </div>
-            <div class="file-list" id="fileList"></div>
-        </div>
-        <label id="fileNameRow" class="file-name-row">File name <input id="fileName" type="text" maxlength="100"> <span class="hint">.hyper</span></label>
-        <p id="fileError" class="import-error"></p>
-        <div class="modal-actions">
-            <button id="fileCancel" class="btn" type="button">Cancel</button>
-            <button id="fileOk" class="btn primary" type="button">Open</button>
         </div>
     </div>
 </div>

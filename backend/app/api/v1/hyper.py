@@ -6,10 +6,7 @@ Uc noktalar (/api/v1/hyper):
   POST /import/sql              SQL Server'dan sorgu sonucu (sonra /import/commit)
   POST /import/xray             Excel rontgeni: dosya ne hesapliyor, kalibi bozan hucreler
   POST /import/xray/commit      Rontgenin buldugu yapiyla .hyper olustur
-  GET  /files                   Son acilan kitaplar + varsayilan klasor
-  GET  /browse?path=            Klasor gezgini (Open / Save as), yalniz .hyper ve izinli klasorler
-  POST /files/open              Diskteki .hyper dosyasini ac
-  POST /files/{id}/save-as      Baska klasore / adla kaydet
+  GET  /files                   .hyper dosyalarini listele
   GET  /files/{name}/model      Boyutlar ve elemanlar
   POST /files/{name}/pivot      Pivot sorgusu
   POST /files/{name}/cells      Hucrelere deger yaz (veri girisi)
@@ -27,7 +24,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import threading
 import uuid
 from pathlib import Path
@@ -37,7 +33,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import excel_xray, export_service, import_service, market_feed, sql_source, workbook_registry, xray_import
+from app.services import excel_xray, export_service, import_service, market_feed, sql_source, xray_import
 from app.storage.hyperfile import HyperFile, HyperFileError
 
 router = APIRouter(prefix="/hyper", tags=["HyperSheet"])
@@ -60,16 +56,6 @@ def _hyper_path(name: str) -> Path:
     if not _SAFE_NAME.match(name) or name.startswith("."):
         raise HTTPException(400, "Dosya adı yalnızca harf, rakam, boşluk ve - _ . ( ) içerebilir")
     return WORKBOOKS_DIR / f"{name}.hyper"
-
-
-def _roots() -> list[Path]:
-    return workbook_registry.allowed_roots(WORKBOOKS_DIR)
-
-
-def _resolve(key: str) -> Path:
-    """Kitap kimligi (id) ya da eski usul ad -> dosya yolu."""
-    found = workbook_registry.find(key, WORKBOOKS_DIR, _roots())
-    return found if found is not None else _hyper_path(key)
 
 
 def _upload_path(upload_id: str) -> Path:
@@ -99,7 +85,7 @@ def _market_resolver(f: HyperFile):
 
 
 def _open(name: str) -> HyperFile:
-    path = _resolve(name)
+    path = _hyper_path(name)
     if not path.exists():
         raise HTTPException(404, f"Dosya bulunamadı: {path.stem}")
     try:
@@ -221,8 +207,7 @@ def import_xray_commit(req: XrayCommitRequest):
         except HyperFileError as error:
             raise HTTPException(400, str(error))
         source.unlink(missing_ok=True)
-        workbook_registry.touch(target)
-        return {"file": target.stem, "id": workbook_registry.workbook_id(target), **stats}
+        return {"file": target.stem, **stats}
 
 
 class ColumnRole(BaseModel):
@@ -259,8 +244,7 @@ def _commit_locked(req: "CommitRequest", source: Path, target: Path):
     except HyperFileError as error:
         raise HTTPException(400, str(error))
     source.unlink(missing_ok=True)
-    workbook_registry.touch(target)
-    return {"file": target.stem, "id": workbook_registry.workbook_id(target), **stats}
+    return {"file": target.stem, **stats}
 
 
 # ----------------------------------------------------------------------
@@ -269,97 +253,18 @@ def _commit_locked(req: "CommitRequest", source: Path, target: Path):
 
 @router.get("/files")
 def list_files():
-    """Son acilan kitaplar + varsayilan klasordekiler (en yenisi once)."""
-    return workbook_registry.list_workbooks(WORKBOOKS_DIR, _roots())
-
-
-@router.get("/browse")
-def browse(path: str | None = None):
-    """Klasor gezgini (Open / Save as): yalniz klasorler ve .hyper dosyalari, izinli kokler icinde."""
-    roots = _roots()
-    target = Path(path).expanduser() if path else workbook_registry.last_folder(WORKBOOKS_DIR)
-    if not target.is_dir():
-        target = WORKBOOKS_DIR if WORKBOOKS_DIR.is_dir() else roots[0]
-    if not workbook_registry.within_roots(target, roots):
-        if path:
-            raise HTTPException(403, "Bu klasöre erişim yok")
-        target = roots[0]          # kendiliginden secilen klasor izinli degilse: ilk izinli klasor
-    result = workbook_registry.browse(target, roots)
-    result["default"] = str(WORKBOOKS_DIR.resolve())
-    return result
-
-
-class OpenRequest(BaseModel):
-    path: str
-
-
-@router.post("/files/open")
-def open_workbook(req: OpenRequest):
-    """Diskteki bir .hyper dosyasini ac (son acilanlara ekler)."""
-    path = Path(req.path).expanduser()
-    if path.suffix.lower() != workbook_registry.SUFFIX:
-        raise HTTPException(400, "Yalnızca .hyper dosyaları açılabilir")
-    if not workbook_registry.within_roots(path, _roots()):
-        raise HTTPException(403, "Bu klasöre erişim yok")
-    if not path.is_file():
-        raise HTTPException(404, f"Dosya bulunamadı: {path}")
-    try:
-        HyperFile.open(path).close()           # gercekten bir HyperSheet dosyasi mi
-    except HyperFileError as error:
-        raise HTTPException(400, str(error))
-    except Exception as error:
-        raise HTTPException(400, f"Dosya açılamadı: {error}")
-    path = path.resolve()
-    workbook_registry.touch(path)
-    return {"id": workbook_registry.workbook_id(path), "name": path.stem, "path": str(path)}
-
-
-class SaveAsRequest(BaseModel):
-    folder: str
-    name: str
-    overwrite: bool = False
-
-
-@router.post("/files/{name}/save-as")
-def save_as(name: str, req: SaveAsRequest):
-    """Kitabin bir kopyasini baska klasore / baska adla kaydet; bundan sonra o kopya acik olur."""
-    source = _resolve(name)
-    if not source.is_file():
-        raise HTTPException(404, "Dosya bulunamadı")
-    folder = Path(req.folder).expanduser()
-    if not folder.is_dir():
-        raise HTTPException(400, f"Klasör bulunamadı: {folder}")
-    if not workbook_registry.within_roots(folder, _roots()):
-        raise HTTPException(403, "Bu klasöre erişim yok")
-    new_name = req.name.strip()
-    if new_name.lower().endswith(workbook_registry.SUFFIX):
-        new_name = new_name[: -len(workbook_registry.SUFFIX)]
-    if not _SAFE_NAME.match(new_name) or new_name.startswith("."):
-        raise HTTPException(400, "Dosya adı yalnızca harf, rakam, boşluk ve - _ . ( ) içerebilir")
-    target = (folder / f"{new_name}{workbook_registry.SUFFIX}").resolve()
-    if target == source.resolve():
-        raise HTTPException(400, "Aynı dosya: kaydetmek için Save yeterli")
-    with _WRITE_LOCK:
-        if target.exists() and not req.overwrite:
-            raise HTTPException(409, f"'{target.name}' bu klasörde zaten var")
-        try:
-            shutil.copy2(source, target)
-        except OSError as error:
-            raise HTTPException(400, f"Kaydedilemedi: {error}")
-    workbook_registry.touch(target)
-    return {"id": workbook_registry.workbook_id(target), "name": target.stem, "path": str(target)}
+    if not WORKBOOKS_DIR.exists():
+        return []
+    files = sorted(WORKBOOKS_DIR.glob("*.hyper"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return [{"name": p.stem, "size": p.stat().st_size, "modified": p.stat().st_mtime} for p in files]
 
 
 @router.get("/files/{name}/model")
 def file_model(name: str):
-    path = _resolve(name)
     f = _open(name)
     try:
         return {
-            "id": workbook_registry.workbook_id(path),
-            "name": path.stem,
-            "path": str(path.resolve()),
-            "folder": str(path.resolve().parent),
+            "name": _hyper_path(name).stem,
             "dimensions": f.dimensions(),
             "measure_dimension": f.get_meta("measure_dimension"),
             "formulas": f.formulas(),
@@ -551,7 +456,7 @@ def export_pivot(name: str, req: PivotRequest, format: str = "xlsx"):
         filters = {k: v for k, v in req.filters.items() if v}
         pivot = f.pivot(rows=req.rows, columns=req.columns, filters=filters)
         if format != "xlsx":
-            stem = _resolve(name).stem
+            stem = _hyper_path(name).stem
             data = export_service.build_delimited(
                 req.rows, req.columns, pivot,
                 delimiter=";" if format == "csv" else "\t",
@@ -569,7 +474,7 @@ def export_pivot(name: str, req: PivotRequest, format: str = "xlsx"):
             if d["name"] not in placed and not (d["name"] in filters and len(filters[d["name"]]) == 1)
         ]
         shown_filters = {k: v for k, v in filters.items() if k not in placed}
-        stem = _resolve(name).stem
+        stem = _hyper_path(name).stem
         data = export_service.build_xlsx(
             file_name=stem,
             rows=req.rows,
