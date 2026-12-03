@@ -43,6 +43,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // /?file=Name opens that file (used by Market Data → Copy to sheet)
     hsSetupMarketLinks();
     hsSetupWorkbench();
+    hsSetupCalendar();
     hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
     hsStartup();
 });
@@ -428,7 +429,8 @@ function hsRenderDatePanel() {
         return;
     }
     panel.innerHTML = dateDims.map(dd => `
-        <h3>Date <span class="date-source">· ${hsEscape(dd.name)}${dd.grain === "Month" ? " (monthly)" : ""}</span></h3>
+        <h3 class="date-title">Date <span class="date-source">· ${hsEscape(dd.name)}${dd.grain === "Month" ? " (monthly)" : ""}</span>
+            <button class="btn cal-open" type="button" data-cal="${hsEscape(dd.name)}" title="Open the calendar: pick years, quarters, months or days">Calendar…</button></h3>
         <div class="date-levels">
             ${dd.levels.map((lv, i) => {
                 const placed = hsPlacement(lv.name);
@@ -441,7 +443,170 @@ function hsRenderDatePanel() {
         </div>`).join("") +
         `<p class="hint">Drag a level onto Rows, Columns or Filters.${dateDims.some(dd => dd.grain !== "Month") ? " Week is the ISO week (Monday first)." : ""} ${hsCalendarCaption()}.</p>`;
     panel.querySelectorAll(".dim-chip").forEach(hsMakeDraggable);
+    panel.querySelectorAll("[data-cal]").forEach(btn => btn.addEventListener("click", () => hsOpenCalendar(btn.dataset.cal)));
     if (!hsCalendar.info) hsLoadCalendar().then(info => { if (info) hsRenderDatePanel(); });
+}
+
+// ---------------------------------------------------------------------------
+// Calendar window: pick years, halves, quarters, months, weeks or days of a date dimension.
+// Periods with data are bold and clickable; the pick goes to Filter, Rows or Columns.
+// Labels are the same as the server's (app/storage/datelevels.py).
+// ---------------------------------------------------------------------------
+
+const HS_MONTHS_TR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
+const HS_LEVEL_ORDER = ["Year", "Half", "Quarter", "Month", "Week", "Date"];
+const hsCal = { dim: null, grain: "Date", year: null, month: null, level: null, picked: new Set(), data: null };
+
+function hsIsoWeek(d) {
+    const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+    const day = t.getUTCDay() || 7;
+    t.setUTCDate(t.getUTCDate() + 4 - day);
+    const year = t.getUTCFullYear();
+    const week = Math.ceil(((t - Date.UTC(year, 0, 1)) / 86400000 + 1) / 7);
+    return [year, week];
+}
+
+function hsDateLabels(iso) {
+    const d = new Date(iso + "T00:00:00Z");
+    const y = d.getUTCFullYear(), m = d.getUTCMonth() + 1;
+    const [wy, w] = hsIsoWeek(d);
+    return {
+        Year: String(y), Half: `${y} H${m <= 6 ? 1 : 2}`, Quarter: `${y} Q${Math.floor((m - 1) / 3) + 1}`,
+        Month: `${HS_MONTHS_TR[m - 1]} ${y}`, Week: `${wy} W${String(w).padStart(2, "0")}`, Date: iso,
+    };
+}
+
+function hsOpenCalendar(dimension) {
+    const dd = ((hsState.model && hsState.model.date_dimensions) || []).find(x => x.name === dimension);
+    if (!dd) return;
+    const withData = new Set();
+    const years = [];
+    hsMembers(dimension).forEach(iso => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return;
+        Object.values(hsDateLabels(iso)).forEach(label => withData.add(label));
+        years.push(Number(iso.slice(0, 4)));
+    });
+    hsCal.dim = dimension;
+    hsCal.grain = dd.grain || "Date";
+    hsCal.data = withData;
+    hsCal.level = null;
+    hsCal.picked = new Set();
+    // start from what is already picked for this dimension, if anything
+    for (const lv of HS_LEVEL_ORDER) {
+        const name = lv === "Date" ? dimension : `${dimension} › ${lv}`;
+        const already = hsState.layout.filters[name];
+        if (already && already.length) {
+            hsCal.level = lv;
+            hsCal.picked = new Set(already);
+            break;
+        }
+    }
+    hsCal.year = years.length ? Math.max(...years) : new Date().getFullYear();
+    hsCal.month = null;
+    const info = hsCalendar.info;
+    document.querySelector("#calRange").textContent = info ? `${info.start.slice(0, 4)}–${info.end.slice(0, 4)}` : "";
+    document.querySelector("#calTitle").textContent = `Date · ${dimension}`;
+    hsRenderCalendar();
+    document.querySelector("#calModal").hidden = false;
+}
+
+function hsCalTile(level, label, text, extraClass) {
+    const has = hsCal.data.has(label);
+    const sel = hsCal.level === level && hsCal.picked.has(label);
+    return `<button type="button" class="cal-tile ${has ? "has" : ""} ${sel ? "sel" : ""} ${extraClass || ""}"
+                data-level="${level}" data-label="${hsEscape(label)}" ${has ? "" : "disabled"}
+                title="${hsEscape(label)}${has ? "" : " · no data"}">${hsEscape(text)}</button>`;
+}
+
+function hsRenderCalendar() {
+    const y = hsCal.year;
+    const info = hsCalendar.info;
+    const minY = info ? Number(info.start.slice(0, 4)) : 1990, maxY = info ? Number(info.end.slice(0, 4)) : 2040;
+    document.querySelector("#calYear").textContent = y;
+    document.querySelector("#calPrev").disabled = y <= minY;
+    document.querySelector("#calNext").disabled = y >= maxY;
+    const short = HS_MONTHS_TR.map(m => m.slice(0, 3));
+    let html = `<div class="cal-label">Year</div><div class="cal-row">${hsCalTile("Year", String(y), String(y))}</div>
+        <div class="cal-label">Half</div><div class="cal-row">${[1, 2].map(h => hsCalTile("Half", `${y} H${h}`, `H${h}`)).join("")}</div>
+        <div class="cal-label">Quarter</div><div class="cal-row">${[1, 2, 3, 4].map(q => hsCalTile("Quarter", `${y} Q${q}`, `Q${q}`)).join("")}</div>
+        <div class="cal-label">Month</div>
+        <div class="cal-row">${[0, 1, 2, 3, 4, 5].map(i => hsCalTile("Month", `${HS_MONTHS_TR[i]} ${y}`, short[i], hsCal.month === i ? "open" : "")).join("")}</div>
+        <div class="cal-row">${[6, 7, 8, 9, 10, 11].map(i => hsCalTile("Month", `${HS_MONTHS_TR[i]} ${y}`, short[i], hsCal.month === i ? "open" : "")).join("")}</div>`;
+    if (hsCal.grain !== "Month") {
+        const m = hsCal.month === null ? hsCalFirstMonthWithData(y) : hsCal.month;
+        hsCal.month = m;
+        const first = new Date(Date.UTC(y, m, 1));
+        const days = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+        const lead = (first.getUTCDay() || 7) - 1;
+        let grid = `<span class="cal-wk"></span>${["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pz"].map(d => `<span class="cal-dow">${d}</span>`).join("")}`;
+        let cells = Array(lead).fill(null).concat(Array.from({ length: days }, (_, i) => i + 1));
+        while (cells.length % 7) cells.push(null);
+        for (let r = 0; r < cells.length; r += 7) {
+            const firstDay = cells.slice(r, r + 7).find(x => x !== null);
+            const iso = `${y}-${String(m + 1).padStart(2, "0")}-${String(firstDay).padStart(2, "0")}`;
+            const wk = hsDateLabels(iso).Week;
+            grid += hsCalTile("Week", wk, wk.slice(5), "cal-wk-tile");
+            grid += cells.slice(r, r + 7).map(day => day === null ? "<span></span>"
+                : hsCalTile("Date", `${y}-${String(m + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`, String(day), "cal-day")).join("");
+        }
+        html += `<div class="cal-label">${HS_MONTHS_TR[m]} ${y} · Week / Date <span class="cal-hint">(click a month to see its days)</span></div>
+            <div class="cal-days">${grid}</div>`;
+    }
+    const body = document.querySelector("#calBody");
+    body.innerHTML = html;
+    body.querySelectorAll(".cal-tile.has").forEach(tile => tile.addEventListener("click", () => {
+        const { level, label } = tile.dataset;
+        if (level === "Month") hsCal.month = HS_MONTHS_TR.indexOf(label.split(" ")[0]);
+        if (hsCal.level !== level) {
+            hsCal.level = level;
+            hsCal.picked = new Set();
+        }
+        if (hsCal.picked.has(label)) hsCal.picked.delete(label); else hsCal.picked.add(label);
+        if (!hsCal.picked.size) hsCal.level = null;
+        hsRenderCalendar();
+    }));
+    const sel = document.querySelector("#calSelection");
+    sel.innerHTML = hsCal.picked.size
+        ? `Picked (${hsCal.level}): <b>${[...hsCal.picked].map(hsEscape).join(", ")}</b>`
+        : "Click periods with data (bold). Click again to unselect.";
+    document.querySelectorAll("[data-cal-to]").forEach(b => { b.disabled = !hsCal.picked.size; });
+}
+
+function hsCalFirstMonthWithData(y) {
+    for (let i = 0; i < 12; i++) {
+        if (hsCal.data.has(`${HS_MONTHS_TR[i]} ${y}`)) return i;
+    }
+    return 0;
+}
+
+function hsCalendarApply(target) {
+    if (!hsCal.picked.size) return;
+    const level = hsCal.level;
+    const name = level === "Date" ? hsCal.dim : `${hsCal.dim} › ${level}`;
+    const picked = [...hsCal.picked];
+    const sameDim = n => n === hsCal.dim || n.startsWith(`${hsCal.dim} › `);
+    hsChangeLayout(layout => {
+        // one pick per date dimension: drop earlier calendar picks of the other levels
+        Object.keys(layout.filters).filter(sameDim).forEach(n => { delete layout.filters[n]; });
+        layout.filterDims = layout.filterDims.filter(n => !sameDim(n) || n === name);
+        layout.rows = layout.rows.filter(n => n !== name);
+        layout.columns = layout.columns.filter(n => n !== name);
+        layout.filterDims = layout.filterDims.filter(n => n !== name);
+        const key = target === "filters" ? "filterDims" : target;
+        layout[key].push(name);
+        layout.filters[name] = picked;
+    });
+    document.querySelector("#calModal").hidden = true;
+}
+
+function hsSetupCalendar() {
+    const modal = document.querySelector("#calModal");
+    document.querySelector("#calClose").addEventListener("click", () => { modal.hidden = true; });
+    modal.addEventListener("click", e => { if (e.target === modal) modal.hidden = true; });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !modal.hidden) modal.hidden = true; });
+    document.querySelector("#calPrev").addEventListener("click", () => { hsCal.year -= 1; hsCal.month = null; hsRenderCalendar(); });
+    document.querySelector("#calNext").addEventListener("click", () => { hsCal.year += 1; hsCal.month = null; hsRenderCalendar(); });
+    document.querySelectorAll("[data-cal-to]").forEach(b => b.addEventListener("click", () => hsCalendarApply(b.dataset.calTo)));
 }
 
 function hsFormulaText(dim, member) {
@@ -628,8 +793,10 @@ function hsRenderZones() {
                     ${hsMembers(d).map(m => `<option value="${hsEscape(m)}" ${m === current ? "selected" : ""}>${hsEscape(m)}</option>`).join("")}
                 </select>`;
             }
+            const picked = zone !== "filters" && hsDateLevel(d) && l.filters[d] && l.filters[d].length
+                ? ` <span class="picked" title="${hsEscape(l.filters[d].join(", "))}">· ${l.filters[d].length} picked</span>` : "";
             return `<div class="zone-chip" draggable="true" data-dim="${hsEscape(d)}">
-                        <span>${hsEscape(d)}</span>${filterControl}
+                        <span>${hsEscape(d)}${picked}</span>${filterControl}
                         <button class="chip-remove" data-dim="${hsEscape(d)}" title="Remove">×</button>
                     </div>`;
         }).join("");
@@ -697,8 +864,8 @@ function hsMoveDimension(dim, target, beforeDim) {
         layout.columns = layout.columns.filter(d => d !== dim);
         const wasFilter = layout.filterDims.includes(dim);
         layout.filterDims = layout.filterDims.filter(d => d !== dim);
-        if (target === null && wasFilter) {
-            delete layout.filters[dim]; // removed from filters -> all members again
+        if (target === null && (wasFilter || hsDateLevel(dim))) {
+            delete layout.filters[dim]; // removed -> all members again (also periods picked in the calendar)
         }
         if (target) {
             const key = target === "filters" ? "filterDims" : target;

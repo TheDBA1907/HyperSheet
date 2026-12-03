@@ -300,6 +300,28 @@
     </div>
 </div>
 
+<div id="calModal" class="modal-backdrop" hidden>
+    <div class="modal cal-modal" role="dialog" aria-modal="true" aria-labelledby="calTitle">
+        <div class="cal-head">
+            <h2 id="calTitle">Date</h2>
+            <div class="cal-year">
+                <button id="calPrev" class="icon-button" type="button" aria-label="Previous year">‹</button>
+                <span id="calYear">2026</span>
+                <button id="calNext" class="icon-button" type="button" aria-label="Next year">›</button>
+            </div>
+            <span id="calRange" class="cal-range">1990–2040</span>
+        </div>
+        <div id="calBody"></div>
+        <div class="cal-foot">
+            <span id="calSelection" class="cal-selection">Click periods with data (bold). Click again to unselect.</span>
+            <button class="btn" type="button" data-cal-to="filters">Filter</button>
+            <button class="btn" type="button" data-cal-to="rows">Rows</button>
+            <button class="btn" type="button" data-cal-to="columns">Columns</button>
+            <button id="calClose" class="btn" type="button">Close</button>
+        </div>
+    </div>
+</div>
+
 <div id="sqlModal" class="modal-backdrop" hidden>
     <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="sqlTitle">
         <h2 id="sqlTitle">Import from SQL Server</h2>
