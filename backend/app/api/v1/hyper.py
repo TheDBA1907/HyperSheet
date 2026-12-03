@@ -3,6 +3,7 @@
 Uc noktalar (/api/v1/hyper):
   POST /import/preview          Excel yukle (ya da onceki yuklemeyi kullan), rol tahmini al
   POST /import/commit           Onaylanan rollerle .hyper dosyasi olustur
+  POST /import/sql              SQL Server'dan sorgu sonucu (sonra /import/commit)
   POST /import/xray             Excel rontgeni: dosya ne hesapliyor, kalibi bozan hucreler
   POST /import/xray/commit      Rontgenin buldugu yapiyla .hyper olustur
   GET  /files                   .hyper dosyalarini listele
@@ -32,7 +33,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import excel_xray, export_service, import_service, market_feed, xray_import
+from app.services import excel_xray, export_service, import_service, market_feed, sql_source, xray_import
 from app.storage.hyperfile import HyperFile, HyperFileError
 
 router = APIRouter(prefix="/hyper", tags=["HyperSheet"])
@@ -108,8 +109,8 @@ async def import_preview(
 ):
     """Ilk cagrida dosyayi yukler; sayfa degistirirken upload_id ile tekrar yukleme yapilmaz."""
     if file is not None and file.filename:
-        if not file.filename.lower().endswith((".xlsx", ".xlsm")):
-            raise HTTPException(400, "Yalnızca .xlsx ve .xlsm dosyaları destekleniyor")
+        if not file.filename.lower().endswith((".xlsx", ".xlsm") + import_service.TABLE_SUFFIXES):
+            raise HTTPException(400, "Yalnızca Excel (.xlsx, .xlsm) ve CSV (.csv, .txt, .tsv) dosyaları destekleniyor")
         UPLOADS_DIR.mkdir(exist_ok=True)
         upload_id = uuid.uuid4().hex
         safe = Path(file.filename).name
@@ -120,7 +121,7 @@ async def import_preview(
         path = _upload_path(upload_id)
         original = path.name.split("_", 1)[1]
     else:
-        raise HTTPException(400, "Excel dosyası seçilmedi")
+        raise HTTPException(400, "Dosya seçilmedi")
 
     try:
         result = import_service.preview(path, sheet)
@@ -131,6 +132,38 @@ async def import_preview(
     return {"upload_id": upload_id, "original_filename": original, "suggested_name": suggested, **result}
 
 
+class SqlImportRequest(BaseModel):
+    server: str
+    port: int = 1433
+    database: str
+    user: str
+    password: str
+    query: str
+
+
+@router.post("/import/sql")
+def import_sql(req: SqlImportRequest):
+    """SQL Server'da sorgu calistir, sonucu bir yukleme gibi sakla ve rol tahmini dondur.
+    Sonra ayni /import/commit ile .hyper olusturulur. Sifre saklanmaz."""
+    try:
+        headers, rows = sql_source.run_query(req.server, req.port, req.database, req.user, req.password, req.query)
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+    if not headers:
+        raise HTTPException(400, "Sorgu sütun döndürmedi")
+    UPLOADS_DIR.mkdir(exist_ok=True)
+    upload_id = uuid.uuid4().hex
+    base = re.sub(r"[^\w\- ]", "", req.database, flags=re.UNICODE).strip() or "sorgu"
+    path = UPLOADS_DIR / f"{upload_id}_{base}{import_service.SQL_SUFFIX}"
+    sql_source.save_rows(path, headers, rows, {"server": req.server, "database": req.database})
+    try:
+        result = import_service.preview(path)
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+    return {"upload_id": upload_id, "original_filename": f"{req.database} (SQL Server)",
+            "suggested_name": base, "row_count": len(rows), **result}
+
+
 class XrayRequest(BaseModel):
     upload_id: str
 
@@ -139,6 +172,8 @@ class XrayRequest(BaseModel):
 def import_xray(req: XrayRequest):
     """Excel rontgeni: dosya ne hesapliyor (sayfa yapisi, okunur kurallar, kalibi bozan hucreler)."""
     path = _upload_path(req.upload_id)
+    if import_service.source_kind(path) != "excel":
+        raise HTTPException(400, "Röntgen yalnızca Excel dosyalarında çalışır")
     try:
         result = excel_xray.to_dict(excel_xray.analyze(str(path)))
     except Exception as error:   # bozuk / desteklenmeyen dosya: kullaniciya anlasilir mesaj
@@ -158,6 +193,8 @@ class XrayCommitRequest(BaseModel):
 def import_xray_commit(req: XrayCommitRequest):
     """Rontgenin buldugu yapiyla .hyper olustur (Ay x Bolge x Kalem, adli formuller)."""
     source = _upload_path(req.upload_id)
+    if import_service.source_kind(source) != "excel":
+        raise HTTPException(400, "Röntgen yalnızca Excel dosyalarında çalışır")
     target = _hyper_path(req.name)
     WORKBOOKS_DIR.mkdir(exist_ok=True)
     with _WRITE_LOCK:

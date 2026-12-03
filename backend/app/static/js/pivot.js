@@ -64,7 +64,8 @@ function hsEscape(value) {
 
 function hsIsWrite(url, options) {
     const method = (options && options.method) || "GET";
-    return method !== "GET" && !url.includes("/pivot") && !url.includes("/import/preview") && !url.includes("/import/xray");
+    return method !== "GET" && !url.includes("/pivot") && !url.includes("/import/preview")
+        && !url.includes("/import/xray") && !url.includes("/import/sql");
 }
 
 async function hsFetchJson(url, options) {
@@ -1821,7 +1822,7 @@ function hsRunAction(action) {
     const [verb, kind] = action.split("-");
     if (verb === "file") {
         // File menu: same as the buttons (Import Data File, Save, Export Excel)
-        const target = { import: "#importExcelButton", save: "#saveButton", export: "#exportExcelButton" }[kind];
+        const target = { import: "#importExcelButton", sql: "#importSqlButton", save: "#saveButton", export: "#exportExcelButton" }[kind];
         const button = target && document.querySelector(target);
         if (button && !button.disabled) {
             button.click();
@@ -1915,6 +1916,7 @@ function hsSetupImport() {
         document.querySelector("#xrayModal").hidden = true;
     });
     document.querySelector("#importConfirm").addEventListener("click", hsCommitImport);
+    hsSetupSqlImport();
     document.querySelector("#importSheet").addEventListener("change", event => {
         hsPreview({ uploadId: hsState.importSession.upload_id, sheet: event.target.value });
     });
@@ -1973,7 +1975,86 @@ function hsRenderImportDialog(preview, keepName) {
     warnings.innerHTML = preview.warnings.map(w => `<li>${hsEscape(w)}</li>`).join("");
     warnings.hidden = preview.warnings.length === 0;
     document.querySelector("#importError").textContent = "";
+    // Röntgen yalnızca Excel dosyalarında anlamlı
+    document.querySelector("#importXray").hidden = (preview.source || "excel") !== "excel";
     modal.hidden = false;
+}
+
+// ---------------------------------------------------------------------------
+// Import from SQL Server: run a SELECT, then the same Dimension / Measure screen
+// ---------------------------------------------------------------------------
+
+const HS_SQL_FIELDS = ["sqlServer", "sqlPort", "sqlDatabase", "sqlUser", "sqlQuery"];  // şifre hariç
+
+function hsSetupSqlImport() {
+    const modal = document.querySelector("#sqlModal");
+    document.querySelector("#importSqlButton").addEventListener("click", () => {
+        let saved = {};
+        try {
+            saved = JSON.parse(localStorage.getItem("hsSqlImport") || "{}");
+        } catch (error) {
+            saved = {};
+        }
+        for (const id of HS_SQL_FIELDS) {
+            if (saved[id] !== undefined) document.getElementById(id).value = saved[id];
+        }
+        document.querySelector("#sqlPassword").value = "";
+        document.querySelector("#sqlError").textContent = "";
+        modal.hidden = false;
+        const first = HS_SQL_FIELDS.map(id => document.getElementById(id)).find(el => !el.value);
+        (first || document.querySelector("#sqlPassword")).focus();
+    });
+    document.querySelector("#sqlCancel").addEventListener("click", () => {
+        document.querySelector("#sqlPassword").value = "";
+        modal.hidden = true;
+    });
+    document.querySelector("#sqlRun").addEventListener("click", hsRunSqlImport);
+    document.querySelector("#sqlQuery").addEventListener("keydown", event => {
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) hsRunSqlImport();
+    });
+}
+
+async function hsRunSqlImport() {
+    const value = id => document.getElementById(id).value;
+    const errorBox = document.querySelector("#sqlError");
+    const button = document.querySelector("#sqlRun");
+    const missing = [["sqlServer", "Server"], ["sqlDatabase", "Database"], ["sqlUser", "User"], ["sqlQuery", "Query"]]
+        .filter(([id]) => !value(id).trim()).map(([, label]) => label);
+    if (missing.length) {
+        errorBox.textContent = `Eksik: ${missing.join(", ")}`;
+        return;
+    }
+    try {
+        localStorage.setItem("hsSqlImport", JSON.stringify(Object.fromEntries(HS_SQL_FIELDS.map(id => [id, value(id)]))));
+    } catch (error) {
+        // tarayıcı depolaması yoksa sorun değil
+    }
+    button.disabled = true;
+    errorBox.textContent = "Sorgu çalışıyor…";
+    try {
+        const preview = await hsFetchJson(`${HS_API}/import/sql`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                server: value("sqlServer").trim(),
+                port: Number(value("sqlPort") || 1433),
+                database: value("sqlDatabase").trim(),
+                user: value("sqlUser").trim(),
+                password: value("sqlPassword"),
+                query: value("sqlQuery"),
+            }),
+        });
+        document.querySelector("#sqlPassword").value = "";
+        document.querySelector("#sqlModal").hidden = true;
+        errorBox.textContent = "";
+        hsState.importSession = preview;
+        hsRenderImportDialog(preview, null);
+        hsShowMessage(`${preview.row_count} satır geldi. Sütunları işaretleyip Import'a basın.`, false);
+    } catch (error) {
+        errorBox.textContent = error.message;
+    } finally {
+        button.disabled = false;
+    }
 }
 
 // ---------------------------------------------------------------------------

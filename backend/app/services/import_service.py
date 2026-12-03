@@ -13,7 +13,10 @@ Akis:
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
+import json
 import re
 from collections import OrderedDict
 from pathlib import Path
@@ -69,6 +72,120 @@ def _unique_headers(raw: list) -> list[str]:
         seen[name.lower()] = True
         headers.append(name)
     return headers
+
+
+TABLE_SUFFIXES = (".csv", ".txt", ".tsv")
+SQL_SUFFIX = ".sqlrows"
+
+
+def source_kind(path: str | Path) -> str:
+    """excel / csv / sql (SQL sorgusunun kaydedilmis sonucu)."""
+    suffix = Path(path).suffix.lower()
+    if suffix in TABLE_SUFFIXES:
+        return "csv"
+    if suffix == SQL_SUFFIX:
+        return "sql"
+    return "excel"
+
+
+# --- CSV ---------------------------------------------------------------
+
+_CSV_ENCODINGS = ("utf-8-sig", "cp1254")
+_CSV_DELIMITERS = ";,\t|"
+_EN_NUMBER = re.compile(r"^-?\d{1,3}(,\d{3})+(\.\d+)?$|^-?\d+\.\d+$|^-?\d+$")
+_TR_NUMBER_STRICT = re.compile(r"^-?\d{1,3}(\.\d{3})+(,\d+)?$|^-?\d+,\d+$|^-?\d+$")
+
+
+def _decode(raw: bytes) -> str:
+    for enc in _CSV_ENCODINGS:
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1")
+
+
+def _sniff_delimiter(text: str) -> str:
+    sample = [line for line in text.splitlines()[:50] if line.strip()]
+    if not sample:
+        return ","
+    best, best_score = ",", -1
+    for d in _CSV_DELIMITERS:
+        counts = [line.count(d) for line in sample]
+        if not counts[0]:
+            continue
+        # ayni sayida gecen (tutarli) ve en sik ayrac
+        score = sum(1 for c in counts if c == counts[0]) * 100 + counts[0]
+        if score > best_score:
+            best, best_score = d, score
+    return best
+
+
+def _csv_value(raw: str, decimal_comma: bool):
+    """CSV hucresini sayi ya da metin olarak dondurur. Bicim dosyaya gore secilir:
+    ';' ayracli dosyalarda 1.234,56 (Turkce), digerlerinde 1,234.56 (Ingilizce)."""
+    s = raw.strip()
+    if not s:
+        return None
+    t = s.replace(" ", "").replace(" ", "")
+    for sym in ("₺", "$", "€", "TL"):
+        t = t.replace(sym, "")
+    if re.match(r"^-?0\d", t):          # 0012 gibi kodlar metin kalir
+        return s
+    if decimal_comma and _TR_NUMBER_STRICT.match(t):
+        return float(t.replace(".", "").replace(",", "."))
+    if not decimal_comma and _EN_NUMBER.match(t):
+        return float(t.replace(",", ""))
+    return s
+
+
+def read_csv(path: str | Path, max_rows: int | None = None):
+    """(basliklar, satirlar). Kodlama (UTF-8 / Windows-1254) ve ayrac otomatik bulunur."""
+    try:
+        text = _decode(Path(path).read_bytes())
+    except OSError as error:
+        raise ExcelImportError(f"CSV dosyası okunamadı: {error}")
+    delimiter = _sniff_delimiter(text)
+    decimal_comma = delimiter == ";"
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+    header_row = None
+    for row in reader:
+        if any(v.strip() for v in row):
+            header_row = row
+            break
+    if header_row is None:
+        return [], []
+    while header_row and not header_row[-1].strip():
+        header_row.pop()
+    width = len(header_row)
+    headers = _unique_headers(header_row)
+    rows = []
+    for row in reader:
+        values = [_csv_value(v, decimal_comma) for v in row[:width]] + [None] * (width - len(row[:width]))
+        if all(v is None for v in values):
+            continue
+        rows.append(values)
+        if max_rows is not None and len(rows) >= max_rows:
+            break
+    return headers, rows
+
+
+# --- SQL sonucu (JSON satirlari) ----------------------------------------
+
+def read_sql_rows(path: str | Path, max_rows: int | None = None):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    rows = data["rows"] if max_rows is None else data["rows"][:max_rows]
+    return _unique_headers(data["headers"]), rows
+
+
+def read_table(path: str | Path, sheet: str | None = None, max_rows: int | None = None):
+    """Kaynak turunden bagimsiz: (sayfa_adlari, secilen_sayfa, basliklar, satirlar)."""
+    kind = source_kind(path)
+    if kind == "excel":
+        return read_sheet(path, sheet, max_rows)
+    name = Path(path).stem.split("_", 1)[-1] if "_" in Path(path).stem else Path(path).stem
+    headers, rows = (read_csv if kind == "csv" else read_sql_rows)(path, max_rows)
+    return [name], name, headers, rows
 
 
 def read_sheet(path: str | Path, sheet: str | None = None, max_rows: int | None = None):
@@ -216,9 +333,10 @@ def _preview_columns(headers, rows) -> list[dict]:
 def preview(path: str | Path, sheet: str | None = None) -> dict:
     """Rol tahmini. Sayfa verilmezse ilk "veri sayfasi" secilir: sayisal (olcu) sutunu
     olan ilk sayfa (Aciklama / Not gibi yazi sayfalari atlanir); yoksa ilk sayfa."""
-    names, chosen, headers, rows = read_sheet(path, sheet, max_rows=PREVIEW_ROWS)
+    kind = source_kind(path)
+    names, chosen, headers, rows = read_table(path, sheet, max_rows=PREVIEW_ROWS)
     columns = _preview_columns(headers, rows)
-    if sheet is None and not any(c["role"] == ROLE_MEASURE for c in columns):
+    if kind == "excel" and sheet is None and not any(c["role"] == ROLE_MEASURE for c in columns):
         for other in names[1:]:
             _, _, h2, r2 = read_sheet(path, other, max_rows=PREVIEW_ROWS)
             c2 = _preview_columns(h2, r2)
@@ -232,13 +350,14 @@ def preview(path: str | Path, sheet: str | None = None) -> dict:
         warnings.append("Bu sayfa boş görünüyor.")
     elif not any(c["role"] == ROLE_MEASURE for c in columns):
         warnings.append("Sayısal (ölçü) sütun bulunamadı. En az bir sütunu 'Ölçü' olarak işaretleyin.")
-    uncached = count_uncached_formulas(path, sheet) if headers else 0
+    uncached = count_uncached_formulas(path, sheet) if headers and kind == "excel" else 0
     if uncached:
         warnings.append(
             f"İlk {PREVIEW_ROWS} satırda hesaplanmış değeri olmayan {uncached} formül hücresi var. "
             "Dosyayı Excel'de açıp kaydederseniz değerleri gelir; aksi halde boş kalırlar."
         )
-    return {"sheets": names, "sheet": sheet, "columns": columns, "preview_row_count": len(rows), "warnings": warnings}
+    return {"sheets": names, "sheet": sheet, "source": kind, "columns": columns,
+            "preview_row_count": len(rows), "warnings": warnings}
 
 
 # ----------------------------------------------------------------------
@@ -252,7 +371,7 @@ def import_to_hyper(
     sheet: str | None = None,
 ) -> dict:
     """Excel sayfasini yeni bir .hyper dosyasina aktarir. Istatistik dondurur."""
-    names, sheet, headers, rows = read_sheet(excel_path, sheet)
+    names, sheet, headers, rows = read_table(excel_path, sheet)
     unknown = set(roles) - set(headers)
     if unknown:
         raise ExcelImportError(f"Excel'de olmayan sütun: {', '.join(sorted(unknown))}")
