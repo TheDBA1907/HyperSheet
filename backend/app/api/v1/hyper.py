@@ -290,6 +290,7 @@ def file_model(name: str):
         return {
             "name": _hyper_path(name).stem,
             "dimensions": f.dimensions(),
+            "date_dimensions": [{"name": d, "levels": f.date_levels(d)} for d in f.date_dimensions()],
             "measure_dimension": f.get_meta("measure_dimension"),
             "formulas": f.formulas(),
             "formats": json.loads(f.get_meta("formats") or "{}"),
@@ -312,7 +313,7 @@ def _check_pivot_size(f: HyperFile, req: "PivotRequest") -> None:
     size = 1
     for dim in req.rows + req.columns:
         wanted = req.filters.get(dim)
-        size *= len(wanted) if wanted else len(f.members(dim))
+        size *= len(wanted) if wanted else len(f.axis_members(dim))
     if size > MAX_PIVOT_CELLS:
         raise HTTPException(
             400,
@@ -453,6 +454,7 @@ def save_layout(name: str, req: LayoutRequest):
         f = _open(name)
         try:
             known = {d["name"] for d in f.dimensions()}
+            known |= {lv["name"] for d in f.date_dimensions() for lv in f.date_levels(d)}
             used = set(req.rows) | set(req.columns) | set(req.filterDims) | set(req.filters)
             unknown = used - known
             if unknown:

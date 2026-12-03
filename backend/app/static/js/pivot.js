@@ -247,6 +247,7 @@ function hsSanitizeLayout(layout, model) {
     }
     const members = {};
     model.dimensions.forEach(d => { members[d.name] = new Set(d.members); });
+    (model.date_dimensions || []).forEach(dd => dd.levels.forEach(lv => { members[lv.name] = new Set(lv.members); }));
     const valid = name => Object.prototype.hasOwnProperty.call(members, name);
     const seen = new Set();
     const pick = list => (Array.isArray(list) ? list : []).filter(d => valid(d) && !seen.has(d) && seen.add(d));
@@ -288,7 +289,28 @@ function hsDefaultLayout(model) {
 
 function hsMembers(dimName) {
     const dim = hsState.model.dimensions.find(d => d.name === dimName);
-    return dim ? dim.members : [];
+    if (dim) return dim.members;
+    const level = hsDateLevel(dimName);
+    return level ? level.members : [];
+}
+
+// Date hierarchy (Year > Half > Quarter > Month > Week > Date), worked out from a date column
+function hsDateLevel(name) {
+    for (const dd of (hsState.model && hsState.model.date_dimensions) || []) {
+        const level = dd.levels.find(lv => lv.name === name);
+        if (level) return { ...level, dimension: dd.name };
+    }
+    return null;
+}
+
+function hsIsDateLevelName(name) {
+    const level = hsDateLevel(name);
+    return Boolean(level) && level.level !== "Date";
+}
+
+function hsUsesDateLevel() {
+    const l = hsState.layout;
+    return [...l.rows, ...l.columns, ...l.filterDims].some(hsIsDateLevelName);
 }
 
 // ---------------------------------------------------------------------------
@@ -296,6 +318,7 @@ function hsMembers(dimName) {
 // ---------------------------------------------------------------------------
 
 function hsRenderPanels() {
+    hsRenderDatePanel();
     hsRenderDimensionList();
     hsRenderMeasureList();
     hsRenderZones();
@@ -312,7 +335,8 @@ function hsPlacement(dimName) {
 
 function hsRenderDimensionList() {
     const list = document.querySelector("#dimensionList");
-    const dims = hsState.model.dimensions;
+    const dateDims = new Set((hsState.model.date_dimensions || []).map(dd => dd.name));
+    const dims = hsState.model.dimensions.filter(d => !dateDims.has(d.name));   // dates: in the Date panel
     list.innerHTML = dims.map(d => {
         const placed = hsPlacement(d.name);
         return `<div class="dim-chip ${placed ? "placed" : ""}" draggable="true" data-dim="${hsEscape(d.name)}"
@@ -323,6 +347,29 @@ function hsRenderDimensionList() {
     }).join("") +
         '<p class="hint">Drag a dimension onto Rows, Columns or Filters. Dimensions not placed are summed.</p>';
     list.querySelectorAll(".dim-chip").forEach(hsMakeDraggable);
+}
+
+function hsRenderDatePanel() {
+    const panel = document.querySelector("#datePanel");
+    const dateDims = (hsState.model && hsState.model.date_dimensions) || [];
+    if (!dateDims.length) {
+        panel.innerHTML = '<h3>Date</h3><p class="hint">No date column in this workbook. A file with dates (for example a sales list) can be grouped by Year, Half, Quarter, Month, Week and Date.</p>';
+        return;
+    }
+    panel.innerHTML = dateDims.map(dd => `
+        <h3>Date <span class="date-source">· ${hsEscape(dd.name)}</span></h3>
+        <div class="date-levels">
+            ${dd.levels.map((lv, i) => {
+                const placed = hsPlacement(lv.name);
+                return `<div class="dim-chip date-chip ${placed ? "placed" : ""}" draggable="true" data-dim="${hsEscape(lv.name)}"
+                             style="margin-left:${i * 8}px" title="${placed ? "In " + placed : "Drag to Rows, Columns or Filters"}">
+                            <span class="dim-name">${hsEscape(lv.level)}</span>
+                            <span class="dim-count">${lv.members.length}</span>
+                        </div>`;
+            }).join("")}
+        </div>`).join("") +
+        '<p class="hint">Drag a level onto Rows, Columns or Filters. Week is the ISO week (Monday first).</p>';
+    panel.querySelectorAll(".dim-chip").forEach(hsMakeDraggable);
 }
 
 function hsFormulaText(dim, member) {
@@ -648,6 +695,8 @@ async function hsRunPivot() {
         const summed = hsSummedDimensions();
         const summedText = summed.length
             ? ` · added together: ${summed.join(", ")} — read-only. To edit, put them on Rows/Columns or pick one item in Filters.`
+            : hsUsesDateLevel()
+            ? " · grouped by a date level — read-only. To edit, use Date (day) instead."
             : " · click a cell to edit";
         hsShowMessage(`${result.values.length} rows · ${ms} ms${summedText}`, false);
     } catch (error) {
@@ -659,9 +708,11 @@ async function hsRunPivot() {
 
 function hsSummedDimensions() {
     const l = hsState.layout;
+    // a date column grouped by a level (Year, Month …) is not "added together"
+    const grouped = new Set([...l.rows, ...l.columns].map(hsDateLevel).filter(Boolean).map(lv => lv.dimension));
     return hsState.model.dimensions
         .map(d => d.name)
-        .filter(n => !l.rows.includes(n) && !l.columns.includes(n))
+        .filter(n => !l.rows.includes(n) && !l.columns.includes(n) && !grouped.has(n))
         .filter(n => !(l.filters[n] && l.filters[n].length === 1));
 }
 
@@ -758,7 +809,7 @@ function hsRenderPivotGrid(result) {
     }
 
     hsState.lastResult = result;
-    hsState.writable = hsSummedDimensions().length === 0;
+    hsState.writable = hsSummedDimensions().length === 0 && !hsUsesDateLevel();
 
     const rowData = result.row_headers.map((headers, r) => {
         const row = { _r: r };
@@ -1919,6 +1970,7 @@ function hsShowBlankGrid(rows, hint) {
     document.querySelector("#hyperFileSelect").value = "";
     document.querySelector("#exportExcelButton").disabled = true;
     document.querySelector("#measureList").innerHTML = "";
+    document.querySelector("#datePanel").innerHTML = "";
     document.querySelector("#dimensionList").innerHTML = `<p class="hint">${hint}</p>`;
     gridApi.setGridOption("columnDefs", createGridColumns(createEmptyColumns()));
     gridApi.setGridOption("rowData", rows || createEmptyRows(EMPTY_ROW_COUNT));

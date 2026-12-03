@@ -43,3 +43,26 @@ def test_local_app_has_user_data_routes(tmp_path, monkeypatch):
     client = TestClient(create_local_app())
     assert client.get("/api/v1/hyper/files").status_code == 200
     assert client.post("/api/v1/market/to-sheet", json={"codes": [], "name": "x"}).status_code == 400
+
+
+def test_bundle_has_every_app_module_it_imports():
+    """Tarayiciya giden kod, import ettigi her app.* modulunu de icermeli (yoksa motor acilmaz)."""
+    import ast
+    from pathlib import Path
+    from app.main import BROWSER_CODE
+    root = Path(__file__).resolve().parents[1]
+    bundled = {p.replace("/", ".")[:-3] for p in BROWSER_CODE}
+    missing = set()
+    for p in BROWSER_CODE:
+        tree = ast.parse((root / p).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("app"):
+                names = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+            elif isinstance(node, ast.Import):
+                names = [a.name for a in node.names if a.name.startswith("app")]
+            for n in names:
+                if n in bundled or not (root / (n.replace(".", "/") + ".py")).exists():
+                    continue
+                missing.add(n)
+    assert not missing, missing

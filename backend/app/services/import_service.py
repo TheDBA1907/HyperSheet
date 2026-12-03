@@ -290,7 +290,17 @@ def to_member(value) -> str:
         return value.isoformat(sep=" ", timespec="minutes")
     if isinstance(value, (dt.date, dt.time)):
         return value.isoformat()
-    return str(value).strip()
+    text = str(value).strip()
+    m = _TEXT_DATE.match(text)
+    if m:   # 02.01.2026 / 2.1.2026 / 02/01/2026 (gün önce) -> 2026-01-02, tarih boyutu olabilsin
+        try:
+            return dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1))).isoformat()
+        except ValueError:
+            pass
+    return text
+
+
+_TEXT_DATE = re.compile(r"^(\d{1,2})[./](\d{1,2})[./](\d{4})$")
 
 
 # ----------------------------------------------------------------------

@@ -28,6 +28,7 @@ import sys
 import duckdb
 import numpy as np
 
+from app.storage import datelevels
 from app.storage import formula as fx
 
 FORMAT_VERSION = "1"
@@ -537,6 +538,48 @@ class HyperFile:
     # Pivot sorgusu
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # Date hierarchy (app/storage/datelevels.py): derived, never stored
+    # ------------------------------------------------------------------
+
+    def date_dimensions(self) -> list[str]:
+        """Dimensions whose members are all dates (YYYY-MM-DD)."""
+        out = []
+        for _, name in self._con.execute("SELECT id, name FROM hs_dimensions ORDER BY sort_order").fetchall():
+            if datelevels.is_date_dimension(self.members(name)):
+                out.append(name)
+        return out
+
+    def date_levels(self, dimension: str) -> list[dict]:
+        """[{level, name, members}] for Year … Week and Date."""
+        out = []
+        for level in datelevels.ALL_LEVELS:
+            name = datelevels.level_name(dimension, level)
+            out.append({"level": level, "name": name, "members": self.axis_members(name)})
+        return out
+
+    def _level(self, name: str):
+        """'Tarih › Month' -> (dim_id, level, [(key, label)], {member_id: key}) or None."""
+        parts = datelevels.split(name)
+        if parts is None:
+            return None
+        dim, level = parts
+        dim_id = self._dim_id(dim)
+        dates = self._con.execute(
+            "SELECT id, name FROM hs_members WHERE dimension_id = ? ORDER BY sort_order", [dim_id]
+        ).fetchall()
+        if not datelevels.is_date_dimension([n for _, n in dates]):
+            raise HyperFileError(f"{dim} bir tarih boyutu değil")
+        ordered, mapping = datelevels.level_members(dates, level)
+        return dim_id, level, ordered, mapping
+
+    def axis_members(self, name: str) -> list[str]:
+        """Members of a dimension or of a date level, in order."""
+        lv = self._level(name)
+        if lv is None:
+            return self.members(name)
+        return [label for _, label in lv[2]]
+
     def pivot(
         self,
         rows: Sequence[str],
@@ -545,54 +588,42 @@ class HyperFile:
     ) -> dict:
         """Satir/sutun boyutlarina gore toplam tablosu.
 
-        rows, columns: boyut adlari. Kullanilmayan boyutlar toplanir,
-        filters ile belli elemanlara daraltilabilir.
+        rows, columns: boyut adlari ya da tarih seviyeleri ("Tarih › Month").
+        Kullanilmayan boyutlar toplanir, filters ile belli elemanlara daraltilabilir.
         Veri olmayan hucreler None'dur (0 degil).
 
         Donus:
           {"row_headers": [[...], ...], "column_headers": [[...], ...],
            "values": [[...], ...]}
         """
-        filters = filters or {}
+        filters = {k: ([v] if isinstance(v, str) else list(v)) for k, v in (filters or {}).items()}
         used = list(rows) + list(columns)
         if len({u.lower() for u in used}) != len(used):
             raise HyperFileError("Bir boyut hem satirda hem sutunda olamaz")
 
-        row_ids = [self._dim_id(r) for r in rows]
-        col_ids = [self._dim_id(c) for c in columns]
+        # Axis items: ("dim", dim_id) or ("level", dim_id, ordered, mapping)
+        def item(name):
+            lv = self._level(name)
+            if lv is None:
+                return ("dim", self._dim_id(name), name)
+            return ("level", lv[0], name, lv[2], lv[3])
 
-        where, params = [], []
-        for dim_name, wanted in filters.items():
-            dim_id = self._dim_id(dim_name)
-            names = [wanted] if isinstance(wanted, str) else list(wanted)
-            mids = [self._member_id(dim_id, n) for n in names]
-            where.append(f"d_{dim_id} IN ({', '.join('?' * len(mids))})")
-            params += mids
-        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        row_items = [item(r) for r in rows]
+        col_items = [item(c) for c in columns]
+        axis_items = row_items + col_items
 
-        group_cols = [f"d_{d}" for d in row_ids + col_ids]
-        select = ", ".join(group_cols + ["sum(value)"]) if group_cols else "sum(value)"
-        group = f"GROUP BY {', '.join(group_cols)}" if group_cols else ""
-        result = self._con.execute(f"SELECT {select} FROM hs_cells {where_sql} {group}", params).fetchall()
-
-        def axis(dim_ids: list[int]) -> list[tuple]:
-            """Eksen basliklari: elemanlarin tum kombinasyonlari, sirali."""
-            combos: list[tuple] = [()]
-            for d in dim_ids:
-                filt = None
-                for fname, wanted in filters.items():
-                    if self._dim_id(fname) == d:
-                        filt = {self._member_id(d, n) for n in ([wanted] if isinstance(wanted, str) else wanted)}
-                ms = self._con.execute(
-                    "SELECT id, name FROM hs_members WHERE dimension_id = ? ORDER BY sort_order", [d]
-                ).fetchall()
-                ms = [m for m in ms if filt is None or m[0] in filt]
-                combos = [c + (m,) for c in combos for m in ms]
-            return combos
-
-        row_axis = axis(row_ids)
-        col_axis = axis(col_ids)
-        lookup = {tuple(r[:-1]): r[-1] for r in result}
+        # Filters -> member ids of real dimensions (a level filter keeps its dates)
+        filter_ids: dict[int, set[int]] = {}
+        for fname, wanted in filters.items():
+            lv = self._level(fname)
+            if lv is None:
+                d = self._dim_id(fname)
+                ids = {self._member_id(d, n) for n in wanted}
+            else:
+                d, _, ordered, mapping = lv
+                keys = {k for k, label in ordered if label in wanted}
+                ids = {mid for mid, k in mapping.items() if k in keys}
+            filter_ids[d] = filter_ids[d] & ids if d in filter_ids else ids
 
         formulas = {mid: fx.parse(t) for mid, t in self._formula_rows().items()}
         formula_dims: dict[int, set[int]] = {}
@@ -601,12 +632,76 @@ class HyperFile:
                 f"SELECT id, dimension_id FROM hs_members WHERE id IN ({', '.join('?' * len(formulas))})", list(formulas)
             ).fetchall():
                 formula_dims.setdefault(did, set()).add(mid)
-        filter_ids = {}
-        for fname, wanted in filters.items():
-            d = self._dim_id(fname)
-            filter_ids[d] = {self._member_id(d, n) for n in ([wanted] if isinstance(wanted, str) else wanted)}
-        axis_dims = row_ids + col_ids
-        relevant = [d for d in formula_dims if d in axis_dims or (filter_ids.get(d, set()) & formula_dims[d])]
+        plain_axis_dims = [it[1] for it in axis_items if it[0] == "dim"]
+        relevant = [d for d in formula_dims
+                    if d in plain_axis_dims or (filter_ids.get(d, set()) & formula_dims[d])]
+        extra = [d for d in relevant if d not in plain_axis_dims]
+
+        # SQL: group by each axis item (+ formula dims not on the axes)
+        joins, exprs, params = [], [], []
+        for n, it in enumerate(axis_items):
+            if it[0] == "dim":
+                exprs.append(f"c.d_{it[1]}")
+            else:
+                mids = list(it[4].keys())
+                keys = [it[4][m] for m in mids]
+                joins.append(f"JOIN (SELECT unnest(?::INTEGER[]) AS mid, unnest(?::INTEGER[]) AS k) lv{n} "
+                             f"ON lv{n}.mid = c.d_{it[1]}")
+                params += [mids, keys]
+                exprs.append(f"lv{n}.k")
+        exprs += [f"c.d_{d}" for d in extra]
+        where = []
+        for d, mids in filter_ids.items():
+            if d in relevant:
+                continue
+            where.append(f"c.d_{d} IN ({', '.join('?' * len(mids))})" if mids else "FALSE")
+            params += list(mids)
+        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        select = ", ".join(exprs + ["sum(c.value)"])
+        group = f"GROUP BY {', '.join(exprs)}" if exprs else ""
+        result = self._con.execute(
+            f"SELECT {select} FROM hs_cells c {' '.join(joins)} {where_sql} {group}", params
+        ).fetchall()
+        lookup = {tuple(r[:-1]): r[-1] for r in result}
+
+        def members_of(it) -> list[tuple]:
+            if it[0] == "dim":
+                ms = self._con.execute(
+                    "SELECT id, name FROM hs_members WHERE dimension_id = ? ORDER BY sort_order", [it[1]]
+                ).fetchall()
+                filt = filter_ids.get(it[1])
+                return [m for m in ms if filt is None or m[0] in filt]
+            ordered, mapping = it[3], it[4]
+            filt = filter_ids.get(it[1])
+            if filt is not None:
+                allowed = {mapping[m] for m in filt if m in mapping}
+                ordered = [kv for kv in ordered if kv[0] in allowed]
+            return list(ordered)
+
+        def axis(items: list) -> list[tuple]:
+            """Eksen basliklari: elemanlarin kombinasyonlari, sirali.
+
+            Ayni tarih boyutundan birden cok seviye (Year, Month, Date ...) ayni eksendeyse
+            yalniz gercekten var olan kombinasyonlar kalir (Ocak 2026 yalniz 2026'nin altinda).
+            """
+            combos: list[tuple] = [()]
+            for it in items:
+                combos = [c + (m,) for c in combos for m in members_of(it)]
+            by_dim: dict[int, list[int]] = {}
+            for pos, it in enumerate(items):
+                by_dim.setdefault(it[1], []).append(pos)
+            for d, positions in by_dim.items():
+                if len(positions) < 2:
+                    continue
+                dates = self._con.execute("SELECT id FROM hs_members WHERE dimension_id = ?", [d]).fetchall()
+                valid = set()
+                for (mid,) in dates:
+                    valid.add(tuple(mid if items[p][0] == "dim" else items[p][4].get(mid) for p in positions))
+                combos = [c for c in combos if tuple(c[p][0] for p in positions) in valid]
+            return combos
+
+        row_axis = axis(row_items)
+        col_axis = axis(col_items)
 
         if not relevant:
             values = [
@@ -614,35 +709,21 @@ class HyperFile:
                 for ra in row_axis
             ]
         else:
-            values = self._pivot_with_formulas(row_ids, col_ids, row_axis, col_axis, relevant, filter_ids, formulas)
+            values = self._pivot_with_formulas(lookup, row_axis, col_axis, extra, filter_ids, formulas)
         return {
             "row_headers": [[m[1] for m in ra] for ra in row_axis],
             "column_headers": [[m[1] for m in ca] for ca in col_axis],
             "values": values,
         }
 
-    def _pivot_with_formulas(self, row_ids, col_ids, row_axis, col_axis, relevant, filter_ids, formulas):
+    def _pivot_with_formulas(self, lookup, row_axis, col_axis, extra, filter_ids, formulas):
         """Formul iceren pivot: once toplanir, sonra formul hesaplanir.
 
-        Formul boyutlari (relevant) SQL'de filtrelenmez, gruplanir; formul,
-        ayni baglamdaki toplanmis degerler uzerinden Python'da hesaplanir.
-        Boylece Kâr Marjı = Kâr / Gelir toplam satirinda da dogru cikar.
+        Formul boyutlari SQL'de filtrelenmez, gruplanir (lookup); formul, ayni baglamdaki
+        toplanmis degerler uzerinden Python'da hesaplanir. Boylece Kâr Marjı = Kâr / Gelir
+        toplam satirinda da dogru cikar. Tarih seviyelerinin anahtarlari negatiftir,
+        formul uyelerinin kimlikleriyle karismaz.
         """
-        axis_dims = row_ids + col_ids
-        extra = [d for d in relevant if d not in axis_dims]
-        group_dims = axis_dims + extra
-        where, params = [], []
-        for d, mids in filter_ids.items():
-            if d in relevant:
-                continue
-            where.append(f"d_{d} IN ({', '.join('?' * len(mids))})")
-            params += list(mids)
-        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
-        cols = [f"d_{d}" for d in group_dims]
-        rows = self._con.execute(
-            f"SELECT {', '.join(cols)}, sum(value) FROM hs_cells {where_sql} GROUP BY {', '.join(cols)}", params
-        ).fetchall()
-        lookup = {tuple(r[:-1]): r[-1] for r in rows}
         memo: dict[tuple, float | None] = {}
         sys.setrecursionlimit(max(sys.getrecursionlimit(), 5000))
 
