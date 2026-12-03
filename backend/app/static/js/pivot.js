@@ -42,11 +42,17 @@ document.addEventListener("DOMContentLoaded", function () {
     hsSetupMenus();
     // /?file=Name opens that file (used by Market Data → Copy to sheet)
     const wanted = new URLSearchParams(window.location.search).get("file");
-    hsRefreshFileList(wanted || undefined).then(() => {
-        if (wanted) {
-            window.history.replaceState(null, "", window.location.pathname);
-            hsOpenFile(wanted);
-        }
+    hsSetupMarketLinks();
+    (wanted ? Promise.resolve(null) : hsRestoreStash()).then(restored => {
+        hsRefreshFileList(wanted || restored || undefined).then(() => {
+            if (wanted) {
+                window.history.replaceState(null, "", window.location.pathname);
+                hsOpenFile(wanted);
+            } else if (restored) {
+                hsOpenFile(restored);
+                hsShowSaveStatus();
+            }
+        });
     });
 });
 
@@ -124,14 +130,32 @@ async function hsRefreshFileList(selectName) {
         hsShowMessage(`Could not list files: ${error.message}`, true);
     }
     hsState.files = files;
-    select.innerHTML = '<option value="">— choose a workbook —</option>' +
-        files.map(f => `<option value="${hsEscape(f.name)}">${hsEscape(f.name)}</option>`).join("");
+    const openNames = new Set(files.map(f => f.name));
+    const recent = (await hsRecentList()).filter(r => !openNames.has(r.name));
+    let html = '<option value="">— choose a workbook —</option>';
+    if (files.length) {
+        html += '<optgroup label="Open">' +
+            files.map(f => `<option value="${hsEscape(f.name)}">${hsEscape(f.name)}</option>`).join("") + "</optgroup>";
+    }
+    if (recent.length) {
+        html += '<optgroup label="Recent on this computer">' +
+            recent.map(r => `<option value="recent:${hsEscape(r.name)}">${hsEscape(r.fileName || r.name + ".hyper")}</option>`).join("") + "</optgroup>";
+    }
+    html += '<option value="open:">Open another file… (Ctrl+O)</option>';
+    select.innerHTML = html;
     if (selectName) {
         select.value = selectName;
     }
     select.onchange = function () {
-        if (select.value) {
-            hsOpenFile(select.value);
+        const value = select.value;
+        select.value = hsState.file || "";
+        if (value.startsWith("recent:")) {
+            hsOpenRecent(value.slice(7));
+        } else if (value === "open:") {
+            hsOpenFromDisk();
+        } else if (value) {
+            select.value = value;
+            hsOpenFile(value);
         }
     };
 }
@@ -1501,6 +1525,33 @@ async function hsOpenFromDisk() {
         if (error.name !== "AbortError") hsShowMessage(`Could not open: ${error.message}`, true);
         return;
     }
+    await hsLoadPicked(picked);
+}
+
+// Recent list entry -> ask Chrome for permission again (it forgets after the tab closes), read, open.
+async function hsOpenRecent(name) {
+    const entry = (await hsRecentList()).find(r => r.name === name);
+    if (!entry) return;
+    try {
+        const handle = entry.handle;
+        if ((await handle.queryPermission({ mode: "readwrite" })) !== "granted"
+            && (await handle.requestPermission({ mode: "readwrite" })) !== "granted") {
+            hsShowMessage(`Permission to open ${handle.name} was not given.`, true);
+            return;
+        }
+        await hsLoadPicked({ handle, file: await handle.getFile() });
+    } catch (error) {
+        if (error.name === "NotFoundError") {
+            await hsRecentRemove(name);
+            await hsRefreshFileList(hsState.file || undefined);
+            hsShowMessage(`${entry.fileName || name} is no longer there (moved or deleted). Removed it from the recent list.`, true);
+        } else {
+            hsShowMessage(`Could not open ${entry.fileName || name}: ${error.message || error}`, true);
+        }
+    }
+}
+
+async function hsLoadPicked(picked) {
     const name = hsSafeName(picked.file.name);
     if (hsDisk.dirty.has(name) && !confirm(`"${name}" is already open with unsaved changes. Replace it with the file from disk?`)) {
         return;
@@ -1511,6 +1562,7 @@ async function hsOpenFromDisk() {
         await window.hsBackend.putWorkbook(name, bytes);
         if (picked.handle) hsDisk.handles[name] = picked.handle; else delete hsDisk.handles[name];
         hsDisk.dirty.delete(name);
+        if (picked.handle) await hsRecentAdd(name, picked.handle);
         await hsRefreshFileList(name);
         await hsOpenFile(name);
         hsShowMessage(picked.handle
@@ -1575,6 +1627,7 @@ async function hsSaveToDisk(asNew) {
         if (handle) {
             await hsWriteHandle(handle, bytes);
             hsDisk.handles[name] = handle;
+            await hsRecentAdd(name, handle);
             hsShowMessage(`Saved ${handle.name || name + ".hyper"} on your computer.`, false);
         } else {
             hsDownload(bytes, `${name}.hyper`);
@@ -1613,6 +1666,141 @@ function hsSetupSaving() {
             event.preventDefault();
             event.returnValue = "";
         }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Browser storage on this computer (IndexedDB), never the server:
+// - "recent": file handles of workbooks opened/saved here (names + where they are, no data)
+// - "stash": open workbooks kept for a moment while you visit Market Data and come back;
+//   deleted as soon as they are restored.
+// ---------------------------------------------------------------------------
+
+const HS_RECENT_MAX = 10;
+
+function hsIdb() {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open("hypersheet", 1);
+        request.onupgradeneeded = () => {
+            const db = request.result;
+            if (!db.objectStoreNames.contains("recent")) db.createObjectStore("recent", { keyPath: "name" });
+            if (!db.objectStoreNames.contains("stash")) db.createObjectStore("stash", { keyPath: "name" });
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+}
+
+async function hsIdbRun(storeName, mode, work) {
+    const db = await hsIdb();
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, mode);
+        const request = work(tx.objectStore(storeName));
+        let result;
+        if (request) request.onsuccess = () => { result = request.result; };
+        tx.oncomplete = () => { db.close(); resolve(result); };
+        tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+    });
+}
+
+async function hsRecentList() {
+    if (!window.indexedDB || !window.showOpenFilePicker) return [];
+    try {
+        const all = (await hsIdbRun("recent", "readonly", store => store.getAll())) || [];
+        return all.sort((a, b) => b.opened - a.opened).slice(0, HS_RECENT_MAX);
+    } catch (error) {
+        console.warn("Recent list unavailable", error);
+        return [];
+    }
+}
+
+async function hsRecentAdd(name, handle) {
+    if (!window.indexedDB || !handle) return;
+    try {
+        await hsIdbRun("recent", "readwrite", store => store.put({ name, fileName: handle.name, handle, opened: Date.now() }));
+        const all = (await hsIdbRun("recent", "readonly", store => store.getAll())) || [];
+        const old = all.sort((a, b) => b.opened - a.opened).slice(HS_RECENT_MAX);
+        if (old.length) await hsIdbRun("recent", "readwrite", store => { old.forEach(r => store.delete(r.name)); });
+    } catch (error) {
+        console.warn("Could not update the recent list", error);
+    }
+}
+
+async function hsRecentRemove(name) {
+    try {
+        await hsIdbRun("recent", "readwrite", store => store.delete(name));
+    } catch (error) {
+        console.warn(error);
+    }
+}
+
+// Leaving for Market Data: keep the open workbooks (with unsaved changes) in this browser.
+async function hsStashAndGo(url) {
+    try {
+        await hsSaveLayoutNow();
+        for (let i = 0; i < 50 && hsSave.pending > 0; i++) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        const items = [];
+        for (const f of hsState.files || []) {
+            items.push({
+                name: f.name,
+                bytes: await window.hsBackend.getWorkbook(f.name),
+                dirty: hsDisk.dirty.has(f.name),
+                handle: hsDisk.handles[f.name] || null,
+                current: f.name === hsState.file,
+            });
+        }
+        await hsIdbRun("stash", "readwrite", store => {
+            store.clear();
+            items.forEach(item => store.put(item));
+        });
+        hsDisk.dirty.clear(); // kept in the stash, so no "unsaved changes" warning
+    } catch (error) {
+        console.error(error);
+        if (!confirm(`Could not keep your open workbooks while you leave (${error.message || error}). Leave anyway? Unsaved changes will be lost.`)) {
+            return;
+        }
+        hsDisk.dirty.clear();
+    }
+    window.location.href = url;
+}
+
+// Coming back: put the kept workbooks back and forget the stash. Returns the workbook to show.
+async function hsRestoreStash() {
+    if (!window.indexedDB || !window.hsBackend) return null;
+    let items = [];
+    try {
+        items = (await hsIdbRun("stash", "readonly", store => store.getAll())) || [];
+    } catch (error) {
+        return null;
+    }
+    if (!items.length) return null;
+    let current = null;
+    try {
+        for (const item of items) {
+            await window.hsBackend.putWorkbook(item.name, item.bytes);
+            if (item.handle) hsDisk.handles[item.name] = item.handle;
+            if (item.dirty) hsDisk.dirty.add(item.name);
+            if (item.current) current = item.name;
+        }
+    } catch (error) {
+        hsShowMessage(`Could not bring back your open workbooks: ${error.message || error}`, true);
+    }
+    try {
+        await hsIdbRun("stash", "readwrite", store => store.clear());
+    } catch (error) {
+        console.warn(error);
+    }
+    return current || items[0].name;
+}
+
+function hsSetupMarketLinks() {
+    document.addEventListener("click", event => {
+        const link = event.target.closest && event.target.closest('a[href="/market-network"]');
+        if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
+        event.preventDefault();
+        hsStashAndGo(link.getAttribute("href"));
     });
 }
 
@@ -1964,7 +2152,7 @@ function hsRunAction(action) {
     } else if (verb === "source") {
         // Data Source: Excel / CSV, SQL Server, Market Data
         if (kind === "market") {
-            window.location.href = "/market-network";
+            hsStashAndGo("/market-network");
             return;
         }
         const target = { file: "#importExcelButton", sql: "#importSqlButton" }[kind];
