@@ -596,6 +596,7 @@ th {
     font-size: 12px;
     color: #8b97a6;
     margin: 4px 2px 8px;
+    white-space: pre-line;
 }
 
 .hs-message.error {

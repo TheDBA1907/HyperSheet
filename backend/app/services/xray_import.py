@@ -43,6 +43,14 @@ def _fmt(n: float) -> str:
     return f"{n:,.0f}".replace(",", ".") if float(n).is_integer() else f"{n:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def _capitalize(name: str) -> str:
+    """İlk harfi büyütür, gerisine dokunmaz. Türkçe: i -> İ, ı -> I."""
+    if not name:
+        return name
+    first = {"i": "İ", "ı": "I"}.get(name[0], name[0].upper())
+    return first + name[1:]
+
+
 def translate(text: str, row: int, col: int, row_labels: dict[int, str]) -> str | None:
     """Excel hücre formülünü HyperSheet formülüne çevirir: '=B4-B5' -> 'Gelir - Gider'.
 
@@ -87,7 +95,7 @@ def import_grid(
     model_index: int = 0,
 ) -> dict:
     """Röntgenin bulduğu ızgara modelini yeni bir .hyper dosyasına aktarır."""
-    column_dimension = (column_dimension or "").strip()
+    column_dimension = _capitalize((column_dimension or "").strip())
     if not column_dimension:
         raise XrayImportError("Sütun boyutuna bir ad verin (örnek: Bölge)")
 

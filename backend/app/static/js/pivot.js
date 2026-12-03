@@ -2051,9 +2051,8 @@ async function hsCommitXray(box, overwrite) {
         await hsRefreshFileList(body.file);
         await hsOpenFile(body.file);
         const formulas = Object.entries(body.formulas).map(([k, v]) => `${k} = ${v}`).join(", ");
-        const parts = [`${body.cells} hücre aktarıldı`];
-        if (formulas) parts.push(`formüller: ${formulas}`);
-        hsShowMessage([parts.join(" · "), ...body.notes].join(" · "), false);
+        const head = `${body.cells} hücre aktarıldı` + (formulas ? ` · formüller: ${formulas}` : "");
+        hsShowMessage([head, ...body.notes.map(n => `• ${n}`)].join("\n"), false);
     } catch (error) {
         errorBox.textContent = error.message;
     } finally {

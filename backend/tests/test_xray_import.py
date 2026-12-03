@@ -46,6 +46,15 @@ def test_column_dimension_name_required(tmp_path):
         xray_import.import_grid(src, tmp_path / "y.hyper", "Ay")      # Ay boyutuyla ayni ad
 
 
+def test_column_dimension_capitalized(tmp_path):
+    src = save(messy_workbook(), tmp_path / "b.xlsx")
+    r = xray_import.import_grid(src, tmp_path / "b.hyper", "bölge")
+    assert r["dimensions"] == ["Ay", "Bölge", "Kalem"]
+    assert xray_import._capitalize("il") == "İl"
+    assert xray_import._capitalize("ırmak") == "Irmak"
+    assert xray_import._capitalize("Şube") == "Şube"
+
+
 def test_translate():
     labels = {4: "Gelir", 5: "Gider", 6: "Kâr", 7: "Kâr Marjı"}
     assert xray_import.translate("=B4-B5", 6, 2, labels) == "Gelir - Gider"
