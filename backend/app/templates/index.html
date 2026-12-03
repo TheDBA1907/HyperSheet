@@ -228,14 +228,14 @@
     <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="sqlTitle">
         <h2 id="sqlTitle">Import from SQL Server</h2>
         <div class="sql-fields">
-            <label>Server <input id="sqlServer" type="text" placeholder="192.168.1.108" autocomplete="off"></label>
+            <label>Server <input id="sqlServer" type="text" placeholder="e.g. 192.168.1.108" autocomplete="off"></label>
             <label>Port <input id="sqlPort" type="number" value="1433" min="1" max="65535"></label>
-            <label>Database <input id="sqlDatabase" type="text" placeholder="AdventureWorksDW2025" autocomplete="off"></label>
+            <label>Database <input id="sqlDatabase" type="text" placeholder="e.g. AdventureWorksDW2025" autocomplete="off"></label>
             <label>User <input id="sqlUser" type="text" autocomplete="off"></label>
             <label>Password <input id="sqlPassword" type="password" autocomplete="new-password"></label>
         </div>
         <label class="sql-query-label">Query (SELECT only)
-            <textarea id="sqlQuery" rows="12" spellcheck="false" placeholder="SELECT ..."></textarea>
+            <textarea id="sqlQuery" rows="12" spellcheck="false" placeholder="e.g. SELECT Region, SUM(Sales) AS Sales FROM ... GROUP BY Region"></textarea>
         </label>
         <p class="hint">Şifre kaydedilmez. Sorgu tek seferlik çalışır, sonuç bir sonraki ekranda Dimension / Measure olarak işaretlenir. Yalnızca okuma yetkili bir kullanıcı kullanın.</p>
         <p id="sqlError" class="import-error"></p>
