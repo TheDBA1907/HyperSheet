@@ -1537,3 +1537,28 @@ body {
 .menu-heading:first-child {
     padding-top: 4px;
 }
+
+/* HyperSheet runs in the browser: start-up banner, unsaved state */
+.engine-banner {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 3000;
+    padding: 9px 16px;
+    background: #1b232d;
+    border: 1px solid #14b8a6;
+    border-radius: 8px;
+    color: #e5e7eb;
+    font-size: 13px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.engine-banner.error {
+    border-color: #f87171;
+    color: #fecaca;
+}
+
+.save-status.unsaved {
+    color: #fbbf24;
+}

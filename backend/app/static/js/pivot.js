@@ -123,6 +123,7 @@ async function hsRefreshFileList(selectName) {
     } catch (error) {
         hsShowMessage(`Could not list files: ${error.message}`, true);
     }
+    hsState.files = files;
     select.innerHTML = '<option value="">— choose a workbook —</option>' +
         files.map(f => `<option value="${hsEscape(f.name)}">${hsEscape(f.name)}</option>`).join("");
     if (selectName) {
@@ -1402,23 +1403,29 @@ function hsShowSaveStatus() {
     if (!el) {
         return;
     }
-    el.classList.remove("saved", "saving", "error");
+    el.classList.remove("saved", "saving", "error", "unsaved");
     if (!hsState.file) {
         el.textContent = "";
     } else if (hsSave.pending > 0 || hsSave.layoutTimer) {
-        el.textContent = "Saving…";
+        el.textContent = "Working…";
         el.classList.add("saving");
     } else if (hsSave.failed) {
-        el.textContent = "Not saved";
+        el.textContent = "Change not applied";
         el.classList.add("error");
+    } else if (hsDisk.dirty.has(hsState.file)) {
+        el.textContent = "● Unsaved changes";
+        el.classList.add("unsaved");
     } else {
-        el.textContent = "All changes saved ✓";
+        el.textContent = "Saved on your computer ✓";
         el.classList.add("saved");
     }
 }
 
 function hsSaveStarted() {
     hsSave.pending += 1;
+    if (hsState.file) {
+        hsDisk.dirty.add(hsState.file);
+    }
     hsShowSaveStatus();
 }
 
@@ -1458,38 +1465,151 @@ function hsScheduleLayoutSave() {
     hsShowSaveStatus();
 }
 
-async function hsSaveAll() {
+// ---------------------------------------------------------------------------
+// File → Open / Save / Save as: workbooks live on the user's own computer.
+// HyperSheet runs in this browser (browser-backend.js); nothing is sent to a server.
+// Overwriting the picked file needs Chrome / Edge (File System Access); elsewhere Save downloads.
+// ---------------------------------------------------------------------------
+
+const hsDisk = { handles: {}, dirty: new Set() };
+const HS_FILE_TYPES = [{ description: "HyperSheet workbook", accept: { "application/octet-stream": [".hyper"] } }];
+
+function hsSafeName(fileName) {
+    const stem = fileName.replace(/\.hyper$/i, "").replace(/[^\p{L}\p{N}_\- .()]/gu, "_").trim();
+    return (stem.startsWith(".") ? "_" + stem : stem).slice(0, 100) || "Workbook";
+}
+
+async function hsPickFileToOpen() {
+    if (window.showOpenFilePicker) {
+        const [handle] = await window.showOpenFilePicker({ types: HS_FILE_TYPES });
+        return { handle, file: await handle.getFile() };
+    }
+    return new Promise((resolve, reject) => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = ".hyper";
+        input.onchange = () => (input.files[0] ? resolve({ handle: null, file: input.files[0] }) : reject(new DOMException("", "AbortError")));
+        input.click();
+    });
+}
+
+async function hsOpenFromDisk() {
+    let picked;
+    try {
+        picked = await hsPickFileToOpen();
+    } catch (error) {
+        if (error.name !== "AbortError") hsShowMessage(`Could not open: ${error.message}`, true);
+        return;
+    }
+    const name = hsSafeName(picked.file.name);
+    if (hsDisk.dirty.has(name) && !confirm(`"${name}" is already open with unsaved changes. Replace it with the file from disk?`)) {
+        return;
+    }
+    hsShowMessage(`Opening ${picked.file.name}…`, false);
+    try {
+        const bytes = new Uint8Array(await picked.file.arrayBuffer());
+        await window.hsBackend.putWorkbook(name, bytes);
+        if (picked.handle) hsDisk.handles[name] = picked.handle; else delete hsDisk.handles[name];
+        hsDisk.dirty.delete(name);
+        await hsRefreshFileList(name);
+        await hsOpenFile(name);
+        hsShowMessage(picked.handle
+            ? `Opened ${picked.file.name} from your computer.`
+            : `Opened ${picked.file.name}. This browser cannot write files back: Save will download a copy.`, false);
+    } catch (error) {
+        const text = String(error.message || error);
+        hsShowMessage(text.includes("version")
+            ? `${picked.file.name} was saved by a newer HyperSheet engine and cannot be opened here yet.`
+            : `Could not open ${picked.file.name}: ${text}`, true);
+    }
+}
+
+async function hsWriteHandle(handle, bytes) {
+    if (handle.queryPermission && (await handle.queryPermission({ mode: "readwrite" })) !== "granted") {
+        if ((await handle.requestPermission({ mode: "readwrite" })) !== "granted") {
+            throw new Error("Permission to write the file was not given");
+        }
+    }
+    const writable = await handle.createWritable();
+    await writable.write(bytes);
+    await writable.close();
+}
+
+function hsDownload(bytes, fileName) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+async function hsSaveToDisk(asNew) {
     if (!hsState.file) {
-        hsShowMessage("Open or import a file first. The blank sheet cannot be saved yet.", true);
+        hsShowMessage("Open or import a workbook first.", true);
         return;
     }
     await hsSaveLayoutNow();
-    // wait for writes still on their way
     for (let i = 0; i < 50 && hsSave.pending > 0; i++) {
         await new Promise(resolve => setTimeout(resolve, 100));
     }
-    hsShowSaveStatus();
-    if (hsSave.failed) {
-        hsShowMessage("Some changes could not be saved. Check the message above and try again.", true);
-    } else {
-        hsShowMessage(`Saved: ${hsState.file}. Changes are also saved automatically as you work.`, false);
+    let name = hsState.file;
+    try {
+        let handle = asNew ? null : hsDisk.handles[name];
+        if (!handle && window.showSaveFilePicker) {
+            handle = await window.showSaveFilePicker({ suggestedName: `${name}.hyper`, types: HS_FILE_TYPES });
+        }
+        if (handle && handle.name) {
+            const wanted = hsSafeName(handle.name);
+            if (wanted !== name && !(hsState.files || []).some(f => f.name === wanted)) {
+                name = await window.hsBackend.renameWorkbook(name, wanted);
+                hsDisk.dirty.delete(hsState.file);
+                delete hsDisk.handles[hsState.file];
+                hsState.file = name;
+                await hsRefreshFileList(name);
+                if (typeof setPageTitle === "function") setPageTitle(name);
+            }
+        }
+        const bytes = await window.hsBackend.getWorkbook(name);
+        if (handle) {
+            await hsWriteHandle(handle, bytes);
+            hsDisk.handles[name] = handle;
+            hsShowMessage(`Saved ${handle.name || name + ".hyper"} on your computer.`, false);
+        } else {
+            hsDownload(bytes, `${name}.hyper`);
+            hsShowMessage(`Downloaded ${name}.hyper (this browser cannot overwrite files: use Chrome or Edge to save in place).`, false);
+        }
+        hsDisk.dirty.delete(name);
+    } catch (error) {
+        if (error.name === "AbortError") return;
+        hsShowMessage(`Could not save: ${error.message || error}`, true);
     }
+    hsShowSaveStatus();
+}
+
+async function hsSaveAll() {
+    return hsSaveToDisk(false);
 }
 
 function hsSetupSaving() {
     const button = document.querySelector("#saveButton");
     if (button) {
-        button.addEventListener("click", hsSaveAll);
+        button.addEventListener("click", () => hsSaveToDisk(false));
     }
     document.addEventListener("keydown", event => {
-        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        const ctrl = event.ctrlKey || event.metaKey;
+        if (ctrl && event.key.toLowerCase() === "s") {
             event.preventDefault(); // not the browser's "save page" dialog
-            hsSaveAll();
+            hsSaveToDisk(event.shiftKey);
+        }
+        if (ctrl && !event.shiftKey && event.key.toLowerCase() === "o") {
+            event.preventDefault();
+            hsOpenFromDisk();
         }
     });
     window.addEventListener("beforeunload", event => {
-        if (hsSave.pending > 0 || hsSave.layoutTimer) {
-            hsSaveLayoutNow();
+        if (hsDisk.dirty.size > 0 || hsSave.pending > 0) {
             event.preventDefault();
             event.returnValue = "";
         }
@@ -1826,7 +1946,11 @@ function hsCloseMenus() {
 function hsRunAction(action) {
     hsCloseMenus();
     const [verb, kind] = action.split("-");
-    if (verb === "file") {
+    if (verb === "file" && kind === "open") {
+        hsOpenFromDisk();
+    } else if (verb === "file" && (kind === "save" || kind === "saveas")) {
+        hsSaveToDisk(kind === "saveas");
+    } else if (verb === "file") {
         // File menu: same as the buttons (Import Data File, Save, Export Excel)
         const target = { import: "#importExcelButton", sql: "#importSqlButton", save: "#saveButton", export: "#exportExcelButton" }[kind];
         const button = target && document.querySelector(target);
@@ -2150,6 +2274,8 @@ async function hsCommitXray(box, overwrite) {
         }
         document.querySelector("#xrayModal").hidden = true;
         hsCloseImport();
+        hsDisk.dirty.add(body.file);
+        delete hsDisk.handles[body.file];
         await hsRefreshFileList(body.file);
         await hsOpenFile(body.file);
         const formulas = Object.entries(body.formulas).map(([k, v]) => `${k} = ${v}`).join(", ");
@@ -2273,6 +2399,8 @@ async function hsCommitImport(event, overwrite) {
             throw new Error(body.detail || `HTTP ${response.status}`);
         }
         hsCloseImport();
+        hsDisk.dirty.add(body.file);
+        delete hsDisk.handles[body.file];
         await hsRefreshFileList(body.file);
         await hsOpenFile(body.file);
         const skipped = body.skipped_text_values

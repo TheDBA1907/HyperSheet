@@ -25,7 +25,6 @@
     <nav class="main-menu">
         <a href="/" class="active">Spreadsheet</a>
         <a href="/market-network">Market Data</a>
-        <a href="/local">Local (preview)</a>
     </nav>
     </div>
 
@@ -36,7 +35,7 @@
     <div class="actions">
         <span class="not-ready">↶ ↷</span>
         <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
-        <button id="saveButton" class="btn save-button" type="button" title="Save (Ctrl+S). Changes are also saved automatically.">💾 Save</button>
+        <button id="saveButton" class="btn save-button" type="button" title="Save to the file on your computer (Ctrl+S)">💾 Save</button>
         <span class="not-ready">🔗 Share &nbsp; 👤</span>
     </div>
 </div>
@@ -46,7 +45,11 @@
     <div class="menu-item">
         <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false">File</button>
         <div class="menu-dropdown" role="menu" hidden>
-            <button type="button" role="menuitem" data-action="file-save" data-mirror="saveButton">Save <kbd>Ctrl S</kbd></button>
+            <button type="button" role="menuitem" data-action="file-open">Open… <kbd>Ctrl O</kbd></button>
+            <div class="menu-separator" role="separator"></div>
+            <button type="button" role="menuitem" data-action="file-save" data-mirror="exportExcelButton">Save <kbd>Ctrl S</kbd></button>
+            <button type="button" role="menuitem" data-action="file-saveas" data-mirror="exportExcelButton">Save as…</button>
+            <div class="menu-separator" role="separator"></div>
             <button type="button" role="menuitem" data-action="file-export" data-mirror="exportExcelButton">Export Excel</button>
         </div>
     </div>
@@ -73,7 +76,7 @@
             <button type="button" role="menuitem" disabled title="Coming soon">Parquet file <kbd>soon</kbd></button>
             <button type="button" role="menuitem" disabled title="Coming soon">JSON file <kbd>soon</kbd></button>
             <div class="menu-heading">Databases</div>
-            <button type="button" role="menuitem" data-action="source-sql">SQL Server…</button>
+            <button type="button" role="menuitem" disabled title="Not available in the browser yet: your data must not go to a server">SQL Server <kbd>soon</kbd></button>
             <button type="button" role="menuitem" disabled title="Coming soon">Oracle Database <kbd>soon</kbd></button>
             <button type="button" role="menuitem" disabled title="Coming soon">PostgreSQL <kbd>soon</kbd></button>
             <button type="button" role="menuitem" disabled title="Coming soon">MySQL / MariaDB <kbd>soon</kbd></button>
@@ -111,7 +114,7 @@
                 <button type="button" role="menuitem" disabled title="Coming soon">Parquet file <kbd>soon</kbd></button>
                 <button type="button" role="menuitem" disabled title="Coming soon">JSON file <kbd>soon</kbd></button>
                 <div class="menu-heading">Databases</div>
-                <button type="button" role="menuitem" data-action="source-sql">SQL Server…</button>
+                <button type="button" role="menuitem" disabled title="Not available in the browser yet: your data must not go to a server">SQL Server <kbd>soon</kbd></button>
                 <button type="button" role="menuitem" disabled title="Coming soon">Oracle Database <kbd>soon</kbd></button>
                 <button type="button" role="menuitem" disabled title="Coming soon">PostgreSQL <kbd>soon</kbd></button>
                 <button type="button" role="menuitem" disabled title="Coming soon">MySQL / MariaDB <kbd>soon</kbd></button>
@@ -336,6 +339,8 @@
     </div>
 </div>
 
+<!-- HyperSheet runs in this browser: data never goes to the server (must load before the other scripts) -->
+<script src="{{ asset('js/browser-backend.js') }}"></script>
 <script src="{{ asset('js/hypersheet.js') }}"></script>
 <script src="{{ asset('js/pivot.js') }}"></script>
 

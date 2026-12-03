@@ -40,3 +40,6 @@ dist/
 
 # HyperSheet data files (user data, never commit)
 backend/workbooks/
+
+# Pyodide (Python in the browser): downloaded with  python -m app.tools.fetch_pyodide
+backend/app/static/pyodide/

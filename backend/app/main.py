@@ -1,7 +1,10 @@
+import io
+import mimetypes
+import zipfile
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.encoders import jsonable_encoder
@@ -13,6 +16,10 @@ from app.api.v1.market import router as market_router
 
 
 app = FastAPI(title="HyperSheet")
+
+# Pyodide dosyalari dogru turle sunulsun (tarayici .mjs / .wasm icin bunu ister)
+mimetypes.add_type("text/javascript", ".mjs")
+mimetypes.add_type("application/wasm", ".wasm")
 
 # Static files
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
@@ -63,10 +70,28 @@ async def market_network(request: Request):
     )
 
 
-@app.get("/local")
-async def local_workbook(request: Request):
-    """Local (preview): the workbook is opened and calculated in the browser, never sent here."""
-    return templates.TemplateResponse(request=request, name="local.html", context={})
+# Tarayicida calisan arka ucun Python kodu (kullanici verisi degil, uygulamanin kendisi)
+BROWSER_CODE = [
+    "app/api/v1/hyper.py",
+    "app/services/excel_xray.py", "app/services/export_service.py", "app/services/import_service.py",
+    "app/services/xray_import.py", "app/services/sql_source.py", "app/services/market_feed.py",
+    "app/storage/hyperfile.py", "app/storage/formula.py",
+    "app/browser/runtime.py",
+]
+BROWSER_PACKAGES = ["app", "app/api", "app/api/v1", "app/services", "app/storage", "app/browser"]
+
+
+@app.get("/browser/app.zip")
+def browser_code():
+    """HyperSheet'in tarayicida calisan Python kodu, tek zip."""
+    root = Path(__file__).resolve().parents[1]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for pkg in BROWSER_PACKAGES:
+            z.writestr(f"{pkg}/__init__.py", "")
+        for rel in BROWSER_CODE:
+            z.write(root / rel, rel)
+    return Response(content=buf.getvalue(), media_type="application/zip", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")
