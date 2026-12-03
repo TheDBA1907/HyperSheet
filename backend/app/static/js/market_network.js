@@ -620,28 +620,13 @@
         const today = new Date().toISOString().slice(0, 10);
         const name = window.prompt(t("askName"), t("tabMarket") + " " + today);
         if (!name || !name.trim()) return;
-        const send = function (overwrite) {
-            return fetch("/api/v1/market/to-sheet", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ codes: codes, name: name.trim(), lang: state.lang, overwrite: overwrite }),
-            });
-        };
-        toSheetBtn.disabled = true;
+        // The workbook is made in the browser on the Spreadsheet page, not on the server
+        // (user data never goes to the server): hand the request over and go there.
         try {
-            let res = await send(false);
-            if (res.status === 409) {
-                if (!window.confirm(t("fileExists"))) return;
-                res = await send(true);
-            }
-            const data = await res.json().catch(function () { return {}; });
-            if (!res.ok) throw new Error(data.detail || ("HTTP " + res.status));
-            window.location.href = "/?file=" + encodeURIComponent(data.name);
+            window.sessionStorage.setItem("hs-market-sheet", JSON.stringify({ codes: codes, name: name.trim(), lang: state.lang }));
+            window.location.href = "/";
         } catch (err) {
-            renderStatus(err.message);
             statusEl.textContent = t("toSheetError") + ": " + err.message;
-        } finally {
-            toSheetBtn.disabled = false;
         }
     }
 

@@ -41,20 +41,67 @@ document.addEventListener("DOMContentLoaded", function () {
     hsSetupExport();
     hsSetupMenus();
     // /?file=Name opens that file (used by Market Data → Copy to sheet)
-    const wanted = new URLSearchParams(window.location.search).get("file");
     hsSetupMarketLinks();
-    (wanted ? Promise.resolve(null) : hsRestoreStash()).then(restored => {
-        hsRefreshFileList(wanted || restored || undefined).then(() => {
-            if (wanted) {
-                window.history.replaceState(null, "", window.location.pathname);
-                hsOpenFile(wanted);
-            } else if (restored) {
-                hsOpenFile(restored);
-                hsShowSaveStatus();
-            }
-        });
-    });
+    hsStartup();
 });
+
+// Page start: bring back workbooks kept while visiting Market Data, then make the sheet
+// Market Data → Copy to sheet asked for (in this browser), then show the right workbook.
+async function hsStartup() {
+    if (window.location.search) {
+        window.history.replaceState(null, "", window.location.pathname);   // old /?file= links
+    }
+    let show = await hsRestoreStash();
+    let copied = null;
+    let request = null;
+    try {
+        request = JSON.parse(window.sessionStorage.getItem("hs-market-sheet") || "null");
+        window.sessionStorage.removeItem("hs-market-sheet");
+    } catch (error) {
+        request = null;
+    }
+    if (request) {
+        try {
+            copied = await hsMarketToSheet(request);
+            show = copied || show;
+        } catch (error) {
+            hsShowMessage(`Could not copy market data: ${error.message || error}`, true);
+        }
+    }
+    await hsRefreshFileList(show || undefined);
+    if (show) {
+        await hsOpenFile(show);
+        hsShowSaveStatus();
+    }
+    if (copied) {
+        hsShowMessage(`Market data copied to "${copied}". It is only in this browser until you save it (Ctrl+S).`, false);
+    }
+}
+
+async function hsMarketToSheet(request) {
+    hsShowMessage("Copying market data to a new workbook…", false);
+    await window.hsBackend.loadMarketQuotes(request.codes || []);
+    const send = overwrite => fetch("/api/v1/market/to-sheet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...request, overwrite }),
+    });
+    let response = await send(false);
+    if (response.status === 409) {
+        if (!confirm(`A workbook named "${request.name}" is already open. Replace it?`)) {
+            hsShowMessage("", false);
+            return null;
+        }
+        response = await send(true);
+    }
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        throw new Error(body.detail || `HTTP ${response.status}`);
+    }
+    hsDisk.dirty.add(body.name);
+    delete hsDisk.handles[body.name];
+    return body.name;
+}
 
 // ---------------------------------------------------------------------------
 // Helpers

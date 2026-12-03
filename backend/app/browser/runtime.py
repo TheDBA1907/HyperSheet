@@ -72,21 +72,19 @@ def start() -> str:
     WORKBOOKS.mkdir(parents=True, exist_ok=True)
     UPLOADS.mkdir(parents=True, exist_ok=True)
     _patch_threadpool()
-    from fastapi import FastAPI
-
     import app.api.v1.hyper as hyper_api
+    from app.local_app import create_local_app
     _patch_market()
     _patch_sql()
     hyper_api.WORKBOOKS_DIR = WORKBOOKS
     hyper_api.UPLOADS_DIR = UPLOADS
-    _app = FastAPI(title="HyperSheet (browser)")
-    _app.include_router(hyper_api.router, prefix="/api/v1")
+    _app = create_local_app()
     import duckdb
     return f"Python {sys.version.split()[0]}, DuckDB {duckdb.__version__}"
 
 
 def set_market_quotes(quotes: dict) -> int:
-    _market_quotes.clear()
+    """Add / refresh market values (from the server; not user data)."""
     _market_quotes.update({k: v for k, v in quotes.items() if isinstance(v, dict)})
     return len(_market_quotes)
 

@@ -7,6 +7,7 @@
 
 (function () {
     const API = "/api/v1/hyper";
+    const LOCAL_PATHS = [API, "/api/v1/market/to-sheet"];   // answered here, never by the server
     const PYODIDE_BASE = "/static/pyodide/";
     const realFetch = window.fetch.bind(window);
     let rt = null;
@@ -32,7 +33,7 @@
     function isLocal(url) {
         try {
             const u = new URL(url, window.location.href);
-            return u.origin === window.location.origin && u.pathname.startsWith(API);
+            return u.origin === window.location.origin && LOCAL_PATHS.some(p => u.pathname.startsWith(p));
         } catch (error) {
             return false;
         }
@@ -63,9 +64,9 @@
         readyResolve();
     }
 
-    async function loadMarketQuotes() {
+    async function loadMarketQuotes(wanted) {
         try {
-            const codes = rt.formula_codes().toJs();
+            const codes = wanted || rt.formula_codes().toJs();
             if (!codes.length) return;
             const r = await realFetch(`/api/v1/market/quotes?codes=${encodeURIComponent(codes.slice(0, 200).join(","))}`);
             if (!r.ok) return;
@@ -121,6 +122,10 @@
         async dropWorkbook(name) {
             await ready;
             rt.drop_workbook(name);
+        },
+        async loadMarketQuotes(codes) {
+            await ready;
+            await loadMarketQuotes(codes);
         },
     };
 

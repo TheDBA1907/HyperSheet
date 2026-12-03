@@ -5,7 +5,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.api.v1.hyper as hyper_api
-from app.main import app
+from app.local_app import create_local_app
+
+app = create_local_app()
 from app.services import xray_import
 from app.storage.hyperfile import HyperFile
 from tests.test_excel_xray import AYLAR, BOLGELER, messy_workbook, save

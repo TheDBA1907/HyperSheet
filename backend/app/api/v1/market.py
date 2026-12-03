@@ -8,7 +8,10 @@ from app.api.v1 import hyper as hyper_api
 from app.services import market_feed
 from app.storage.hyperfile import HyperFile, HyperFileError
 
+# Server: market data only (not user data).
 router = APIRouter(prefix="/market", tags=["market"])
+# Browser only (app/local_app.py): makes a workbook, so it never runs on the server.
+local_router = APIRouter(prefix="/market", tags=["market"])
 
 MAX_SHEET_CODES = 200
 
@@ -42,7 +45,7 @@ class ToSheetRequest(BaseModel):
     overwrite: bool = False
 
 
-@router.post("/to-sheet")
+@local_router.post("/to-sheet")
 def market_to_sheet(req: ToSheetRequest):
     """Copy the selected instruments into a new HyperSheet file: Instrument × Measure.
 

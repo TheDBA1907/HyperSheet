@@ -6,7 +6,9 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 import app.api.v1.hyper as hyper_api
-from app.main import app
+from app.local_app import create_local_app
+
+app = create_local_app()
 from app.services import excel_xray
 
 AYLAR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",

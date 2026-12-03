@@ -20,3 +20,26 @@ def test_browser_code_zip():
 def test_runtime_imports_without_pyodide():
     from app.browser import runtime
     assert runtime.WORKBOOKS.as_posix() == "/hs/workbooks"
+
+
+
+def test_server_never_takes_user_data():
+    """Veri sunucuya hic gelmez: sunucuda kitap / ice aktarma / disa aktarma kapisi yok."""
+    client = TestClient(app)
+    assert client.get("/api/v1/hyper/files").status_code == 404
+    assert client.post("/api/v1/hyper/import/preview", files={"file": ("a.csv", b"x;y\n1;2\n")}).status_code == 404
+    assert client.post("/api/v1/hyper/import/commit", json={}).status_code == 404
+    assert client.post("/api/v1/excel/upload", files={"file": ("a.xlsx", b"x")}).status_code == 404
+    assert client.post("/api/v1/market/to-sheet", json={"codes": ["USDTRY"], "name": "x"}).status_code in (404, 405)
+    # piyasa verisi (kullanici verisi degil) ve uygulamanin kendisi sunucuda
+    assert client.get("/api/v1/market/catalog").status_code == 200
+    assert client.get("/browser/app.zip").status_code == 200
+
+
+def test_local_app_has_user_data_routes(tmp_path, monkeypatch):
+    from app.api.v1 import hyper as hyper_api
+    from app.local_app import create_local_app
+    monkeypatch.setattr(hyper_api, "WORKBOOKS_DIR", tmp_path)
+    client = TestClient(create_local_app())
+    assert client.get("/api/v1/hyper/files").status_code == 200
+    assert client.post("/api/v1/market/to-sheet", json={"codes": [], "name": "x"}).status_code == 400

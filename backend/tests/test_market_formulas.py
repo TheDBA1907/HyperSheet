@@ -4,7 +4,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.api.v1.hyper as hyper_api
-from app.main import app
+from app.local_app import create_local_app
+
+app = create_local_app()
 from app.services import market_feed as mf
 from app.storage import formula as fx
 from app.storage.hyperfile import HyperFile, HyperFileError

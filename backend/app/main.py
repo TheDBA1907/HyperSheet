@@ -10,8 +10,6 @@ from fastapi.templating import Jinja2Templates
 from fastapi.encoders import jsonable_encoder
 
 from app.api.v1.system import router as system_router
-from app.api.v1.excel import router as excel_router
-from app.api.v1.hyper import router as hyper_router
 from app.api.v1.market import router as market_router
 
 
@@ -41,10 +39,10 @@ def asset(path: str) -> str:
 
 templates.env.globals["asset"] = asset
 
-# API routers
+# API routers. User data never comes to the server (kararlar/veri-kullanicida-kalir.md):
+# the workbook / import / export endpoints (app/local_app.py) run only in the user's browser.
+# Here: system info and market data (not user data).
 app.include_router(system_router, prefix="/api/v1")
-app.include_router(excel_router, prefix="/api/v1")
-app.include_router(hyper_router, prefix="/api/v1")
 app.include_router(market_router, prefix="/api/v1")
 
 
@@ -72,7 +70,7 @@ async def market_network(request: Request):
 
 # Tarayicida calisan arka ucun Python kodu (kullanici verisi degil, uygulamanin kendisi)
 BROWSER_CODE = [
-    "app/api/v1/hyper.py",
+    "app/local_app.py", "app/api/v1/hyper.py", "app/api/v1/market.py",
     "app/services/excel_xray.py", "app/services/export_service.py", "app/services/import_service.py",
     "app/services/xray_import.py", "app/services/sql_source.py", "app/services/market_feed.py",
     "app/storage/hyperfile.py", "app/storage/formula.py",
