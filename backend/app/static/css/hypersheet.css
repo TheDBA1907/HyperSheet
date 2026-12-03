@@ -1621,3 +1621,9 @@ body {
 .date-chip {
     border-left: 3px solid #4f46e5;
 }
+
+.date-chip.disabled {
+    opacity: 0.45;
+    cursor: default;
+    border-left-color: #334050;
+}

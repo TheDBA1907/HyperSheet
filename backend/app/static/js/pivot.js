@@ -43,6 +43,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // /?file=Name opens that file (used by Market Data → Copy to sheet)
     hsSetupMarketLinks();
     hsSetupWorkbench();
+    hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
     hsStartup();
 });
 
@@ -349,11 +350,27 @@ function hsRenderDimensionList() {
     list.querySelectorAll(".dim-chip").forEach(hsMakeDraggable);
 }
 
+// Always shown: greyed out until a workbook with a date column is open
+function hsRenderDatePanelEmpty(hint) {
+    const panel = document.querySelector("#datePanel");
+    if (!panel) return;
+    panel.innerHTML = `<h3>Date</h3>
+        <div class="date-levels">
+            ${["Year", "Half", "Quarter", "Month", "Week", "Date"].map((lv, i) =>
+                `<div class="dim-chip date-chip disabled" style="margin-left:${i * 8}px"><span class="dim-name">${lv}</span></div>`).join("")}
+        </div>
+        <p class="hint">${hint}</p>`;
+}
+
+const HS_DATE_HINT_NONE = "Open or import a workbook with a date column (for example a sales list) to group it by Year, Half, Quarter, Month, Week and Date.";
+
 function hsRenderDatePanel() {
     const panel = document.querySelector("#datePanel");
     const dateDims = (hsState.model && hsState.model.date_dimensions) || [];
     if (!dateDims.length) {
-        panel.innerHTML = '<h3>Date</h3><p class="hint">No date column in this workbook. A file with dates (for example a sales list) can be grouped by Year, Half, Quarter, Month, Week and Date.</p>';
+        hsRenderDatePanelEmpty(hsState.model
+            ? "This workbook has no date column. A file with dates (for example a sales list) can be grouped by Year, Half, Quarter, Month, Week and Date."
+            : HS_DATE_HINT_NONE);
         return;
     }
     panel.innerHTML = dateDims.map(dd => `
@@ -1970,7 +1987,7 @@ function hsShowBlankGrid(rows, hint) {
     document.querySelector("#hyperFileSelect").value = "";
     document.querySelector("#exportExcelButton").disabled = true;
     document.querySelector("#measureList").innerHTML = "";
-    document.querySelector("#datePanel").innerHTML = "";
+    hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
     document.querySelector("#dimensionList").innerHTML = `<p class="hint">${hint}</p>`;
     gridApi.setGridOption("columnDefs", createGridColumns(createEmptyColumns()));
     gridApi.setGridOption("rowData", rows || createEmptyRows(EMPTY_ROW_COUNT));
