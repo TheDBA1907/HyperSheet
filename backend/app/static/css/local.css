@@ -1,0 +1,131 @@
+/* Local (preview): workbook opened and calculated in the browser */
+.local-page {
+    overflow: auto;
+}
+
+.local-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 20px 4px;
+}
+
+.local-toolbar kbd {
+    font-family: inherit;
+    font-size: 11px;
+    color: #8b97a6;
+    margin-left: 4px;
+}
+
+.local-engine {
+    margin-left: auto;
+    color: #8b97a6;
+    font-size: 12px;
+}
+
+.local-note {
+    margin: 6px 20px 8px;
+    color: #9ca3af;
+    font-size: 12.5px;
+}
+
+.local-page .hs-message {
+    margin: 0 20px 8px;
+}
+
+#localWorkspace {
+    padding: 0 20px 30px;
+}
+
+.local-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    margin: 8px 0;
+    font-size: 12.5px;
+    color: #9ca3af;
+}
+
+.local-controls select {
+    margin-left: 6px;
+    background: #202a35;
+    color: #f3f4f6;
+    border: 1px solid #3b4654;
+    border-radius: 5px;
+    padding: 5px 8px;
+}
+
+.local-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+}
+
+.local-table-wrap {
+    overflow: auto;
+    max-height: calc(100vh - 260px);
+    border: 1px solid #2b3440;
+    border-radius: 6px;
+}
+
+.local-table {
+    border-collapse: collapse;
+    font-size: 13px;
+    min-width: 100%;
+}
+
+.local-table th,
+.local-table td {
+    padding: 5px 10px;
+    border-bottom: 1px solid #222b36;
+    border-right: 1px solid #222b36;
+    white-space: nowrap;
+}
+
+.local-table thead th {
+    position: sticky;
+    top: 0;
+    background: #1d2630;
+    text-align: right;
+}
+
+.local-table thead th:first-child,
+.local-table tbody th {
+    text-align: left;
+    background: #18202a;
+    position: sticky;
+    left: 0;
+}
+
+.local-table td {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    cursor: cell;
+}
+
+.local-table td:hover {
+    background: #1f2935;
+}
+
+.local-table .formula {
+    font-style: italic;
+    color: #a5b4fc;
+}
+
+.local-cell-input {
+    width: 100%;
+    min-width: 80px;
+    box-sizing: border-box;
+    background: #0f141a;
+    color: #fff;
+    border: 1px solid #4f46e5;
+    border-radius: 3px;
+    padding: 2px 4px;
+    text-align: right;
+    font: inherit;
+}
+
+.save-status.dirty {
+    color: #fbbf24;
+}

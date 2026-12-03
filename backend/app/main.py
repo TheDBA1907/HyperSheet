@@ -63,6 +63,12 @@ async def market_network(request: Request):
     )
 
 
+@app.get("/local")
+async def local_workbook(request: Request):
+    """Local (preview): the workbook is opened and calculated in the browser, never sent here."""
+    return templates.TemplateResponse(request=request, name="local.html", context={})
+
+
 @app.get("/health")
 def health():
     return JSONResponse(

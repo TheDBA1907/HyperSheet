@@ -32,6 +32,15 @@ from app.storage import formula as fx
 
 FORMAT_VERSION = "1"
 
+# Tarayicidaki DuckDB (duckdb-wasm) daha eski bir surum; yeni dosyalari onun da okuyabilecegi
+# depolama surumuyle yaz. Bkz. kararlar/veri-kullanicida-kalir.md
+STORAGE_COMPATIBILITY = "v1.5.0"
+
+
+def connect_new(path: str):
+    """Yeni bir DuckDB dosyasi: tarayici surumuyle uyumlu depolama."""
+    return duckdb.connect(path, config={"storage_compatibility_version": STORAGE_COMPATIBILITY})
+
 
 class HyperFileError(Exception):
     """Kullaniciya gosterilebilecek anlasilir hata."""
@@ -55,7 +64,7 @@ class HyperFile:
         path = str(path)
         if Path(path).exists():
             raise HyperFileError(f"Dosya zaten var: {path}")
-        con = duckdb.connect(path)
+        con = connect_new(path)
         con.execute("BEGIN")
         con.execute("CREATE TABLE hs_meta (key VARCHAR, value VARCHAR)")
         con.execute("INSERT INTO hs_meta VALUES ('format_version', ?)", [FORMAT_VERSION])
