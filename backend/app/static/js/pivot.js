@@ -1995,8 +1995,69 @@ async function hsOpenXray() {
             body: JSON.stringify({ upload_id: session.upload_id }),
         });
         body.innerHTML = hsRenderXray(x);
+        body.querySelectorAll(".xray-import").forEach(box => {
+            const input = box.querySelector(".xray-coldim");
+            box.querySelector(".xray-import-btn").addEventListener("click", () => hsCommitXray(box, false));
+            input.addEventListener("keydown", event => {
+                if (event.key === "Enter") hsCommitXray(box, false);
+            });
+        });
     } catch (error) {
         body.innerHTML = `<p class="import-error">${hsEscape(error.message)}</p>`;
+    }
+}
+
+// Röntgenin bulduğu yapıyla içe aktar: Ay × (sütunlar) × Kalem, formüller adlandırılmış formül olur
+async function hsCommitXray(box, overwrite) {
+    const session = hsState.importSession;
+    const errorBox = box.querySelector(".xray-import-error");
+    const button = box.querySelector(".xray-import-btn");
+    const columnDimension = box.querySelector(".xray-coldim").value.trim();
+    const name = document.querySelector("#importName").value.trim();
+    if (!columnDimension) {
+        errorBox.textContent = "Sütunlara bir ad verin (örnek: Bölge).";
+        box.querySelector(".xray-coldim").focus();
+        return;
+    }
+    if (!name) {
+        errorBox.textContent = "Import ekranında dosya adı (Save as) boş.";
+        return;
+    }
+    button.disabled = true;
+    errorBox.textContent = "İçe aktarılıyor…";
+    try {
+        const response = await fetch(`${HS_API}/import/xray/commit`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                upload_id: session.upload_id,
+                name,
+                column_dimension: columnDimension,
+                model: Number(box.dataset.model || 0),
+                overwrite: Boolean(overwrite),
+            }),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (response.status === 409) {
+            errorBox.innerHTML = `${hsEscape(body.detail)}. <button class="link-button xray-overwrite">Üzerine yaz</button>`;
+            errorBox.querySelector(".xray-overwrite").addEventListener("click", () => hsCommitXray(box, true));
+            return;
+        }
+        if (!response.ok) {
+            throw new Error(body.detail || `HTTP ${response.status}`);
+        }
+        document.querySelector("#xrayModal").hidden = true;
+        hsCloseImport();
+        await hsRefreshFileList(body.file);
+        await hsOpenFile(body.file);
+        const formulas = Object.entries(body.formulas).map(([k, v]) => `${k} = ${v}`).join(", ");
+        const parts = [`${body.cells} hücre aktarıldı`];
+        if (formulas) parts.push(`formüller: ${formulas}`);
+        hsShowMessage([parts.join(" · "), ...body.notes].join(" · "), false);
+    } catch (error) {
+        errorBox.textContent = error.message;
+    } finally {
+        button.disabled = false;
     }
 }
 
@@ -2029,6 +2090,11 @@ function hsRenderXray(x) {
                 m.total_sheets.length ? `<li>${list(m.total_sheets)} sayfası: Ay toplamı, HyperSheet kendisi hesaplar.</li>` : "",
             ].join("");
             parts.push(`<p><b>${e(m.name)}</b> tek bir tablo olabilir:</p><ul>${dims}${extra}</ul>`);
+            parts.push(`<div class="xray-import" data-model="${m.index}">
+                <label>Sütunlara ad ver <input class="xray-coldim" type="text" maxlength="60" placeholder="örn. Bölge"></label>
+                <button class="btn primary xray-import-btn" type="button">Bu yapıyla içe aktar</button>
+                <span class="import-error xray-import-error"></span>
+            </div>`);
         } else if (m.kind === "table") {
             parts.push(`<p><b>${e(m.name)}</b> zaten düzgün bir tablo: ${m.rows} satır. Boyutlar: ${list(m.dimensions)}. Ölçüler: ${list(m.measures)}.</p>`);
         } else {

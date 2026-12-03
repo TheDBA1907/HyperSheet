@@ -4,6 +4,7 @@ Uc noktalar (/api/v1/hyper):
   POST /import/preview          Excel yukle (ya da onceki yuklemeyi kullan), rol tahmini al
   POST /import/commit           Onaylanan rollerle .hyper dosyasi olustur
   POST /import/xray             Excel rontgeni: dosya ne hesapliyor, kalibi bozan hucreler
+  POST /import/xray/commit      Rontgenin buldugu yapiyla .hyper olustur
   GET  /files                   .hyper dosyalarini listele
   GET  /files/{name}/model      Boyutlar ve elemanlar
   POST /files/{name}/pivot      Pivot sorgusu
@@ -31,7 +32,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import excel_xray, export_service, import_service, market_feed
+from app.services import excel_xray, export_service, import_service, market_feed, xray_import
 from app.storage.hyperfile import HyperFile, HyperFileError
 
 router = APIRouter(prefix="/hyper", tags=["HyperSheet"])
@@ -143,6 +144,33 @@ def import_xray(req: XrayRequest):
     except Exception as error:   # bozuk / desteklenmeyen dosya: kullaniciya anlasilir mesaj
         raise HTTPException(400, f"Dosya incelenemedi: {error}")
     return {"original_filename": path.name.split("_", 1)[1], **result}
+
+
+class XrayCommitRequest(BaseModel):
+    upload_id: str
+    name: str
+    column_dimension: str
+    model: int = 0
+    overwrite: bool = False
+
+
+@router.post("/import/xray/commit")
+def import_xray_commit(req: XrayCommitRequest):
+    """Rontgenin buldugu yapiyla .hyper olustur (Ay x Bolge x Kalem, adli formuller)."""
+    source = _upload_path(req.upload_id)
+    target = _hyper_path(req.name)
+    WORKBOOKS_DIR.mkdir(exist_ok=True)
+    with _WRITE_LOCK:
+        if target.exists():
+            if not req.overwrite:
+                raise HTTPException(409, f"'{target.stem}' adında bir dosya zaten var")
+            target.unlink()
+        try:
+            stats = xray_import.import_grid(source, target, req.column_dimension, req.model)
+        except HyperFileError as error:
+            raise HTTPException(400, str(error))
+        source.unlink(missing_ok=True)
+        return {"file": target.stem, **stats}
 
 
 class ColumnRole(BaseModel):

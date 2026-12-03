@@ -419,6 +419,7 @@ def analyze(path):
         dims.append(("(sütunlar, adını sen koy)", members_c))
         models.append({
             "unit": gname if len(ms) == 1 else f"{len(ms)} sayfa ({ms[0]}…{ms[-1]})",
+            "sheets": list(ms),
             "dims": dims, "inputs": meas_in, "formulas": meas_f,
             "auto": [g0.col_labels[c] for c in sorted(derived_cols)],
             "totals": [t for t, gn in totals.items() if gn == gname],
@@ -458,14 +459,16 @@ def analyze(path):
 
 def to_dict(a) -> dict:
     models = []
+    grid_index = 0
     for m in a["models"]:
         if "report" in m:
             models.append({"kind": "report", "name": m["unit"], "sources": m["report"]})
         else:
-            models.append({"kind": "grid", "name": m["unit"],
+            models.append({"kind": "grid", "name": m["unit"], "index": grid_index,
                            "dimensions": [{"name": n, "members": ms} for n, ms in m["dims"]],
                            "inputs": m["inputs"], "formulas": m["formulas"],
                            "auto_totals": m["auto"], "total_sheets": m["totals"]})
+            grid_index += 1
     for f in a["flats"].values():
         models.append({"kind": "table", "name": f.name, "rows": f.nrows,
                        "dimensions": f.dims, "measures": f.measures})

@@ -818,6 +818,34 @@ th {
     text-align: right;
 }
 
+.xray-import {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: 4px 0 12px;
+    padding: 10px 12px;
+    border: 1px solid #14b8a6;
+    border-radius: 8px;
+    background: #15232a;
+}
+
+.xray-import input {
+    margin-left: 6px;
+    width: 180px;
+    background: #202a35;
+    color: #f3f4f6;
+    border: 1px solid #3b4654;
+    border-radius: 5px;
+    padding: 6px 8px;
+    font: inherit;
+}
+
+.xray-import .import-error {
+    margin: 0;
+    min-height: 0;
+}
+
 .xray-issues li {
     margin-bottom: 8px;
 }
