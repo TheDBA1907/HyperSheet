@@ -92,4 +92,5 @@ def market_to_sheet(req: ToSheetRequest):
             path.unlink(missing_ok=True)
             raise HTTPException(400, str(error))
         f.close()
+    hyper_api.workbook_registry.touch(path)
     return {"name": path.stem, "instruments": len(instruments), "cells": len(cells)}
