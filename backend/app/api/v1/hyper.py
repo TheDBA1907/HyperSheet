@@ -34,6 +34,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
 from app.services import excel_xray, export_service, import_service, market_feed, sql_source, workbench, xray_import
+from app.storage import datelevels
 from app.storage.hyperfile import HyperFile, HyperFileError
 
 router = APIRouter(prefix="/hyper", tags=["HyperSheet"])
@@ -290,7 +291,9 @@ def file_model(name: str):
         return {
             "name": _hyper_path(name).stem,
             "dimensions": f.dimensions(),
-            "date_dimensions": [{"name": d, "levels": f.date_levels(d)} for d in f.date_dimensions()],
+            "date_dimensions": [{"name": d, "grain": f.date_grain(d), "levels": f.date_levels(d)}
+                                for d in f.date_dimensions()],
+            "calendar_candidates": f.calendar_candidates(),
             "measure_dimension": f.get_meta("measure_dimension"),
             "formulas": f.formulas(),
             "formats": json.loads(f.get_meta("formats") or "{}"),
@@ -300,6 +303,31 @@ def file_model(name: str):
         }
     finally:
         f.close()
+
+
+@router.get("/calendar")
+def calendar():
+    """The built-in calendar (DimDate): every day 1990-01-01 … 2040-12-31; never stored in a file."""
+    return {"start": datelevels.CAL_START.isoformat(), "end": datelevels.CAL_END.isoformat(),
+            "levels": datelevels.calendar_counts()}
+
+
+class CalendarLinkRequest(BaseModel):
+    year: int | None = None
+
+
+@router.post("/files/{name}/dimensions/{dimension}/link-calendar")
+def link_calendar(name: str, dimension: str, req: CalendarLinkRequest):
+    """'Ay' (Ocak … Aralık) + year -> dates on the calendar (day 1 of the month)."""
+    with _WRITE_LOCK:
+        f = _open(name)
+        try:
+            links = f.link_to_calendar(dimension, req.year)
+        except HyperFileError as error:
+            raise HTTPException(400, str(error))
+        finally:
+            f.close()
+    return {"dimension": dimension, "linked": len(links), "links": links}
 
 
 class PivotRequest(BaseModel):

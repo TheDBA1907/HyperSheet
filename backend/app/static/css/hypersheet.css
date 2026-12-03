@@ -1603,7 +1603,7 @@ body {
 
 /* Date panel (right bar, above Measures): Year > Half > Quarter > Month > Week > Date */
 .date-panel {
-    margin-bottom: 14px;
+    margin-top: 18px;
 }
 
 .date-source {
@@ -1626,4 +1626,12 @@ body {
     opacity: 0.45;
     cursor: default;
     border-left-color: #334050;
+}
+
+.date-link {
+    display: block;
+    width: 100%;
+    margin-top: 10px;
+    border-color: #4f46e5;
+    color: #c7d2fe;
 }

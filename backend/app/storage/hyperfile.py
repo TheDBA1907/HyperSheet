@@ -550,10 +550,66 @@ class HyperFile:
                 out.append(name)
         return out
 
-    def date_levels(self, dimension: str) -> list[dict]:
-        """[{level, name, members}] for Year … Week and Date."""
+    def date_grain(self, dimension: str) -> str:
+        """Lowest level of a date dimension: 'Date' (days) or 'Month' (linked month names)."""
+        grains = json.loads(self.get_meta("date_grain") or "{}")
+        return grains.get(dimension, "Date")
+
+    def calendar_candidates(self) -> list[str]:
+        """Dimensions that look like months (Ocak … Aralık) and can be linked to the calendar."""
         out = []
-        for level in datelevels.ALL_LEVELS:
+        for _, name in self._con.execute("SELECT id, name FROM hs_dimensions ORDER BY sort_order").fetchall():
+            ms = self.members(name)
+            if not datelevels.is_date_dimension(ms) and datelevels.is_month_dimension(ms):
+                out.append(name)
+        return out
+
+    def link_to_calendar(self, dimension: str, year: int | None, day: int = 1) -> dict[str, str]:
+        """Month names -> dates on the built-in calendar ('Ocak' + 2026 -> 2026-01-01).
+
+        Members are renamed to the date, kept in date order; the dimension's lowest level
+        becomes Month (Week / Date make no sense for a monthly budget). The saved layout
+        moves from the dimension to its Month level. Returns {old name: date}.
+        """
+        dim_id = self._dim_id(dimension)
+        members = self.members(dimension)
+        try:
+            links = datelevels.month_links(members, year, day)
+        except ValueError as error:
+            raise HyperFileError(str(error))
+        with self._transaction():
+            for old, new in links.items():
+                self._con.execute("UPDATE hs_members SET name = ? WHERE id = ?",
+                                  [new, self._member_id(dim_id, old)])
+            ordered = sorted(self.members(dimension), key=lambda n: (n == datelevels.EMPTY, n))
+            for i, name in enumerate(ordered, start=1):
+                self._con.execute("UPDATE hs_members SET sort_order = ? WHERE id = ?",
+                                  [i, self._member_id(dim_id, name)])
+        grains = json.loads(self.get_meta("date_grain") or "{}")
+        grains[dimension] = "Month"
+        self.set_meta("date_grain", json.dumps(grains, ensure_ascii=False))
+        layout = json.loads(self.get_meta("layout") or "null")
+        if isinstance(layout, dict):
+            month = datelevels.level_name(dimension, "Month")
+            for key in ("rows", "columns", "filterDims"):
+                layout[key] = [month if d == dimension else d for d in layout.get(key, [])]
+            filters = layout.get("filters") or {}
+            if dimension in filters:
+                labels = []
+                for old in filters.pop(dimension):
+                    if old in links:
+                        label = datelevels.key_label(datelevels.parse(links[old]), "Month")[1]
+                        labels.append(label)
+                if labels:
+                    filters[month] = labels
+            layout["filters"] = filters
+            self.set_meta("layout", json.dumps(layout, ensure_ascii=False))
+        return links
+
+    def date_levels(self, dimension: str) -> list[dict]:
+        """[{level, name, members}] for Year … Week and Date (fewer for a monthly dimension)."""
+        out = []
+        for level in datelevels.GRAINS.get(self.date_grain(dimension), datelevels.ALL_LEVELS):
             name = datelevels.level_name(dimension, level)
             out.append({"level": level, "name": name, "members": self.axis_members(name)})
         return out

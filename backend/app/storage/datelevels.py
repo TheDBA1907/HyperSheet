@@ -87,3 +87,113 @@ def level_members(dates: list[tuple[int, str]], level: str):
         labels[key] = label
     ordered = sorted(labels.items(), key=lambda kv: -kv[0])
     return ordered, mapping
+
+
+# ----------------------------------------------------------------------
+# Calendar (DimDate): every day 1990-01-01 … 2040-12-31, built in, not stored
+# ----------------------------------------------------------------------
+
+CAL_START = dt.date(1990, 1, 1)
+CAL_END = dt.date(2040, 12, 31)
+
+
+def calendar_counts() -> list[dict]:
+    """How many members each level has in the built-in calendar."""
+    days = (CAL_END - CAL_START).days + 1
+    years = CAL_END.year - CAL_START.year + 1
+    weeks = {(CAL_START + dt.timedelta(n)).isocalendar()[:2] for n in range(0, days, 1)}
+    counts = {"Year": years, "Half": years * 2, "Quarter": years * 4, "Month": years * 12,
+              "Week": len(weeks), "Date": days}
+    return [{"level": lv, "count": counts[lv]} for lv in ALL_LEVELS]
+
+
+def in_calendar(day: dt.date) -> bool:
+    return CAL_START <= day <= CAL_END
+
+
+# ----------------------------------------------------------------------
+# Link to calendar: month names (Ocak … Aralık) + a year -> dates (day 1)
+# ----------------------------------------------------------------------
+
+_MONTH_WORDS = {}
+for _i, _names in enumerate((
+        ("ocak", "oca", "january", "jan", "januar", "enero"),
+        ("şubat", "subat", "şub", "sub", "february", "feb", "februar", "febrero"),
+        ("mart", "mar", "march", "märz", "marzo"),
+        ("nisan", "nis", "april", "apr", "abril"),
+        ("mayıs", "mayis", "may", "mai", "mayo"),
+        ("haziran", "haz", "june", "jun", "juni", "junio"),
+        ("temmuz", "tem", "july", "jul", "juli", "julio"),
+        ("ağustos", "agustos", "ağu", "agu", "august", "aug", "agosto"),
+        ("eylül", "eylul", "eyl", "september", "sep", "sept", "septiembre"),
+        ("ekim", "eki", "october", "oct", "oktober", "okt", "octubre"),
+        ("kasım", "kasim", "kas", "november", "nov", "noviembre"),
+        ("aralık", "aralik", "ara", "december", "dec", "dezember", "dez", "diciembre")), start=1):
+    for _n in _names:
+        _MONTH_WORDS[_n] = _i
+
+_YM = re.compile(r"^(\d{4})[-/.](\d{1,2})$")
+_MY = re.compile(r"^(\d{1,2})[-/.](\d{4})$")
+
+
+def _lower_tr(s: str) -> str:
+    return s.replace("I", "ı").replace("İ", "i").lower()
+
+
+def month_of(name: str) -> tuple[int | None, int] | None:
+    """'Ocak' -> (None, 1); 'Ocak 2026' / '2026-01' / '01.2026' -> (2026, 1); else None."""
+    if not isinstance(name, str):
+        return None
+    s = _lower_tr(name.strip())
+    m = _YM.match(s)
+    if m and 1 <= int(m.group(2)) <= 12:
+        return int(m.group(1)), int(m.group(2))
+    m = _MY.match(s)
+    if m and 1 <= int(m.group(1)) <= 12:
+        return int(m.group(2)), int(m.group(1))
+    parts = s.replace(",", " ").split()
+    if len(parts) == 1 and parts[0] in _MONTH_WORDS:
+        return None, _MONTH_WORDS[parts[0]]
+    if len(parts) == 2:
+        a, b = parts
+        if a in _MONTH_WORDS and b.isdigit() and len(b) == 4:
+            return int(b), _MONTH_WORDS[a]
+        if b in _MONTH_WORDS and a.isdigit() and len(a) == 4:
+            return int(a), _MONTH_WORDS[b]
+    return None
+
+
+def is_month_dimension(members: list[str]) -> bool:
+    names = [m for m in members if m != EMPTY]
+    return bool(names) and all(month_of(m) is not None for m in names)
+
+
+def month_links(members: list[str], year: int | None, day: int = 1) -> dict[str, str]:
+    """{member: 'YYYY-MM-DD'}; members without a year take `year`. ValueError if not possible."""
+    out, missing_year, unknown = {}, [], []
+    for name in members:
+        if name == EMPTY:
+            continue
+        ym = month_of(name)
+        if ym is None:
+            unknown.append(name)
+            continue
+        y, m = ym
+        y = y or year
+        if y is None:
+            missing_year.append(name)
+            continue
+        day_ = dt.date(y, m, day)
+        if not in_calendar(day_):
+            raise ValueError(f"{name}: takvim {CAL_START.year}–{CAL_END.year} arasında")
+        out[name] = day_.isoformat()
+    if unknown:
+        raise ValueError("Ay olarak okunamayan elemanlar: " + ", ".join(unknown[:8]))
+    if missing_year:
+        raise ValueError("Yıl seçin (örnek: 2026)")
+    if len(set(out.values())) != len(out):
+        raise ValueError("İki eleman aynı aya düşüyor; elemanları kontrol edin")
+    return out
+
+
+GRAINS = {"Month": LEVELS[:4], "Date": ALL_LEVELS}   # levels shown for a dimension of that grain

@@ -350,31 +350,85 @@ function hsRenderDimensionList() {
     list.querySelectorAll(".dim-chip").forEach(hsMakeDraggable);
 }
 
-// Always shown: greyed out until a workbook with a date column is open
-function hsRenderDatePanelEmpty(hint) {
-    const panel = document.querySelector("#datePanel");
-    if (!panel) return;
-    panel.innerHTML = `<h3>Date</h3>
-        <div class="date-levels">
-            ${["Year", "Half", "Quarter", "Month", "Week", "Date"].map((lv, i) =>
-                `<div class="dim-chip date-chip disabled" style="margin-left:${i * 8}px"><span class="dim-name">${lv}</span></div>`).join("")}
-        </div>
-        <p class="hint">${hint}</p>`;
+// Built-in calendar (DimDate) 1990–2040: always shown; greyed until a workbook's data is on it
+const hsCalendar = { info: null, loading: null };
+
+function hsLoadCalendar() {
+    if (!hsCalendar.loading) {
+        hsCalendar.loading = hsFetchJson(`${HS_API}/calendar`)
+            .then(info => { hsCalendar.info = info; return info; })
+            .catch(() => null);
+    }
+    return hsCalendar.loading;
 }
 
-const HS_DATE_HINT_NONE = "Open or import a workbook with a date column (for example a sales list) to group it by Year, Half, Quarter, Month, Week and Date.";
+function hsCalendarCaption() {
+    const info = hsCalendar.info;
+    return info ? `Calendar ${info.start.slice(0, 4)}–${info.end.slice(0, 4)}` : "Calendar";
+}
+
+function hsRenderDatePanelEmpty(hint, candidates) {
+    const panel = document.querySelector("#datePanel");
+    if (!panel) return;
+    const counts = {};
+    ((hsCalendar.info && hsCalendar.info.levels) || []).forEach(lv => { counts[lv.level] = lv.count; });
+    panel.innerHTML = `<h3>Date <span class="date-source">· ${hsCalendarCaption()}</span></h3>
+        <div class="date-levels">
+            ${["Year", "Half", "Quarter", "Month", "Week", "Date"].map((lv, i) =>
+                `<div class="dim-chip date-chip disabled" style="margin-left:${i * 8}px" title="Built-in calendar">
+                    <span class="dim-name">${lv}</span>
+                    <span class="dim-count">${counts[lv] !== undefined ? counts[lv].toLocaleString("tr-TR") : ""}</span>
+                 </div>`).join("")}
+        </div>
+        ${(candidates || []).map(d => `<button class="btn date-link" type="button" data-link="${hsEscape(d)}"
+            title="Turn the month names into dates (day 1 of each month) so this workbook can be grouped by Year, Half and Quarter">
+            Link “${hsEscape(d)}” to calendar…</button>`).join("")}
+        <p class="hint">${hint}</p>`;
+    panel.querySelectorAll("[data-link]").forEach(btn => btn.addEventListener("click", () => hsLinkToCalendar(btn.dataset.link)));
+    if (!hsCalendar.info) {
+        hsLoadCalendar().then(info => { if (info && panel.querySelector(".date-chip.disabled")) hsRenderDatePanel(); });
+    }
+}
+
+async function hsLinkToCalendar(dimension) {
+    const thisYear = new Date().getFullYear();
+    const answer = prompt(`Which year are the months of “${dimension}” in?\n(Ocak becomes 1 January of that year, Şubat 1 February, …)`, String(thisYear));
+    if (answer === null) return;
+    const year = Number(String(answer).trim());
+    if (!Number.isInteger(year)) {
+        hsShowMessage("Write a year, for example 2026.", true);
+        return;
+    }
+    try {
+        await hsSaveLayoutNow();
+        const body = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/dimensions/${encodeURIComponent(dimension)}/link-calendar`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ year }),
+        });
+        await hsOpenFile(hsState.file);
+        hsShowSaveStatus();
+        hsShowMessage(`“${dimension}” is on the calendar: ${body.linked} months of ${year}. Drag Year, Half, Quarter or Month from Date.`, false);
+    } catch (error) {
+        hsShowMessage(`Could not link to the calendar: ${error.message}`, true);
+    }
+}
+
+const HS_DATE_HINT_NONE = "Open or import a workbook with a date column (for example a sales list), or one with month names (Ocak … Aralık) to link to the calendar.";
 
 function hsRenderDatePanel() {
     const panel = document.querySelector("#datePanel");
     const dateDims = (hsState.model && hsState.model.date_dimensions) || [];
     if (!dateDims.length) {
-        hsRenderDatePanelEmpty(hsState.model
-            ? "This workbook has no date column. A file with dates (for example a sales list) can be grouped by Year, Half, Quarter, Month, Week and Date."
-            : HS_DATE_HINT_NONE);
+        const candidates = (hsState.model && hsState.model.calendar_candidates) || [];
+        hsRenderDatePanelEmpty(!hsState.model ? HS_DATE_HINT_NONE
+            : candidates.length ? "Months without a year cannot be added up by Quarter or Year. Link them to the calendar: pick the year once."
+            : "This workbook has no date column. A file with dates (for example a sales list) can be grouped by Year, Half, Quarter, Month, Week and Date.",
+            candidates);
         return;
     }
     panel.innerHTML = dateDims.map(dd => `
-        <h3>Date <span class="date-source">· ${hsEscape(dd.name)}</span></h3>
+        <h3>Date <span class="date-source">· ${hsEscape(dd.name)}${dd.grain === "Month" ? " (monthly)" : ""}</span></h3>
         <div class="date-levels">
             ${dd.levels.map((lv, i) => {
                 const placed = hsPlacement(lv.name);
@@ -385,8 +439,9 @@ function hsRenderDatePanel() {
                         </div>`;
             }).join("")}
         </div>`).join("") +
-        '<p class="hint">Drag a level onto Rows, Columns or Filters. Week is the ISO week (Monday first).</p>';
+        `<p class="hint">Drag a level onto Rows, Columns or Filters.${dateDims.some(dd => dd.grain !== "Month") ? " Week is the ISO week (Monday first)." : ""} ${hsCalendarCaption()}.</p>`;
     panel.querySelectorAll(".dim-chip").forEach(hsMakeDraggable);
+    if (!hsCalendar.info) hsLoadCalendar().then(info => { if (info) hsRenderDatePanel(); });
 }
 
 function hsFormulaText(dim, member) {
@@ -713,7 +768,7 @@ async function hsRunPivot() {
         const summedText = summed.length
             ? ` · added together: ${summed.join(", ")} — read-only. To edit, put them on Rows/Columns or pick one item in Filters.`
             : hsUsesDateLevel()
-            ? " · grouped by a date level — read-only. To edit, use Date (day) instead."
+            ? " · grouped by a date level — read-only for now. To edit, take the date level off Rows / Columns."
             : " · click a cell to edit";
         hsShowMessage(`${result.values.length} rows · ${ms} ms${summedText}`, false);
     } catch (error) {
