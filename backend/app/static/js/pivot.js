@@ -1500,7 +1500,13 @@ function hsSetupSaving() {
 // Export: the table you see -> .xlsx
 // ---------------------------------------------------------------------------
 
+const HS_EXPORT_LABELS = { xlsx: "Excel", csv: "CSV", txt: "text" };
+
 async function hsExportExcel() {
+    return hsExport("xlsx");
+}
+
+async function hsExport(format) {
     if (!hsState.file) {
         hsShowMessage("Open or import a file first.", true);
         return;
@@ -1508,9 +1514,9 @@ async function hsExportExcel() {
     const button = document.querySelector("#exportExcelButton");
     const l = hsState.layout;
     button.disabled = true;
-    hsShowMessage("Preparing Excel file…", false);
+    hsShowMessage(`Preparing ${HS_EXPORT_LABELS[format] || format} file…`, false);
     try {
-        const response = await fetch(`${HS_API}/files/${encodeURIComponent(hsState.file)}/export`, {
+        const response = await fetch(`${HS_API}/files/${encodeURIComponent(hsState.file)}/export?format=${format}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ rows: l.rows, columns: l.columns, filters: l.filters }),
@@ -1523,7 +1529,7 @@ async function hsExportExcel() {
         const stamp = new Date().toISOString().slice(0, 10);
         const link = document.createElement("a");
         link.href = URL.createObjectURL(blob);
-        link.download = `${hsState.file} ${stamp}.xlsx`;
+        link.download = `${hsState.file} ${stamp}.${format}`;
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -1826,6 +1832,10 @@ function hsRunAction(action) {
         const button = target && document.querySelector(target);
         if (button && !button.disabled) {
             button.click();
+        }
+    } else if (verb === "export") {
+        if (!document.querySelector("#exportExcelButton").disabled) {
+            hsExport(kind);
         }
     } else if (verb === "source") {
         // Data Source: Excel / CSV, SQL Server, Market Data

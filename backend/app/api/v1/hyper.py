@@ -14,7 +14,7 @@ Uc noktalar (/api/v1/hyper):
   DELETE /files/{name}/formulas Formulu sil
   PUT  /files/{name}/formats    Bicimler (hizalama): olcuye / boyuta bagli
   PUT  /files/{name}/layout     Pivot duzeni (satir / sutun / filtre), dosyayla birlikte saklanir
-  POST /files/{name}/export     Gorunen pivotu Excel (.xlsx) olarak indir
+  POST /files/{name}/export     Gorunen pivotu indir (?format=xlsx | csv | txt)
   POST /files/{name}/members    Yeni eleman (pivotta satir / sutun ekle)
   GET  /files/{name}/members/usage   Silmeden once etkisi
   DELETE /files/{name}/members  Eleman sil (her yerden, verisiyle)
@@ -439,13 +439,35 @@ def save_layout(name: str, req: LayoutRequest):
             f.close()
 
 
+EXPORT_FORMATS = {
+    "xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
+    "csv": ("text/csv; charset=utf-8", "csv"),
+    "txt": ("text/plain; charset=utf-8", "txt"),
+}
+
+
 @router.post("/files/{name}/export")
-def export_pivot(name: str, req: PivotRequest):
+def export_pivot(name: str, req: PivotRequest, format: str = "xlsx"):
+    if format not in EXPORT_FORMATS:
+        raise HTTPException(400, f"Desteklenmeyen biçim: {format}")
     f = _open(name)
     try:
         _check_pivot_size(f, req)
         filters = {k: v for k, v in req.filters.items() if v}
         pivot = f.pivot(rows=req.rows, columns=req.columns, filters=filters)
+        if format != "xlsx":
+            stem = _hyper_path(name).stem
+            data = export_service.build_delimited(
+                req.rows, req.columns, pivot,
+                delimiter=";" if format == "csv" else "\t",
+                decimal_comma=format == "csv",
+            )
+            media, ext = EXPORT_FORMATS[format]
+            filename = f"{stem}.{ext}"
+            return Response(
+                content=data, media_type=media,
+                headers={"Content-Disposition": f"attachment; filename=\"export.{ext}\"; filename*=UTF-8''{quote(filename)}"},
+            )
         placed = set(req.rows) | set(req.columns)
         summed = [
             d["name"] for d in f.dimensions()

@@ -1,4 +1,4 @@
-"""Pivot -> Excel (.xlsx).
+"""Pivot -> Excel (.xlsx), CSV ve TXT.
 
 Ekranda gorunen pivot, Excel'de kullanilabilir bir tablo olarak yazilir:
 - ustte dosya adi ve uygulanan filtreler
@@ -11,6 +11,7 @@ Ekranda gorunen pivot, Excel'de kullanilabilir bir tablo olarak yazilir:
 
 from __future__ import annotations
 
+import csv
 import io
 import re
 from datetime import datetime
@@ -156,3 +157,36 @@ def build_xlsx(
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+# --------------------------------------------------------------------------- CSV / TXT
+
+def _number_text(value: float, decimal_comma: bool) -> str:
+    text = format(value, ".15g")
+    if "e" in text or "E" in text:          # cok buyuk / kucuk sayilar: duz yaz
+        text = f"{value:.10f}".rstrip("0").rstrip(".")
+    return text.replace(".", ",") if decimal_comma else text
+
+
+def build_delimited(
+    rows: list[str],
+    columns: list[str],
+    pivot: dict,
+    delimiter: str,
+    decimal_comma: bool,
+) -> bytes:
+    """Gorunen pivot, tek baslik satirli duz tablo olarak.
+
+    CSV: ';' ayrac ve 1234,56 (Turkce Excel cift tiklayinca dogru acar).
+    TXT: sekme ayrac ve 1234.56 (baska programlar ve veritabanlari icin).
+    Cok katmanli sutun basliklari ' / ' ile birlestirilir. "Veri yok" bos hucre.
+    UTF-8 (BOM'lu: Excel Turkce karakterleri dogru gosterir).
+    """
+    out = io.StringIO()
+    writer = csv.writer(out, delimiter=delimiter, lineterminator="\r\n")
+    col_headers = pivot["column_headers"]
+    value_headers = [" / ".join(h) for h in col_headers] if columns else ["Toplam"]
+    writer.writerow(list(rows) + value_headers)
+    for labels, values in zip(pivot["row_headers"], pivot["values"]):
+        writer.writerow(list(labels) + ["" if v is None else _number_text(v, decimal_comma) for v in values])
+    return ("﻿" + out.getvalue()).encode("utf-8")
