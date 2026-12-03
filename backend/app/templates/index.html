@@ -23,7 +23,8 @@
     </div>
 
     <nav class="main-menu">
-        <a href="/" class="active">Workbook</a>
+        <a href="/#workbench" data-view="workbench" title="Prepare your data: type or paste a table">Workbench</a>
+        <a href="/" class="active" data-view="workbook">Workbook</a>
         <a href="/market-network">Market Data</a>
     </nav>
     </div>
@@ -45,6 +46,7 @@
     <div class="menu-item">
         <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false">File</button>
         <div class="menu-dropdown" role="menu" hidden>
+            <button type="button" role="menuitem" data-action="file-new">New (blank Workbench)</button>
             <button type="button" role="menuitem" data-action="file-open">Open… <kbd>Ctrl O</kbd></button>
             <div class="menu-separator" role="separator"></div>
             <button type="button" role="menuitem" data-action="file-save" data-mirror="exportExcelButton">Save <kbd>Ctrl S</kbd></button>
@@ -243,6 +245,10 @@
                 <div class="drop-zone" data-zone="filters"></div>
                 <button id="undoLayoutButton" class="btn" type="button" title="Undo last layout change">↶ Undo</button>
             </div>
+        </div>
+        <div id="benchBar" class="bench-bar" hidden>
+            <span class="bench-text"><b>Workbench</b> · Type or paste your table, like in Excel (for example items down, regions or months across).</span>
+            <button id="benchToModel" class="btn bench-button" type="button" title="Turn this table into a HyperSheet workbook">Make it a model ▸</button>
         </div>
         <div id="hsMessage" class="hs-message" hidden></div>
 

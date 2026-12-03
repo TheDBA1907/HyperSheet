@@ -33,7 +33,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import excel_xray, export_service, import_service, market_feed, sql_source, xray_import
+from app.services import excel_xray, export_service, import_service, market_feed, sql_source, workbench, xray_import
 from app.storage.hyperfile import HyperFile, HyperFileError
 
 router = APIRouter(prefix="/hyper", tags=["HyperSheet"])
@@ -162,6 +162,30 @@ def import_sql(req: SqlImportRequest):
         raise HTTPException(400, str(error))
     return {"upload_id": upload_id, "original_filename": f"{req.database} (SQL Server)",
             "suggested_name": base, "row_count": len(rows), **result}
+
+
+class WorkbenchRequest(BaseModel):
+    name: str = "Workbench"
+    rows: list[list[str | float | int | None]]
+
+
+@router.post("/import/workbench")
+def import_workbench(req: WorkbenchRequest):
+    """Workbench -> the same import / X-ray as an Excel file (the sheet is written as .xlsx)."""
+    name = re.sub(r"[^\w\- .()]", "", req.name, flags=re.UNICODE).strip() or "Workbench"
+    UPLOADS_DIR.mkdir(exist_ok=True)
+    upload_id = uuid.uuid4().hex
+    path = UPLOADS_DIR / f"{upload_id}_{name}.xlsx"
+    try:
+        workbench.write_xlsx(req.rows, path, name)
+        result = import_service.preview(path)
+    except ValueError as error:
+        path.unlink(missing_ok=True)
+        raise HTTPException(400, str(error))
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+    return {"upload_id": upload_id, "original_filename": "Workbench", "suggested_name": name,
+            "from_workbench": True, **result}
 
 
 class XrayRequest(BaseModel):

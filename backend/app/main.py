@@ -72,7 +72,7 @@ async def market_network(request: Request):
 BROWSER_CODE = [
     "app/local_app.py", "app/api/v1/hyper.py", "app/api/v1/market.py",
     "app/services/excel_xray.py", "app/services/export_service.py", "app/services/import_service.py",
-    "app/services/xray_import.py", "app/services/sql_source.py", "app/services/market_feed.py",
+    "app/services/xray_import.py", "app/services/workbench.py", "app/services/sql_source.py", "app/services/market_feed.py",
     "app/storage/hyperfile.py", "app/storage/formula.py",
     "app/browser/runtime.py",
 ]

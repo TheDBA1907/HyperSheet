@@ -42,6 +42,7 @@ document.addEventListener("DOMContentLoaded", function () {
     hsSetupMenus();
     // /?file=Name opens that file (used by Market Data → Copy to sheet)
     hsSetupMarketLinks();
+    hsSetupWorkbench();
     hsStartup();
 });
 
@@ -49,7 +50,7 @@ document.addEventListener("DOMContentLoaded", function () {
 // Market Data → Copy to sheet asked for (in this browser), then show the right workbook.
 async function hsStartup() {
     if (window.location.search) {
-        window.history.replaceState(null, "", window.location.pathname);   // old /?file= links
+        window.history.replaceState(null, "", window.location.pathname + window.location.hash);   // old /?file= links
     }
     let show = await hsRestoreStash();
     let copied = null;
@@ -68,10 +69,16 @@ async function hsStartup() {
             hsShowMessage(`Could not copy market data: ${error.message || error}`, true);
         }
     }
+    const bench = hsRestoreBench();
     await hsRefreshFileList(show || undefined);
-    if (show) {
+    if (show && !(bench.view === "workbench" && !copied)) {
         await hsOpenFile(show);
         hsShowSaveStatus();
+    } else if (show) {
+        hsBench.lastFile = show;
+    }
+    if (!copied && (bench.view === "workbench" || window.location.hash === "#workbench")) {
+        hsShowWorkbench();
     }
     if (copied) {
         hsShowMessage(`Market data copied to "${copied}". It is only in this browser until you save it (Ctrl+S).`, false);
@@ -118,7 +125,7 @@ function hsEscape(value) {
 function hsIsWrite(url, options) {
     const method = (options && options.method) || "GET";
     return method !== "GET" && !url.includes("/pivot") && !url.includes("/import/preview")
-        && !url.includes("/import/xray") && !url.includes("/import/sql");
+        && !url.includes("/import/xray") && !url.includes("/import/sql") && !url.includes("/import/workbench");
 }
 
 async function hsFetchJson(url, options) {
@@ -208,6 +215,9 @@ async function hsRefreshFileList(selectName) {
 }
 
 async function hsOpenFile(name) {
+    if (window.hsView === "workbench") {
+        hsLeaveWorkbench();
+    }
     try {
         const model = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(name)}/model`);
         hsState.file = name;
@@ -1645,6 +1655,10 @@ function hsDownload(bytes, fileName) {
 }
 
 async function hsSaveToDisk(asNew) {
+    if (!hsState.file && window.hsView === "workbench") {
+        hsShowMessage("This is the Workbench: click Make it a model first, then save the workbook.", true);
+        return;
+    }
     if (!hsState.file) {
         hsShowMessage("Open or import a workbook first.", true);
         return;
@@ -1709,7 +1723,7 @@ function hsSetupSaving() {
         }
     });
     window.addEventListener("beforeunload", event => {
-        if (hsDisk.dirty.size > 0 || hsSave.pending > 0) {
+        if (!hsBench.leaving && (hsDisk.dirty.size > 0 || hsSave.pending > 0 || hsBenchHasData())) {
             event.preventDefault();
             event.returnValue = "";
         }
@@ -1803,6 +1817,7 @@ async function hsStashAndGo(url) {
             items.forEach(item => store.put(item));
         });
         hsDisk.dirty.clear(); // kept in the stash, so no "unsaved changes" warning
+        hsStashBench();
     } catch (error) {
         console.error(error);
         if (!confirm(`Could not keep your open workbooks while you leave (${error.message || error}). Leave anyway? Unsaved changes will be lost.`)) {
@@ -1810,6 +1825,7 @@ async function hsStashAndGo(url) {
         }
         hsDisk.dirty.clear();
     }
+    hsBench.leaving = true;
     window.location.href = url;
 }
 
@@ -1848,6 +1864,188 @@ function hsSetupMarketLinks() {
         if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
         event.preventDefault();
         hsStashAndGo(link.getAttribute("href"));
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Workbench: the user prepares data with no file of their own (type or paste a table).
+// "Make it a model" sends the sheet through the same import / X-ray as an Excel file.
+// A file the user already has never comes here: Data Source -> Workbook directly.
+// ---------------------------------------------------------------------------
+
+const hsBench = { rows: null, lastFile: null, leaving: false };
+const HS_BENCH_HINT = "Workbench: type or paste a table into the sheet. <b>Make it a model</b> turns it into a workbook.<br><br>"
+    + "Have a file already? Use <b>Data Source</b>: it goes straight to the Workbook.";
+window.hsView = "workbook";
+
+function hsBenchFields() {
+    return createEmptyColumns().map(c => c.field);
+}
+
+function hsRowsHaveData(rows) {
+    return Boolean(rows) && rows.some(r => r && Object.values(r).some(v => String(v ?? "").trim() !== ""));
+}
+
+function hsCaptureBench() {
+    if (window.hsView !== "workbench" || window.hsPivotMode || !gridApi) return;
+    const rows = [];
+    gridApi.forEachNode(node => rows.push({ ...node.data }));
+    hsBench.rows = rows;
+}
+
+function hsBenchHasData() {
+    hsCaptureBench();
+    return hsRowsHaveData(hsBench.rows);
+}
+
+function hsSetView(view) {
+    window.hsView = view;
+    document.querySelectorAll(".main-menu a[data-view]").forEach(a => a.classList.toggle("active", a.dataset.view === view));
+    document.querySelector("#benchBar").hidden = view !== "workbench";
+    const hash = view === "workbench" ? "#workbench" : "";
+    if (window.location.hash !== hash) {
+        window.history.replaceState(null, "", window.location.pathname + hash);
+    }
+}
+
+// Blank Excel-like sheet (Workbench, or Workbook with nothing open)
+function hsShowBlankGrid(rows, hint) {
+    window.hsPivotMode = false;
+    hsState.file = null;
+    hsState.model = null;
+    hsState.lastResult = null;
+    hsState.writable = false;
+    document.querySelector("#pivotZones").hidden = true;
+    document.querySelector("#hyperFileSelect").value = "";
+    document.querySelector("#exportExcelButton").disabled = true;
+    document.querySelector("#measureList").innerHTML = "";
+    document.querySelector("#dimensionList").innerHTML = `<p class="hint">${hint}</p>`;
+    gridApi.setGridOption("columnDefs", createGridColumns(createEmptyColumns()));
+    gridApi.setGridOption("rowData", rows || createEmptyRows(EMPTY_ROW_COUNT));
+    hsShowSaveStatus();
+}
+
+function hsShowWorkbench() {
+    if (window.hsView === "workbench") return;
+    if (hsState.file) hsBench.lastFile = hsState.file;
+    hsSetView("workbench");
+    hsShowBlankGrid(hsBench.rows, HS_BENCH_HINT);
+    if (typeof setPageTitle === "function") setPageTitle("Workbench");
+    hsShowMessage("", false);
+    if (typeof focusFirstEditableCell === "function") focusFirstEditableCell();
+}
+
+// Leaving the Workbench keeps what was typed there for later.
+function hsLeaveWorkbench() {
+    hsCaptureBench();
+    hsSetView("workbook");
+}
+
+async function hsShowWorkbook() {
+    if (window.hsView !== "workbench") return;
+    hsLeaveWorkbench();
+    const files = hsState.files || [];
+    const target = files.some(f => f.name === hsBench.lastFile) ? hsBench.lastFile : (files[0] || {}).name;
+    if (target) {
+        await hsOpenFile(target);
+    } else {
+        hsShowBlankGrid(null, "Import a data file or open an existing workbook above.");
+        if (typeof setPageTitle === "function") setPageTitle("Semantic Data Workspace");
+    }
+}
+
+function hsNewWorkbench() {
+    if (hsBenchHasData() && !confirm("Clear the Workbench and start a new blank sheet? What you typed there will be lost.")) {
+        return;
+    }
+    hsBench.rows = null;
+    if (window.hsView === "workbench") {
+        hsShowBlankGrid(null, HS_BENCH_HINT);
+    } else {
+        hsShowWorkbench();
+    }
+}
+
+async function hsBenchToModel() {
+    hsCaptureBench();
+    const fields = hsBenchFields();
+    const rows = (hsBench.rows || []).map(r => fields.map(f => String((r || {})[f] ?? "")));
+    let last = rows.length;
+    while (last > 0 && !rows[last - 1].some(v => v.trim())) last--;
+    let width = 0;
+    rows.slice(0, last).forEach(r => {
+        for (let i = r.length - 1; i >= 0; i--) {
+            if (r[i].trim()) { width = Math.max(width, i + 1); break; }
+        }
+    });
+    if (!last || !width) {
+        hsShowMessage("The Workbench is empty: type or paste a table first.", true);
+        return;
+    }
+    const button = document.querySelector("#benchToModel");
+    button.disabled = true;
+    hsShowMessage("Reading the Workbench…", false);
+    try {
+        const preview = await hsFetchJson(`${HS_API}/import/workbench`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: "Workbench", rows: rows.slice(0, last).map(r => r.slice(0, width)) }),
+        });
+        hsState.importSession = preview;
+        hsRenderImportDialog(preview, null);
+        hsShowMessage("", false);
+    } catch (error) {
+        hsShowMessage(`Could not make a model: ${error.message}`, true);
+    } finally {
+        button.disabled = false;
+    }
+}
+
+// Visiting Market Data: keep the Workbench in this browser tab (sessionStorage), sparse.
+function hsStashBench() {
+    try {
+        hsCaptureBench();
+        const fields = hsBenchFields();
+        const cells = [];
+        (hsBench.rows || []).forEach((r, i) => fields.forEach((f, j) => {
+            const v = r && r[f];
+            if (v !== undefined && v !== null && String(v) !== "") cells.push([i, j, v]);
+        }));
+        window.sessionStorage.setItem("hs-bench", JSON.stringify({
+            view: window.hsView, lastFile: hsBench.lastFile, rows: (hsBench.rows || []).length, cells,
+        }));
+    } catch (error) {
+        console.warn("Workbench not kept", error);
+    }
+}
+
+function hsRestoreBench() {
+    let saved = null;
+    try {
+        saved = JSON.parse(window.sessionStorage.getItem("hs-bench") || "null");
+        window.sessionStorage.removeItem("hs-bench");
+    } catch (error) {
+        saved = null;
+    }
+    if (!saved) return {};
+    if (saved.cells && saved.cells.length) {
+        const fields = hsBenchFields();
+        const rows = createEmptyRows(Math.max(EMPTY_ROW_COUNT, saved.rows || 0));
+        saved.cells.forEach(([i, j, v]) => { if (rows[i] && fields[j]) rows[i][fields[j]] = v; });
+        hsBench.rows = rows;
+    }
+    if (saved.lastFile) hsBench.lastFile = saved.lastFile;
+    return saved;
+}
+
+function hsSetupWorkbench() {
+    document.querySelector("#benchToModel").addEventListener("click", hsBenchToModel);
+    document.querySelectorAll(".main-menu a[data-view]").forEach(link => {
+        link.addEventListener("click", event => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
+            event.preventDefault();
+            if (link.dataset.view === "workbench") hsShowWorkbench(); else hsShowWorkbook();
+        });
     });
 }
 
@@ -2181,7 +2379,9 @@ function hsCloseMenus() {
 function hsRunAction(action) {
     hsCloseMenus();
     const [verb, kind] = action.split("-");
-    if (verb === "file" && kind === "open") {
+    if (verb === "file" && kind === "new") {
+        hsNewWorkbench();
+    } else if (verb === "file" && kind === "open") {
         hsOpenFromDisk();
     } else if (verb === "file" && (kind === "save" || kind === "saveas")) {
         hsSaveToDisk(kind === "saveas");
