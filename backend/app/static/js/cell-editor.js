@@ -1,7 +1,7 @@
 // Excel-like typing in the blank sheet (Workbench):
-// - the box you type in grows to the right over the next cells as the text gets longer,
-//   and when it reaches the edge of the sheet it wraps and grows downwards
-//   (the column itself keeps its width);
+// - as the text gets longer the whole column widens with it (Yuri, 6 Dec), up to the
+//   edge of the sheet; past the edge the box wraps and grows downwards. Formulas
+//   (=...) don't widen the column: only their result matters;
 // - after Enter, text that is longer than its column spills over the empty cells on its
 //   right (Excel does the same); a filled neighbour cuts it.
 // Loaded before hypersheet.js: the blank sheet's columns name this editor.
@@ -70,6 +70,14 @@
             const right = viewport ? viewport.getBoundingClientRect().right : window.innerWidth;
             const maxWidth = Math.max(this.cellWidth, right - left - 6);
             const wanted = Math.max(this.cellWidth, Math.ceil(textWidth(ta.value, this.font)) + 14);
+            // widen the whole column while typing (never narrower; formulas excluded)
+            if (wanted > this.cellWidth && !ta.value.trim().startsWith("=") && this.params.api) {
+                const w = Math.min(wanted, maxWidth);
+                if (w > this.cellWidth) {
+                    this.params.api.setColumnWidths([{ key: this.params.column.getColId(), newWidth: w }]);
+                    this.cellWidth = w;
+                }
+            }
             if (wanted <= maxWidth && !ta.value.includes("\n")) {
                 ta.style.whiteSpace = "pre";
                 ta.style.width = `${wanted}px`;
