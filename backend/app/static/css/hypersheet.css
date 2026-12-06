@@ -1869,3 +1869,40 @@ body {
     display: block;
     margin: 4px 0;
 }
+
+/* Right-click menu on the grid (cell-menu.js) */
+.cell-menu {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 3000;
+    min-width: 230px;
+}
+
+.cell-menu-sub {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+}
+
+.cell-menu-panel {
+    display: none;
+    position: absolute;
+    top: -5px;
+    left: calc(100% + 2px);
+    min-width: 220px;
+}
+
+.cell-menu-panel.left {
+    left: auto;
+    right: calc(100% + 2px);
+}
+
+.cell-menu-sub:hover > .cell-menu-panel,
+.cell-menu-sub.open > .cell-menu-panel {
+    display: flex;
+}
+
+.cell-menu-sub:hover > button {
+    background: #2a3440;
+}

@@ -1589,6 +1589,16 @@ function hsSetupContextMenuClipboard() {
         gridApi.setFocusedCell(sel.firstRow, anchorCol);
         restoreCell = { rowIndex: sel.firstRow, colId: anchorCol };
 
+        // Our own menu (cell-menu.js); Shift + right-click keeps the browser's menu below
+        if (!event.shiftKey && window.hsShowCellMenu) {
+            event.preventDefault();
+            let where = "cell";
+            if (header) where = header.getAttribute("col-id") === "rowNumber" ? "cell" : "column";
+            else if (cellEl && cellEl.getAttribute("col-id") === "rowNumber") where = "row";
+            window.hsShowCellMenu(event.clientX, event.clientY, where);
+            return;
+        }
+
         // Invisible textarea under the mouse, holding the selection for "Copy"
         const text = typeof buildSelectedCellsClipboardText === "function"
             ? (buildSelectedCellsClipboardText() || "")
