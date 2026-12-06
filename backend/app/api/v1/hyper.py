@@ -33,7 +33,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import excel_xray, export_service, import_service, market_feed, sql_source, workbench, xray_import
+from app.services import excel_xray, export_service, import_service, market_feed, numformats, sql_source, workbench, xray_import
 from app.storage import datelevels
 from app.storage.hyperfile import HyperFile, HyperFileError
 
@@ -168,6 +168,7 @@ def import_sql(req: SqlImportRequest):
 class WorkbenchRequest(BaseModel):
     name: str = "Workbench"
     rows: list[list[str | float | int | None]]
+    formats: dict[str, str] = {}      # {"row,col" (0-based): number format code}
 
 
 @router.post("/import/workbench")
@@ -178,7 +179,7 @@ def import_workbench(req: WorkbenchRequest):
     upload_id = uuid.uuid4().hex
     path = UPLOADS_DIR / f"{upload_id}_{name}.xlsx"
     try:
-        workbench.write_xlsx(req.rows, path, name)
+        workbench.write_xlsx(req.rows, path, name, req.formats)
         result = import_service.preview(path)
     except ValueError as error:
         path.unlink(missing_ok=True)
@@ -203,7 +204,26 @@ def import_xray(req: XrayRequest):
         result = excel_xray.to_dict(excel_xray.analyze(str(path)))
     except Exception as error:   # bozuk / desteklenmeyen dosya: kullaniciya anlasilir mesaj
         raise HTTPException(400, f"Dosya incelenemedi: {error}")
-    return {"original_filename": path.name.split("_", 1)[1], **result}
+    original = path.name.split("_", 1)[1]
+    for m in result.get("models", []):
+        if m.get("kind") == "grid":
+            m["calendar"] = _calendar_hint(m, original, result.get("sheets"))
+    return {"original_filename": original, **result}
+
+
+def _calendar_hint(model: dict, filename: str, sheets) -> dict:
+    """Ocak…Aralık without a year: ask the year once, while importing (suggest one from the file)."""
+    needs = any(
+        datelevels.is_month_dimension(d.get("members", [])) and not datelevels.has_years(d.get("members", []))
+        for d in model.get("dimensions", [])
+    )
+    if not needs:
+        return {"needs_year": False}
+    names = [str(model.get("name", ""))] + [str(x) for x in model.get("sheets", []) or []]
+    text = " ".join([filename, *names])
+    years = [int(y) for y in re.findall(r"(?<!\d)(19\d\d|20[0-4]\d)(?!\d)", text)
+             if datelevels.CAL_START.year <= int(y) <= datelevels.CAL_END.year]
+    return {"needs_year": True, "year": years[0] if years else None}
 
 
 class XrayCommitRequest(BaseModel):
@@ -212,6 +232,7 @@ class XrayCommitRequest(BaseModel):
     column_dimension: str
     model: int = 0
     overwrite: bool = False
+    year: int | None = None      # Ocak…Aralık bu yılın ayları -> takvime bağlanır
 
 
 @router.post("/import/xray/commit")
@@ -232,7 +253,7 @@ def import_xray_commit(req: XrayCommitRequest):
         except HyperFileError as error:
             raise HTTPException(400, str(error))
         source.unlink(missing_ok=True)
-        return {"file": target.stem, **stats, "calendar_linked": _auto_link(target)}
+        return {"file": target.stem, **stats, "calendar_linked": _auto_link(target, req.year)}
 
 
 class ColumnRole(BaseModel):
@@ -272,11 +293,20 @@ def _commit_locked(req: "CommitRequest", source: Path, target: Path):
     return {"file": target.stem, **stats, "calendar_linked": _auto_link(target)}
 
 
-def _auto_link(target: Path) -> list[str]:
-    """Periods with their year ('Ocak 2026', '2026 Q1') go on the calendar by themselves."""
+def _auto_link(target: Path, year: int | None = None) -> list[str]:
+    """Periods with their year ('Ocak 2026', '2026 Q1') go on the calendar by themselves;
+    month names without a year too when the user gave the year while importing."""
     try:
         with HyperFile.open(target) as f:
-            return f.auto_link_calendar()
+            linked = f.auto_link_calendar()
+            if year:
+                for dim in f.calendar_candidates():
+                    try:
+                        f.link_to_calendar(dim, year)
+                        linked.append(dim)
+                    except HyperFileError:
+                        pass
+            return linked
     except HyperFileError:
         return []
 
@@ -312,6 +342,33 @@ def file_model(name: str):
         }
     finally:
         f.close()
+
+
+class DimensionRequest(BaseModel):
+    name: str
+    members: list[str]
+    existing: str = "first"      # mevcut rakamlar: "first" (ilk elemana) | "copy" (her elemana)
+
+
+@router.post("/files/{name}/dimensions")
+def add_dimension(name: str, req: DimensionRequest):
+    """Kitaba yeni boyut (ör. Bölge: Marmara, Ege, Akdeniz). Formüller her elemanda çalışır."""
+    members = [m.strip() for m in req.members if m and m.strip()]
+    if not members:
+        raise HTTPException(400, "En az bir eleman yazın")
+    if len({m.lower() for m in members}) != len(members):
+        raise HTTPException(400, "Aynı eleman iki kez yazılmış")
+    if req.existing not in ("first", "copy"):
+        raise HTTPException(400, "existing: first ya da copy")
+    with _WRITE_LOCK:
+        f = _open(name)
+        try:
+            f.add_dimension(req.name, members, copy_to_all=req.existing == "copy")
+            return {"dimension": req.name.strip(), "members": members, "existing": req.existing}
+        except HyperFileError as error:
+            raise HTTPException(400, str(error))
+        finally:
+            f.close()
 
 
 @router.get("/calendar")
@@ -453,9 +510,11 @@ _ALIGNMENTS = {"left", "center", "right"}
 
 
 class FormatsRequest(BaseModel):
-    # {"members": {boyut: {eleman: "left|center|right"}}, "dims": {boyut: "left|center|right"}}
+    # {"members": {boyut: {eleman: "left|center|right"}}, "dims": {boyut: "left|center|right"},
+    #  "numbers": {boyut: {eleman: "pct1" | "int" | ...}}}  (app/services/numformats.py)
     members: dict[str, dict[str, str]] = {}
     dims: dict[str, str] = {}
+    numbers: dict[str, dict[str, str]] = {}
 
 
 @router.put("/files/{name}/formats")
@@ -463,9 +522,14 @@ def save_formats(name: str, req: FormatsRequest):
     values = list(req.dims.values()) + [v for m in req.members.values() for v in m.values()]
     if any(v not in _ALIGNMENTS for v in values):
         raise HTTPException(400, "Hizalama yalnızca left, center ya da right olabilir")
-    if len(values) > 10_000:
+    codes = [v for m in req.numbers.values() for v in m.values()]
+    if any(not numformats.is_code(c) for c in codes):
+        raise HTTPException(400, "Bilinmeyen sayı biçimi")
+    if len(values) + len(codes) > 10_000:
         raise HTTPException(400, "Çok fazla biçim")
-    data = json.dumps({"members": req.members, "dims": req.dims}, ensure_ascii=False)
+    numbers = {d: {m: c for m, c in ms.items() if c != "general"} for d, ms in req.numbers.items()}
+    numbers = {d: ms for d, ms in numbers.items() if ms}
+    data = json.dumps({"members": req.members, "dims": req.dims, "numbers": numbers}, ensure_ascii=False)
     with _WRITE_LOCK:
         f = _open(name)
         try:

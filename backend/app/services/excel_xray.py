@@ -121,6 +121,30 @@ def _is_text(v):
     return isinstance(v, str) and not v.startswith("=") and v.strip() != ""
 
 
+_REF = re.compile(r"\$?([A-Z]{1,3})\$?(\d+)")
+
+
+def _looks_like_crosstab(cells, hr, below, dims, meas, hdr) -> bool:
+    """Items down, periods / regions across (a budget), even with 10+ rows: not a flat list.
+
+    Signs: a single label column and either the headers across are periods (Ocak 2026,
+    2026 Q1 …) or formulas reach other rows of their own column (=B2-B3), as a budget does;
+    a flat list's formulas stay on their row (=F2*G2).
+    """
+    if len(dims) != 1:
+        return False
+    from app.storage import datelevels
+    labels = [str(v) for c, v in hdr.items() if v not in dims]
+    if labels and all(datelevels.period_of(l) is not None for l in labels if l in meas):
+        return True
+    for r in below:
+        for (rr, c), v in cells.items():
+            if rr == r and _is_formula(v):
+                if any(int(n) != r for _, n in _REF.findall(str(v).upper())):
+                    return True
+    return False
+
+
 def classify(ws):
     cells = {(c.row, c.column): c.value for row in ws.iter_rows() for c in row if c.value is not None}
     if not cells:
@@ -147,7 +171,7 @@ def classify(ws):
                 dims.append(label)
             else:
                 meas.append(label)
-        if dims and meas:
+        if dims and meas and not _looks_like_crosstab(cells, hr, below, dims, meas, hdr):
             return Flat(ws.title, hr, cols, dims, meas, len(below), max(below), nform)
         break
     # ızgara: sayısal / formül hücrelerinin solunda etiket sütunu, üstünde başlık satırı

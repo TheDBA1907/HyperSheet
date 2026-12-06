@@ -44,6 +44,7 @@ document.addEventListener("DOMContentLoaded", function () {
     hsSetupMarketLinks();
     hsSetupWorkbench();
     hsSetupCalendar();
+    hsSetupAddDimension();
     hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
     hsStartup();
 });
@@ -347,8 +348,62 @@ function hsRenderDimensionList() {
                     <span class="dim-count">${d.members.length}</span>
                 </div>`;
     }).join("") +
+        '<button class="btn dim-add" type="button" id="dimAddOpen" title="Add a dimension, for example Bölge: Marmara, Ege, Akdeniz">+ Dimension</button>' +
         '<p class="hint">Drag a dimension onto Rows, Columns or Filters. Dimensions not placed are summed.</p>';
     list.querySelectorAll(".dim-chip").forEach(hsMakeDraggable);
+    list.querySelector("#dimAddOpen").addEventListener("click", hsOpenAddDimension);
+}
+
+// + Dimension: a new dimension in an open workbook (Bölge, Senaryo …). The numbers already
+// there go to the first member, or are copied to every member as a starting point.
+function hsOpenAddDimension() {
+    const modal = document.querySelector("#dimModal");
+    modal.querySelector("#dimName").value = "";
+    modal.querySelector("#dimMembers").value = "";
+    modal.querySelector("#dimError").textContent = "";
+    modal.querySelector('input[name="dimExisting"][value="first"]').checked = true;
+    modal.hidden = false;
+    modal.querySelector("#dimName").focus();
+}
+
+async function hsAddDimension() {
+    const modal = document.querySelector("#dimModal");
+    const name = modal.querySelector("#dimName").value.trim();
+    const members = modal.querySelector("#dimMembers").value.split(/[\n;,]+/).map(m => m.trim()).filter(Boolean);
+    const existing = modal.querySelector('input[name="dimExisting"]:checked').value;
+    const error = modal.querySelector("#dimError");
+    if (!name) { error.textContent = "Give the dimension a name, for example Bölge."; return; }
+    if (!members.length) { error.textContent = "Write its items, one per line (Marmara, Ege, Akdeniz…)."; return; }
+    try {
+        await hsSaveLayoutNow();
+        await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/dimensions`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, members, existing }),
+        });
+        modal.hidden = true;
+        await hsOpenFile(hsState.file);
+        hsChangeLayout(layout => {
+            if (!layout.columns.includes(name) && !layout.rows.includes(name)) layout.columns.unshift(name);
+        });
+        await hsRunPivot();   // let the table come first, then the message stays on screen
+        hsShowSaveStatus();
+        hsShowMessage(existing === "copy"
+            ? `“${name}” added: ${members.length} items, each starting with a copy of the numbers. Formulas work in every item.`
+            : `“${name}” added: ${members.length} items. The numbers you had are under “${members[0]}”; the others are empty to fill.`, false);
+    } catch (e) {
+        error.textContent = e.message;
+    }
+}
+
+function hsSetupAddDimension() {
+    const modal = document.querySelector("#dimModal");
+    modal.querySelector("#dimSave").addEventListener("click", hsAddDimension);
+    modal.querySelector("#dimCancel").addEventListener("click", () => { modal.hidden = true; });
+    modal.addEventListener("keydown", e => {
+        if (e.key === "Escape") modal.hidden = true;
+        if (e.key === "Enter" && e.target.id === "dimName") { e.preventDefault(); modal.querySelector("#dimMembers").focus(); }
+    });
 }
 
 // Built-in calendar (DimDate) 1990–2040: always shown; greyed until a workbook's data is on it
@@ -1066,6 +1121,11 @@ function hsFormatValue(params) {
     if (v === null || v === undefined || v === "") {
         return ""; // no data (not zero)
     }
+    if (params.node && params.node.rowIndex != null && params.colDef && window.hsFormatCode) {
+        const code = hsNumberFormatOf(params.node.rowIndex, params.colDef.field);
+        const shown = code ? window.hsFormatCode(v, code) : null;
+        if (shown !== null) return shown;
+    }
     return hsNumber.format(v);
 }
 
@@ -1598,7 +1658,71 @@ function hsFormats() {
     const f = (hsState.model && hsState.model.formats) || {};
     f.members = f.members || {};
     f.dims = f.dims || {};
+    f.numbers = f.numbers || {};
     return f;
+}
+
+// ---------------------------------------------------------------------------
+// Number format (123 ▾): Workbook -> the measure / member of the cell (follows the item);
+// Workbench -> the cell. Codes: app/services/numformats.py; drawing: hsFormatCode (sheet-formula.js).
+// ---------------------------------------------------------------------------
+
+const hsBlankNumber = {};
+window.hsBlankNumberOf = (rowIndex, field) => hsBlankNumber[`${rowIndex}:${field}`] || null;
+
+function hsNumberFormatOf(rowIndex, field) {
+    if (!window.hsPivotMode) return hsBlankNumber[`${rowIndex}:${field}`] || null;
+    const target = hsAlignTarget(rowIndex, field);
+    if (!target || target.kind !== "member") return null;
+    return (hsFormats().numbers[target.dim] || {})[target.member] || null;
+}
+
+const HS_NUMFMT_NAMES = {
+    general: "General", int: "Number", dec2: "Number, 2 decimals", acc: "Accounting", pct0: "Percent",
+    pct1: "Percent, 1 decimal", pct2: "Percent, 2 decimals", try: "Turkish lira", usd: "US dollar",
+    eur: "Euro", k: "Thousands", m: "Millions",
+};
+
+async function hsApplyNumberFormat(code) {
+    const cells = hsSelectedCells().filter(c => c.field !== "rowNumber");
+    if (cells.length === 0) {
+        hsShowMessage("Select cells first, then choose a number format.", true);
+        return;
+    }
+    if (!window.hsPivotMode) {
+        cells.forEach(c => {
+            const key = `${c.rowIndex}:${c.field}`;
+            if (code === "general") delete hsBlankNumber[key]; else hsBlankNumber[key] = code;
+        });
+        gridApi.refreshCells({ force: true });
+        hsShowMessage(`${HS_NUMFMT_NAMES[code]}: ${cells.length} cell${cells.length > 1 ? "s" : ""}`, false);
+        return;
+    }
+    const f = JSON.parse(JSON.stringify(hsFormats()));
+    const names = new Set();
+    cells.forEach(c => {
+        const t = hsAlignTarget(c.rowIndex, c.field);
+        if (!t || t.kind !== "member") return;
+        f.numbers[t.dim] = f.numbers[t.dim] || {};
+        if (code === "general") delete f.numbers[t.dim][t.member]; else f.numbers[t.dim][t.member] = code;
+        names.add(t.member);
+    });
+    if (names.size === 0) {
+        hsShowMessage("Select number cells (not the labels), then choose a number format.", true);
+        return;
+    }
+    try {
+        const saved = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/formats`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(f),
+        });
+        hsState.model.formats = saved;
+        gridApi.refreshCells({ force: true });
+        hsShowMessage(`${HS_NUMFMT_NAMES[code]}: ${[...names].join(", ")} (follows the item wherever it appears)`, false);
+    } catch (error) {
+        hsShowMessage(`Number format not saved: ${error.message}`, true);
+    }
 }
 
 function hsAlignTarget(rowIndex, field) {
@@ -2334,6 +2458,7 @@ function hsNewWorkbench() {
         return;
     }
     hsBench.rows = null;
+    Object.keys(hsBlankNumber).forEach(k => delete hsBlankNumber[k]);
     if (window.hsView === "workbench") {
         hsShowBlankGrid(null, HS_BENCH_HINT);
     } else {
@@ -2364,7 +2489,11 @@ async function hsBenchToModel() {
         const preview = await hsFetchJson(`${HS_API}/import/workbench`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: "Workbench", rows: rows.slice(0, last).map(r => r.slice(0, width)) }),
+            body: JSON.stringify({
+                name: "Workbench",
+                rows: rows.slice(0, last).map(r => r.slice(0, width)),
+                formats: hsBenchFormats(fields, last, width),
+            }),
         });
         hsState.importSession = preview;
         hsRenderImportDialog(preview, null);
@@ -2374,6 +2503,133 @@ async function hsBenchToModel() {
     } finally {
         button.disabled = false;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Workbench templates: a ready table with example numbers and formulas (Excel style),
+// periods from the calendar, so Make it a model puts it on the calendar by itself.
+// Example numbers are only examples: the message says so.
+// ---------------------------------------------------------------------------
+
+function hsColLetter(i) {   // 0 -> A
+    let s = "", n = i + 1;
+    while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+    return s;
+}
+
+function hsTemplate(kind) {
+    const y = new Date().getFullYear();
+    const months = HS_MONTHS_TR.map(m => `${m} ${y}`);
+    const t = { rows: [], formats: {} };
+    // rows: [label, value(colIndex 1..n, letter) or formula builder]
+    const build = (periods, spec) => {
+        t.rows.push(["Kalem", ...periods]);
+        spec.forEach(([label, cell, fmt], r) => {
+            const row = [label];
+            periods.forEach((_, i) => {
+                const L = hsColLetter(i + 1);
+                const prev = i > 0 ? hsColLetter(i) : null;
+                row.push(typeof cell === "function" ? cell(L, i, prev) : (cell === null ? "" : String(cell)));
+                if (fmt) t.formats[`${r + 1}:col_${i + 2}`] = fmt;
+            });
+            t.rows.push(row);
+        });
+    };
+    const grow = (base, pct) => (L, i) => String(Math.round(base * Math.pow(1 + pct, i)));
+    if (kind === "budget") {
+        // rows (1-based): 2 Gelir, 3 SMM, 4 Brüt kâr, 5 Personel, 6 Kira, 7 Pazarlama, 8 Diğer, 9 Faaliyet kârı, 10 Brüt marj, 11 Faaliyet marjı
+        build(months, [
+            ["Gelir", grow(1000000, 0.02), "int"],
+            ["Satılan malın maliyeti", grow(600000, 0.02), "int"],
+            ["Brüt kâr", L => `=${L}2-${L}3`, "int"],
+            ["Personel", () => "180000", "int"],
+            ["Kira", () => "40000", "int"],
+            ["Pazarlama", () => "30000", "int"],
+            ["Diğer giderler", () => "20000", "int"],
+            ["Faaliyet kârı", L => `=${L}4-${L}5-${L}6-${L}7-${L}8`, "int"],
+            ["Brüt kâr marjı", L => `=IF(${L}2=0,0,${L}4/${L}2)`, "pct1"],
+            ["Faaliyet kâr marjı", L => `=IF(${L}2=0,0,${L}9/${L}2)`, "pct1"],
+        ]);
+    } else if (kind === "sales") {
+        build(months, [
+            ["Adet", grow(500, 0.03), "int"],
+            ["Birim fiyat", () => "1250", "int"],
+            ["Brüt ciro", L => `=${L}2*${L}3`, "int"],
+            ["İskonto oranı", () => "0,05", "pct1"],
+            ["İskonto", L => `=${L}4*${L}5`, "int"],
+            ["Net ciro", L => `=${L}4-${L}6`, "int"],
+        ]);
+    } else if (kind === "staff") {
+        build(months, [
+            ["Kişi sayısı", () => "12", "int"],
+            ["Ortalama brüt maaş", () => "60000", "int"],
+            ["Brüt maaş toplamı", L => `=${L}2*${L}3`, "int"],
+            ["İşveren payı oranı", () => "0,2", "pct1"],
+            ["İşveren payı", L => `=${L}4*${L}5`, "int"],
+            ["Yan haklar", () => "45000", "int"],
+            ["Toplam personel maliyeti", L => `=${L}4+${L}6+${L}7`, "int"],
+        ]);
+    } else if (kind === "cashflow") {
+        const now = new Date();
+        const weeks = [];
+        for (let i = 0; i < 13; i++) {
+            const d = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + 7 * i));
+            weeks.push(hsDateLabels(d.toISOString().slice(0, 10)).Week);
+        }
+        // 2 Açılış, 3 Tahsilatlar, 4 Diğer girişler, 5 Toplam giriş, 6 Tedarikçi, 7 Maaşlar, 8 Kira,
+        // 9 Vergi, 10 Diğer çıkışlar, 11 Toplam çıkış, 12 Net nakit akışı, 13 Kapanış
+        build(weeks, [
+            ["Açılış nakdi", (L, i, prev) => (i === 0 ? "500000" : `=${prev}13`), "int"],
+            ["Tahsilatlar", () => "250000", "int"],
+            ["Diğer girişler", () => "10000", "int"],
+            ["Toplam giriş", L => `=${L}3+${L}4`, "int"],
+            ["Tedarikçi ödemeleri", () => "150000", "int"],
+            ["Maaşlar", (L, i) => (i % 4 === 3 ? "180000" : "0"), "int"],
+            ["Kira", (L, i) => (i % 4 === 0 ? "40000" : "0"), "int"],
+            ["Vergi", () => "15000", "int"],
+            ["Diğer çıkışlar", () => "20000", "int"],
+            ["Toplam çıkış", L => `=${L}6+${L}7+${L}8+${L}9+${L}10`, "int"],
+            ["Net nakit akışı", L => `=${L}5-${L}11`, "int"],
+            ["Kapanış nakdi", L => `=${L}2+${L}12`, "int"],
+        ]);
+    }
+    return t;
+}
+
+const HS_TEMPLATE_NAMES = { budget: "Budget, 12 months", cashflow: "Cash flow, 13 weeks", sales: "Sales plan, 12 months", staff: "Staff cost, 12 months" };
+
+function hsLoadTemplate(kind) {
+    const t = hsTemplate(kind);
+    if (!t.rows.length) return;
+    if (hsBenchHasData() && !confirm("Replace what is in the Workbench with this template?")) return;
+    const fields = hsBenchFields();
+    const rows = createEmptyRows(EMPTY_ROW_COUNT);
+    t.rows.forEach((r, i) => r.forEach((v, j) => { rows[i][fields[j]] = v; }));
+    hsBench.rows = rows;
+    Object.keys(hsBlankNumber).forEach(k => delete hsBlankNumber[k]);
+    Object.assign(hsBlankNumber, t.formats);
+    if (window.hsView === "workbench") {
+        hsShowBlankGrid(rows, HS_BENCH_HINT);
+        hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
+    } else {
+        hsShowWorkbench();
+    }
+    const widths = [{ key: "col_1", newWidth: 190 }];
+    for (let j = 2; j <= t.rows[0].length; j++) widths.push({ key: `col_${j}`, newWidth: 96 });
+    gridApi.setColumnWidths(widths);
+    hsShowMessage(`${HS_TEMPLATE_NAMES[kind]}: the numbers are only examples — write your own over them. `
+        + "Rows like Brüt kâr are formulas (click a cell to see it above). When it is ready: Make it a model.", false);
+}
+
+// Number formats of the Workbench cells, for the Excel file Make it a model writes: {"row,col": code}
+function hsBenchFormats(fields, rowCount, width) {
+    const out = {};
+    Object.entries(hsBlankNumber).forEach(([key, code]) => {
+        const [r, field] = key.split(":");
+        const c = fields.indexOf(field);
+        if (Number(r) < rowCount && c >= 0 && c < width) out[`${r},${c}`] = code;
+    });
+    return out;
 }
 
 // Visiting Market Data: keep the Workbench in this browser tab (sessionStorage), sparse.
@@ -2388,6 +2644,7 @@ function hsStashBench() {
         }));
         window.sessionStorage.setItem("hs-bench", JSON.stringify({
             view: window.hsView, lastFile: hsBench.lastFile, rows: (hsBench.rows || []).length, cells,
+            numbers: hsBlankNumber,
         }));
     } catch (error) {
         console.warn("Workbench not kept", error);
@@ -2410,6 +2667,7 @@ function hsRestoreBench() {
         hsBench.rows = rows;
     }
     if (saved.lastFile) hsBench.lastFile = saved.lastFile;
+    Object.assign(hsBlankNumber, saved.numbers || {});
     return saved;
 }
 
@@ -2782,6 +3040,10 @@ function hsRunAction(action) {
         if (button) {
             button.click();
         }
+    } else if (verb === "template") {
+        hsLoadTemplate(kind);
+    } else if (verb === "numfmt") {
+        hsApplyNumberFormat(kind);
     } else if (verb === "insert") {
         hsInsert(kind);
     } else if (verb === "delete") {
@@ -3071,6 +3333,8 @@ async function hsCommitXray(box, overwrite) {
                 column_dimension: columnDimension,
                 model: Number(box.dataset.model || 0),
                 overwrite: Boolean(overwrite),
+                year: box.querySelector(".xray-year") && box.querySelector(".xray-year").value
+                    ? Number(box.querySelector(".xray-year").value) : null,
             }),
         });
         const body = await response.json().catch(() => ({}));
@@ -3128,8 +3392,14 @@ function hsRenderXray(x) {
                 m.total_sheets.length ? `<li>${list(m.total_sheets)} sayfası: Ay toplamı, HyperSheet kendisi hesaplar.</li>` : "",
             ].join("");
             parts.push(`<p><b>${e(m.name)}</b> tek bir tablo olabilir:</p><ul>${dims}${extra}</ul>`);
+            const cal = m.calendar || {};
+            const yearField = cal.needs_year
+                ? `<label title="Ocak…Aralık takvime bağlanır: Yıl, Yarıyıl ve Çeyrek toplamları çıkar. Boş bırakırsanız bağlanmaz.">Ayların yılı
+                       <input class="xray-year" type="number" min="1990" max="2040" step="1" value="${cal.year || new Date().getFullYear()}"></label>`
+                : "";
             parts.push(`<div class="xray-import" data-model="${m.index}">
                 <label>Sütunlara ad ver <input class="xray-coldim" type="text" maxlength="60" placeholder="örn. Bölge"></label>
+                ${yearField}
                 <button class="btn primary xray-import-btn" type="button">Bu yapıyla içe aktar</button>
                 <span class="import-error xray-import-error"></span>
             </div>`);

@@ -127,3 +127,18 @@ def test_months_without_year_wait_for_link(client):
     out = _workbench_model(client, rows, "Ay")
     assert out["calendar_linked"] == []
     assert client.get("/api/v1/hyper/files/Plan/model").json()["calendar_candidates"] == ["Ay"]
+
+
+def test_xray_asks_year_and_links(client, tmp_path):
+    from tests.test_excel_xray import messy_workbook, save
+    src = save(messy_workbook(), tmp_path / "Bütçe 2025.xlsx")
+    with open(src, "rb") as fh:
+        up = client.post("/api/v1/hyper/import/preview", files={"file": ("Bütçe 2025.xlsx", fh)}).json()
+    x = client.post("/api/v1/hyper/import/xray", json={"upload_id": up["upload_id"]}).json()
+    grid = [m for m in x["models"] if m["kind"] == "grid"][0]
+    assert grid["calendar"] == {"needs_year": True, "year": 2025}
+    r = client.post("/api/v1/hyper/import/xray/commit", json={
+        "upload_id": up["upload_id"], "name": "B", "column_dimension": "Bölge", "year": 2025}).json()
+    assert r["calendar_linked"] == ["Ay"]
+    m = client.get("/api/v1/hyper/files/B/model").json()
+    assert m["date_dimensions"][0]["name"] == "Ay" and m["date_dimensions"][0]["grain"] == "Month"

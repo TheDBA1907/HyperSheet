@@ -1785,3 +1785,87 @@ body {
 .cal-all:hover {
     text-decoration: underline;
 }
+
+/* Workbench: the typing box grows with the text (cell-editor.js) */
+.hs-grow-editor {
+    display: block;
+    box-sizing: border-box;
+    min-height: 20px;
+    margin: 0;
+    padding: 1px 4px;
+    border: 2px solid #217346;
+    background: #ffffff;
+    color: #111827;
+    line-height: 16px;
+    resize: none;
+    overflow: hidden;
+    outline: none;
+}
+
+/* long text spills over the empty cells on its right, like Excel */
+.ag-cell.hs-spill {
+    overflow: visible;
+    text-overflow: clip;
+    z-index: 1;
+}
+
+.ag-cell.hs-spill .ag-cell-value,
+.ag-cell-value.hs-spill {
+    overflow: visible;
+    text-overflow: clip;
+    pointer-events: none;   /* the spilled text must not block clicks on the next cells */
+}
+
+.ag-cell.hs-spill * {
+    pointer-events: none;
+    overflow: visible;
+}
+
+.xray-import .xray-year {
+    width: 80px;
+}
+
+/* + Dimension */
+.dim-add {
+    width: 100%;
+    margin: 6px 0 4px;
+    border-style: dashed;
+}
+
+.dim-modal {
+    width: min(460px, 94vw);
+}
+
+.dim-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 8px 0;
+    font-size: 13px;
+    color: #cbd5e1;
+}
+
+.dim-field input,
+.dim-field textarea {
+    background: #202a35;
+    color: #f3f4f6;
+    border: 1px solid #3b4654;
+    border-radius: 5px;
+    padding: 6px 8px;
+    font: inherit;
+    resize: vertical;
+}
+
+.dim-existing {
+    border: 1px solid #2b3440;
+    border-radius: 6px;
+    padding: 8px 10px;
+    margin: 8px 0;
+    font-size: 13px;
+    color: #cbd5e1;
+}
+
+.dim-existing label {
+    display: block;
+    margin: 4px 0;
+}

@@ -47,6 +47,12 @@
         <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false">File</button>
         <div class="menu-dropdown" role="menu" hidden>
             <button type="button" role="menuitem" data-action="file-new">New (blank Workbench)</button>
+            <div class="menu-heading">New from a template</div>
+            <button type="button" role="menuitem" data-action="template-budget">Budget, 12 months</button>
+            <button type="button" role="menuitem" data-action="template-cashflow">Cash flow, 13 weeks</button>
+            <button type="button" role="menuitem" data-action="template-sales">Sales plan, 12 months</button>
+            <button type="button" role="menuitem" data-action="template-staff">Staff cost, 12 months</button>
+            <div class="menu-separator" role="separator"></div>
             <button type="button" role="menuitem" data-action="file-open">Open… <kbd>Ctrl O</kbd></button>
             <div class="menu-separator" role="separator"></div>
             <button type="button" role="menuitem" data-action="file-save" data-mirror="exportExcelButton">Save <kbd>Ctrl S</kbd></button>
@@ -170,6 +176,28 @@
         <button class="align-button" type="button" data-align="left" aria-label="Align left" aria-pressed="false" title="Align left"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5H14M2 6.5H10M2 9.5H14M2 12.5H10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
         <button class="align-button" type="button" data-align="center" aria-label="Center" aria-pressed="false" title="Center"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5H14M4 6.5H12M2 9.5H14M4 12.5H12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
         <button class="align-button" type="button" data-align="right" aria-label="Align right" aria-pressed="false" title="Align right"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5H14M6 6.5H14M2 9.5H14M6 12.5H14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+    </div>
+
+    <div class="menu-item source-menu">
+        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="How numbers are shown (the value does not change). In a workbook the format follows the measure.">123 ▾</button>
+        <div class="menu-dropdown source-dropdown" role="menu" hidden>
+            <div class="menu-heading">Number format</div>
+            <button type="button" role="menuitem" data-action="numfmt-general">General <kbd>1234,5</kbd></button>
+            <button type="button" role="menuitem" data-action="numfmt-int">Number <kbd>1.235</kbd></button>
+            <button type="button" role="menuitem" data-action="numfmt-dec2">Number, 2 decimals <kbd>1.234,50</kbd></button>
+            <button type="button" role="menuitem" data-action="numfmt-acc">Accounting <kbd>(1.235)</kbd></button>
+            <div class="menu-separator" role="separator"></div>
+            <button type="button" role="menuitem" data-action="numfmt-pct0">Percent <kbd>%69</kbd></button>
+            <button type="button" role="menuitem" data-action="numfmt-pct1">Percent, 1 decimal <kbd>%68,5</kbd></button>
+            <button type="button" role="menuitem" data-action="numfmt-pct2">Percent, 2 decimals <kbd>%68,53</kbd></button>
+            <div class="menu-separator" role="separator"></div>
+            <button type="button" role="menuitem" data-action="numfmt-try">Turkish lira <kbd>₺1.235</kbd></button>
+            <button type="button" role="menuitem" data-action="numfmt-usd">US dollar <kbd>$1.235</kbd></button>
+            <button type="button" role="menuitem" data-action="numfmt-eur">Euro <kbd>€1.235</kbd></button>
+            <div class="menu-separator" role="separator"></div>
+            <button type="button" role="menuitem" data-action="numfmt-k">Thousands <kbd>1,2 B</kbd></button>
+            <button type="button" role="menuitem" data-action="numfmt-m">Millions <kbd>1,2 Mn</kbd></button>
+        </div>
     </div>
 
     <button class="btn not-ready" disabled>Explain</button>
@@ -300,6 +328,26 @@
     </div>
 </div>
 
+<div id="dimModal" class="modal-backdrop" hidden>
+    <div class="modal dim-modal" role="dialog" aria-modal="true" aria-labelledby="dimTitle">
+        <h2 id="dimTitle">Add a dimension</h2>
+        <p class="modal-file">For example <b>Bölge</b> with Marmara, Ege, Akdeniz. Every formula works in every item, and the totals follow.</p>
+        <label class="dim-field">Name <input id="dimName" type="text" maxlength="60" placeholder="Bölge" autocomplete="off"></label>
+        <label class="dim-field">Items, one per line
+            <textarea id="dimMembers" rows="5" placeholder="Marmara&#10;Ege&#10;Akdeniz"></textarea></label>
+        <fieldset class="dim-existing">
+            <legend>The numbers already in the workbook</legend>
+            <label><input type="radio" name="dimExisting" value="first" checked> go under the first item (the others start empty)</label>
+            <label><input type="radio" name="dimExisting" value="copy"> are copied to every item (a starting point to change)</label>
+        </fieldset>
+        <p id="dimError" class="import-error"></p>
+        <div class="modal-actions">
+            <button id="dimCancel" class="btn" type="button">Cancel</button>
+            <button id="dimSave" class="btn primary" type="button">Add</button>
+        </div>
+    </div>
+</div>
+
 <div id="calModal" class="modal-backdrop" hidden>
     <div class="modal cal-modal" role="dialog" aria-modal="true" aria-labelledby="calTitle">
         <div class="cal-head">
@@ -372,7 +420,9 @@
 
 <!-- HyperSheet runs in this browser: data never goes to the server (must load before the other scripts) -->
 <script src="{{ asset('js/browser-backend.js') }}"></script>
+<script src="{{ asset('js/cell-editor.js') }}"></script>
 <script src="{{ asset('js/hypersheet.js') }}"></script>
+<script src="{{ asset('js/sheet-formula.js') }}"></script>
 <script src="{{ asset('js/pivot.js') }}"></script>
 
 </body>

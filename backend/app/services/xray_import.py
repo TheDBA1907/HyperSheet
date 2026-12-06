@@ -20,7 +20,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from app.services import excel_xray
+from app.services import excel_xray, numformats
 from app.storage.formula import _NEEDS_BRACKETS
 from app.storage.hyperfile import HyperFile, HyperFileError
 
@@ -210,6 +210,15 @@ def import_grid(
                     notes.append(f"'{name} = {expr}' formülü eklenemedi.")
                     formulas.pop(name, None)
                 break
+        # Excel'deki sayı biçimleri (ör. Kâr Marjı 0.0%) ölçüye taşınır
+        numbers = {}
+        for name, r in input_rows + formula_rows + value_rows:
+            code = numformats.from_excel(wb_f[sheets[0]].cell(r, cols[0]).number_format) if cols else None
+            if code:
+                numbers[name] = code
+        if numbers:
+            f.set_meta("formats", json.dumps({"members": {}, "dims": {}, "numbers": {measure_dim: numbers}},
+                                             ensure_ascii=False))
         f.set_meta("layout", json.dumps({
             "rows": [measure_dim], "columns": [column_dimension],
             "filterDims": [month_dim] if month_dim else [], "filters": {},

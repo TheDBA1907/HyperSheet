@@ -66,3 +66,17 @@ def test_workbench_to_model_via_xray(client):
 def test_empty_workbench(client):
     r = client.post("/api/v1/hyper/import/workbench", json={"rows": [["", ""]]})
     assert r.status_code == 400 and "empty" in r.json()["detail"]
+
+
+def test_long_budget_is_a_grid_not_a_list(client):
+    """10+ kalem, sütunlarda aylar: düz liste değil, çapraz tablo (bütçe) sayılmalı."""
+    months = ["Ocak 2026", "Şubat 2026", "Mart 2026"]
+    rows = [["Kalem", *months]]
+    for i in range(1, 11):
+        rows.append([f"Gider {i}", "10", "20", "30"])
+    rows.append(["Toplam gider", *[f"=SUM({c}2:{c}11)" for c in "BCD"]])
+    rows.append(["Gelir", "500", "600", "700"])
+    rows.append(["Kâr", *[f"={c}13-{c}12" for c in "BCD"]])
+    p = client.post("/api/v1/hyper/import/workbench", json={"rows": rows}).json()
+    x = client.post("/api/v1/hyper/import/xray", json={"upload_id": p["upload_id"]}).json()
+    assert [m["kind"] for m in x["models"]] == ["grid"]

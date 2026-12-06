@@ -150,10 +150,15 @@ def test_formats_api(client):
     import_file(client)
     body = {"members": {"Ölçü": {"Gelir": "center"}}, "dims": {"Bölge": "right"}}
     r = client.put("/api/v1/hyper/files/test/formats", json=body)
-    assert r.status_code == 200 and r.json() == body
-    assert client.get("/api/v1/hyper/files/test/model").json()["formats"] == body
+    assert r.status_code == 200 and r.json() == {**body, "numbers": {}}
+    assert client.get("/api/v1/hyper/files/test/model").json()["formats"] == {**body, "numbers": {}}
     bad = client.put("/api/v1/hyper/files/test/formats", json={"dims": {"Bölge": "justify"}})
     assert bad.status_code == 400
+    # sayı biçimi ölçüye bağlı; "general" kaydedilmez
+    nums = {**body, "numbers": {"Ölçü": {"Gelir": "pct1", "Gider": "general"}}}
+    r = client.put("/api/v1/hyper/files/test/formats", json=nums)
+    assert r.json()["numbers"] == {"Ölçü": {"Gelir": "pct1"}}
+    assert client.put("/api/v1/hyper/files/test/formats", json={"numbers": {"Ölçü": {"Gelir": "xyz"}}}).status_code == 400
 
 
 def test_layout_is_saved_with_the_file(client):

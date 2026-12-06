@@ -186,11 +186,12 @@ class HyperFile:
         dims = self._con.execute("SELECT id, name FROM hs_dimensions ORDER BY sort_order").fetchall()
         return [{"name": name, "members": self.members(name)} for _, name in dims]
 
-    def add_dimension(self, name: str, members: Sequence[str] = ()) -> None:
+    def add_dimension(self, name: str, members: Sequence[str] = (), copy_to_all: bool = False) -> None:
         """Yeni boyut ekler.
 
         Dosyada hucre varsa, mevcut hucreler ilk elemana yerlesir (Improv gibi).
-        Bu yuzden o durumda en az bir eleman verilmelidir.
+        Bu yuzden o durumda en az bir eleman verilmelidir. copy_to_all: mevcut rakamlar
+        her elemana kopyalanir (ör. bir bölgenin bütçesi her bölge için başlangıç olur).
         """
         name = name.strip()
         if not name:
@@ -212,6 +213,19 @@ class HyperFile:
             self._con.execute(f"ALTER TABLE hs_cells ADD COLUMN d_{dim_id} INTEGER")
             if first_member_id is not None:
                 self._con.execute(f"UPDATE hs_cells SET d_{dim_id} = ?", [first_member_id])
+            if copy_to_all and first_member_id is not None:
+                columns = [r[0] for r in self._con.execute(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'hs_cells' "
+                    "ORDER BY ordinal_position").fetchall()]
+                others = [r[0] for r in self._con.execute(
+                    "SELECT id FROM hs_members WHERE dimension_id = ? AND id <> ? ORDER BY sort_order",
+                    [dim_id, first_member_id]).fetchall()]
+                target = f"d_{dim_id}"
+                select = ", ".join("?" if c == target else c for c in columns)
+                for mid in others:
+                    self._con.execute(
+                        f"INSERT INTO hs_cells ({', '.join(columns)}) SELECT {select} FROM hs_cells WHERE {target} = ?",
+                        [mid, first_member_id])
 
     def rename_dimension(self, old: str, new: str) -> None:
         dim_id = self._dim_id(old)
