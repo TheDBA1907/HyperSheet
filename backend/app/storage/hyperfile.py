@@ -659,6 +659,9 @@ class HyperFile:
         ordered, mapping = datelevels.level_members(dates, level)
         return dim_id, level, ordered, mapping
 
+    def cell_count(self) -> int:
+        return self._con.execute("SELECT count(*) FROM hs_cells").fetchone()[0]
+
     def axis_members(self, name: str) -> list[str]:
         """Members of a dimension or of a date level, in order."""
         lv = self._level(name)
@@ -671,6 +674,7 @@ class HyperFile:
         rows: Sequence[str],
         columns: Sequence[str] = (),
         filters: Mapping[str, str | Sequence[str]] | None = None,
+        max_cells: int | None = None,
     ) -> dict:
         """Satir/sutun boyutlarina gore toplam tablosu.
 
@@ -786,8 +790,46 @@ class HyperFile:
                 combos = [c for c in combos if tuple(c[p][0] for p in positions) in valid]
             return combos
 
-        row_axis = axis(row_items)
-        col_axis = axis(col_items)
+        # Two or more dimensions on one axis (Dept × Kişi × Tarih): only the combinations
+        # that have data, like an Excel pivot — not every member with every member.
+        # (One dimension alone keeps all its members, so empty months can still be typed in.)
+        n_rows = len(row_items)
+        data_keys = [k[:len(axis_items)] for k in lookup]
+        formula_member_ids = set(formulas)
+
+        def data_axis(items: list, start: int) -> list[tuple]:
+            ranks, labels = [], []
+            for it in items:
+                ms = members_of(it)
+                ranks.append({m[0]: i for i, m in enumerate(ms)})
+                labels.append(dict(ms))
+            # positions on a dimension that has formula members: those members have no
+            # cells of their own, so they join every data combination
+            fpos = [p for p, it in enumerate(items)
+                    if it[0] == "dim" and it[1] in formula_dims]
+            seen = set()
+            for key in data_keys:
+                part = key[start:start + len(items)]
+                if all(part[p] in ranks[p] for p in range(len(items))):
+                    seen.add(part)
+            if fpos:
+                expanded = set()
+                for part in seen:
+                    variants = [part]
+                    for p in fpos:
+                        fmids = [m for m in ranks[p] if m in formula_member_ids]
+                        variants += [v[:p] + (m,) + v[p + 1:] for v in list(variants) for m in fmids]
+                    expanded.update(variants)
+                seen = expanded
+            ordered = sorted(seen, key=lambda t: tuple(ranks[p][t[p]] for p in range(len(items))))
+            return [tuple((mid, labels[p][mid]) for p, mid in enumerate(t)) for t in ordered]
+
+        row_axis = data_axis(row_items, 0) if len(row_items) > 1 else axis(row_items)
+        col_axis = data_axis(col_items, n_rows) if len(col_items) > 1 else axis(col_items)
+        if max_cells is not None and len(row_axis) * max(len(col_axis), 1) > max_cells:
+            raise HyperFileError(
+                f"Tablo çok büyük ({len(row_axis) * max(len(col_axis), 1):,} hücre). "
+                "Bir boyutu filtreye taşıyın ya da eleman seçin.".replace(",", "."))
 
         if not relevant:
             values = [

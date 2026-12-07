@@ -410,6 +410,14 @@ def link_calendar(name: str, dimension: str, req: CalendarLinkRequest):
     return {"dimension": dimension, "linked": len(links), "links": links}
 
 
+def _cartesian(f: HyperFile, req: "PivotRequest", dims: list[str]) -> int:
+    n = 1
+    for dim in dims:
+        wanted = req.filters.get(dim)
+        n *= len(wanted) if wanted else len(f.axis_members(dim))
+    return n
+
+
 class PivotRequest(BaseModel):
     rows: list[str] = []
     columns: list[str] = []
@@ -417,12 +425,19 @@ class PivotRequest(BaseModel):
 
 
 def _check_pivot_size(f: HyperFile, req: "PivotRequest") -> None:
-    """Tablo cok buyukse hesaplamadan once uyar."""
+    """Tablo cok buyukse hesaplamadan once uyar.
+
+    Bir eksende birden cok boyut varsa yalniz verisi olan kombinasyonlar gosterilir
+    (pivot icinde, max_cells ile kontrol edilir); burada tek boyutlu eksenler sayilir,
+    cok boyutlu eksen icin kaba ust sinir: hucre sayisi."""
     size = 1
-    for dim in req.rows + req.columns:
-        wanted = req.filters.get(dim)
-        size *= len(wanted) if wanted else len(f.axis_members(dim))
-    if size > MAX_PIVOT_CELLS:
+    for axis_dims in (req.rows, req.columns):
+        if len(axis_dims) == 1:
+            wanted = req.filters.get(axis_dims[0])
+            size *= len(wanted) if wanted else len(f.axis_members(axis_dims[0]))
+        elif len(axis_dims) > 1:
+            size *= max(1, min(f.cell_count(), _cartesian(f, req, axis_dims)))
+    if size > MAX_PIVOT_CELLS * 50:
         raise HTTPException(
             400,
             f"Tablo çok büyük ({size:,} hücre). Bir boyutu filtreye taşıyın ya da eleman seçin.".replace(",", "."),
@@ -434,7 +449,8 @@ def file_pivot(name: str, req: PivotRequest):
     f = _open(name)
     try:
         _check_pivot_size(f, req)
-        return f.pivot(rows=req.rows, columns=req.columns, filters={k: v for k, v in req.filters.items() if v})
+        return f.pivot(rows=req.rows, columns=req.columns, filters={k: v for k, v in req.filters.items() if v},
+                       max_cells=MAX_PIVOT_CELLS)
     except HyperFileError as error:
         raise HTTPException(400, str(error))
     finally:
@@ -615,7 +631,7 @@ def export_pivot(name: str, req: PivotRequest, format: str = "xlsx"):
     try:
         _check_pivot_size(f, req)
         filters = {k: v for k, v in req.filters.items() if v}
-        pivot = f.pivot(rows=req.rows, columns=req.columns, filters=filters)
+        pivot = f.pivot(rows=req.rows, columns=req.columns, filters=filters, max_cells=MAX_PIVOT_CELLS)
         if format != "xlsx":
             stem = _hyper_path(name).stem
             data = export_service.build_delimited(
