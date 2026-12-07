@@ -1107,11 +1107,12 @@ function hsValueColumn(colDef) {
         type: "rightAligned",
         valueFormatter: hsFormatValue,
         valueParser: p => p.newValue, // the server parses (Turkish format, empty = no data)
-        editable: params => hsState.writable && !hsParamsFormula(params),
+        editable: params => hsState.writable && !(params.data && params.data._sub) && !hsParamsFormula(params),
         cellClass: params => [
             "ag-right-aligned-cell", // numbers sit right, like Excel (the column type's class is replaced here)
             typeof getCellSelectionClass === "function" ? getCellSelectionClass(params) : "",
-            hsParamsFormula(params) ? "hs-formula" : (hsState.writable ? "hs-editable" : "hs-aggregate"),
+            params.data && params.data._sub ? "hs-group-total"
+                : hsParamsFormula(params) ? "hs-formula" : (hsState.writable ? "hs-editable" : "hs-aggregate"),
         ].join(" "),
         minWidth: 64, // never narrower than an Excel column
         ...colDef,
@@ -1159,9 +1160,85 @@ function hsBuildColumnTree(columnHeaders) {
     return roots;
 }
 
-function hsRenderPivotGrid(result) {
+// ⊞ / ⊟ groups (Yuri, 7 Dec): with 2+ dimensions on Rows, each group gets a row with its
+// subtotal (from the server, so margins are right) and opens / closes with a click.
+// Groups start closed. The open groups are remembered while the Rows stay the same.
+const hsGroups = { key: "", open: new Set() };
+const HS_SEP = "\u0000";
+
+function hsGroupedResult(raw) {
+    const n = hsState.layout.rows.length;
+    if (n < 2 || !raw.row_subtotals) return raw;
+    const layoutKey = hsState.file + HS_SEP + hsState.layout.rows.join(HS_SEP);
+    if (hsGroups.key !== layoutKey) {
+        hsGroups.key = layoutKey;
+        hsGroups.open = new Set();
+    }
+    const subs = raw.row_subtotals.map(level => {
+        const m = new Map();
+        level.row_headers.forEach((h, i) => m.set(h.join(HS_SEP), level.values[i]));
+        return m;
+    });
+    const out = { ...raw, row_headers: [], values: [], sub: [], open: [] };
+    const isOpen = prefix => hsGroups.open.has(prefix.join(HS_SEP));
+    let prev = null;
+    raw.row_headers.forEach((headers, r) => {
+        for (let k = 1; k < n; k++) {
+            const prefix = headers.slice(0, k);
+            const changed = !prev || prev.slice(0, k).some((v, i) => v !== headers[i]);
+            if (!changed) continue;
+            // the group row shows only if all its parents are open
+            if (k > 1 && !isOpen(headers.slice(0, k - 1))) continue;
+            if (k > 1 && ![...Array(k - 1).keys()].every(j => isOpen(headers.slice(0, j + 1)))) continue;
+            out.row_headers.push([...prefix, ...Array(n - k).fill("")]);
+            out.values.push(subs[k - 1].get(prefix.join(HS_SEP)) || raw.values[r].map(() => null));
+            out.sub.push(k);
+            out.open.push(isOpen(prefix));
+        }
+        prev = headers;
+        const visible = [...Array(n - 1).keys()].every(j => isOpen(headers.slice(0, j + 1)));
+        if (visible) {
+            out.row_headers.push(headers);
+            out.values.push(raw.values[r]);
+            out.sub.push(0);
+            out.open.push(false);
+        }
+    });
+    return out;
+}
+
+function hsToggleGroup(r) {
+    const res = hsState.lastResult;
+    if (!res || !res.sub || !res.sub[r]) return;
+    const key = res.row_headers[r].slice(0, res.sub[r]).join(HS_SEP);
+    if (hsGroups.open.has(key)) {
+        // closing a group closes the groups inside it too
+        [...hsGroups.open].forEach(k => { if (k === key || k.startsWith(key + HS_SEP)) hsGroups.open.delete(k); });
+    } else {
+        hsGroups.open.add(key);
+    }
+    hsRenderPivotGrid(hsState.rawResult);
+}
+
+function hsExpandAllGroups(open) {
+    const raw = hsState.rawResult;
+    if (!raw || !raw.row_subtotals) return;
+    hsGroups.open = new Set();
+    if (open) {
+        raw.row_headers.forEach(h => {
+            for (let k = 1; k < h.length; k++) hsGroups.open.add(h.slice(0, k).join(HS_SEP));
+        });
+    }
+    hsRenderPivotGrid(raw);
+}
+window.hsExpandAllGroups = hsExpandAllGroups;
+window.hsHasGroups = () => !!(window.hsPivotMode && hsState.rawResult && hsState.rawResult.row_subtotals);
+
+function hsRenderPivotGrid(rawResult) {
     const l = hsState.layout;
     const rowDims = l.rows;
+    hsState.rawResult = rawResult;
+    const result = hsGroupedResult(rawResult);
 
     const rowNumberColumn = typeof createRowNumberColumn === "function" ? [createRowNumberColumn()] : [];
     const columnDefs = rowNumberColumn.concat(rowDims.map((dim, i) => ({
@@ -1174,11 +1251,17 @@ function hsRenderPivotGrid(result) {
         headerClass: "hs-header-left",
         cellClass: params => {
             const label = params.data && result.row_headers[params.data._r] ? result.row_headers[params.data._r][i] : null;
+            const sub = params.data && result.sub ? result.sub[params.data._r] : 0;
             return [
                 typeof getCellSelectionClass === "function" ? getCellSelectionClass(params) : "",
                 "pivot-row-header",
                 hsFormulaText(dim, label) !== null ? "hs-formula-label" : "",
+                sub && sub === i + 1 ? "hs-group-label" : "",
             ].join(" ");
+        },
+        onCellClicked: params => {
+            const sub = params.data && result.sub ? result.sub[params.data._r] : 0;
+            if (sub && sub === i + 1) hsToggleGroup(params.data._r);
         },
     })));
 
@@ -1195,9 +1278,18 @@ function hsRenderPivotGrid(result) {
     hsState.lastResult = result;
     hsState.writable = hsSummedDimensions().length === 0 && !hsUsesDateLevel();
 
+    const grouped = !!result.sub;
     const rowData = result.row_headers.map((headers, r) => {
         const row = { _r: r };
+        const sub = grouped ? result.sub[r] : 0;
+        if (sub) row._sub = sub;
         headers.forEach((label, i) => {
+            if (grouped) {
+                // group row: "⊞ Java" in its own column; data row: only its last label
+                if (sub) row[`r${i}`] = i === sub - 1 ? `${result.open[r] ? "⊟" : "⊞"} ${label}` : "";
+                else row[`r${i}`] = i === headers.length - 1 ? label : "";
+                return;
+            }
             // show a row label only when it changes (pivot style)
             const prev = r > 0 ? result.row_headers[r - 1] : null;
             const sameAsAbove = prev && prev.slice(0, i + 1).every((v, k) => v === headers[k]);

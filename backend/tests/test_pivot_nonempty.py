@@ -55,3 +55,23 @@ def test_still_too_big(tmp_path):
     with pytest.raises(HyperFileError):
         f.pivot(rows=["Dept", "Kişi", "Tarih"], columns=["Ölçü"], max_cells=10)
     f.close()
+
+
+def test_subtotals_for_groups(tmp_path):
+    f = HyperFile.create(tmp_path / "s.hyper")
+    f.add_dimension("Bölge", ["Ege", "Marmara"])
+    f.add_dimension("Şehir", ["İzmir", "Manisa", "İstanbul"])
+    f.add_dimension("Kalem", ["Gelir", "Gider"])
+    f.set_cells([({"Bölge": "Ege", "Şehir": "İzmir", "Kalem": "Gelir"}, 100),
+                 ({"Bölge": "Ege", "Şehir": "Manisa", "Kalem": "Gelir"}, 50),
+                 ({"Bölge": "Ege", "Şehir": "İzmir", "Kalem": "Gider"}, 60),
+                 ({"Bölge": "Marmara", "Şehir": "İstanbul", "Kalem": "Gelir"}, 300),
+                 ({"Bölge": "Marmara", "Şehir": "İstanbul", "Kalem": "Gider"}, 200)])
+    f.set_formula("Kalem", "Marj", "(Gelir - Gider) / Gelir")
+    p = f.pivot(rows=["Bölge", "Şehir"], columns=["Kalem"])
+    sub = p["row_subtotals"][0]
+    t = {tuple(h): v for h, v in zip(sub["row_headers"], sub["values"])}
+    assert t[("Ege",)][:2] == [150, 60]
+    assert abs(t[("Ege",)][2] - 0.6) < 1e-9          # (150-60)/150, not a sum of margins
+    assert "row_subtotals" not in f.pivot(rows=["Bölge"], columns=["Kalem"])
+    f.close()

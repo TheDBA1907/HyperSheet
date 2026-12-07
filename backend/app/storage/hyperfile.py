@@ -838,11 +838,21 @@ class HyperFile:
             ]
         else:
             values = self._pivot_with_formulas(lookup, row_axis, col_axis, extra, filter_ids, formulas)
-        return {
+        out = {
             "row_headers": [[m[1] for m in ra] for ra in row_axis],
             "column_headers": [[m[1] for m in ca] for ca in col_axis],
             "values": values,
         }
+        if n_rows > 1:
+            # Subtotals for the ⊞ / ⊟ groups: the same table with only the first k row
+            # dimensions (formulas such as a margin are computed on the totals, not summed).
+            out["row_subtotals"] = []
+            for k in range(1, n_rows):
+                sub = self.pivot(rows=list(rows)[:k], columns=columns, filters=filters)
+                keep = [(h, v) for h, v in zip(sub["row_headers"], sub["values"])
+                        if any(x is not None for x in v)]
+                out["row_subtotals"].append({"row_headers": [h for h, _ in keep], "values": [v for _, v in keep]})
+        return out
 
     def _pivot_with_formulas(self, lookup, row_axis, col_axis, extra, filter_ids, formulas):
         """Formul iceren pivot: once toplanir, sonra formul hesaplanir.

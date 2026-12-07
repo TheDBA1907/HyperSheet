@@ -2083,3 +2083,19 @@ body {
     font-size: 12px;
     color: #fbbf24;
 }
+
+/* ⊞ / ⊟ groups in the pivot (Yuri, 7 Dec) */
+.ag-theme-quartz .ag-cell.hs-group-label {
+    cursor: pointer;
+    font-weight: 600;
+    overflow: visible;
+}
+
+.ag-theme-quartz .ag-cell.hs-group-label:hover {
+    color: #4f46e5;
+}
+
+.ag-theme-quartz .ag-cell.hs-group-total {
+    font-weight: 600;
+    background-color: #f5f6fa;
+}

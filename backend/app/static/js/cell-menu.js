@@ -155,6 +155,13 @@
             item("Clear formats", "", () => hsRunAction("style-clear")),
             separator(),
         );
+        if (window.hsHasGroups && window.hsHasGroups()) {
+            m.append(
+                item("Open all groups", "", () => window.hsExpandAllGroups(true)),
+                item("Close all groups", "", () => window.hsExpandAllGroups(false)),
+                separator(),
+            );
+        }
         if (where !== "column") {
             m.append(
                 item("Insert row", "Ctrl +", () => hsRunAction("insert-row")),
