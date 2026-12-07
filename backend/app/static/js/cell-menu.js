@@ -6,7 +6,7 @@
 // - Paste from a menu needs the browser's clipboard permission, which only exists on
 //   HTTPS (e.g. the Cloudflare link). On plain http:// the item is greyed; Ctrl+V works,
 //   and Shift + right-click still opens the browser's own menu with Paste.
-// - Number format items are copied from the "Number ▾" menu, so both stay the same.
+// - Number format items are copied from the "Number format ▾" menu, so both stay the same.
 // Loaded after pivot.js.
 
 (function () {
@@ -144,7 +144,7 @@
             submenu("Text color", copyFrom("color-")),
             submenu("Fill", copyFrom("fill-")),
             submenu("Borders", copyFrom("border-")),
-            submenu("Conditional", copyFrom("cond-")),
+            submenu("Highlight cells", copyFrom("cond-")),
             submenu("Align", panel => {
                 [["left", "Left"], ["center", "Center"], ["right", "Right"]].forEach(([a, name]) => {
                     panel.append(item(name, "", () => hsApplyAlignment(a)));

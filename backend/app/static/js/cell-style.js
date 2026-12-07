@@ -417,6 +417,13 @@
         document.querySelectorAll("[data-style-toggle]").forEach(btn => {
             btn.setAttribute("aria-pressed", String(!!s[btn.dataset.styleToggle]));
         });
+        // Number format menu: mark the format of the selected cell
+        const code = focused && focused.column && typeof hsNumberFormatOf === "function"
+            ? hsNumberFormatOf(focused.rowIndex, focused.column.getColDef().field || focused.column.getColId()) || "general"
+            : null;
+        document.querySelectorAll('.source-dropdown [data-action^="numfmt-"]').forEach(btn => {
+            btn.classList.toggle("current", btn.dataset.action === `numfmt-${code}`);
+        });
     }
 
     function setup() {
@@ -487,6 +494,8 @@
         };
         return { styles: pick(blankStyle), cond: pick(blankCond) };
     };
+
+    window.hsUpdateStyleButtons = () => updateButtons();
 
     window.hsClearBlankStyles = function () {
         Object.keys(blankStyle).forEach(k => delete blankStyle[k]);

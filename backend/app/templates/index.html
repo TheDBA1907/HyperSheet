@@ -68,7 +68,6 @@
             <button type="button" role="menuitem" data-action="delete-column">Delete column</button>
         </div>
     </div>
-    <div class="not-ready">View</div>
     <div class="menu-item">
         <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false">Insert</button>
         <div class="menu-dropdown" role="menu" hidden>
@@ -106,16 +105,13 @@
             <button type="button" role="menuitem" data-action="source-market">Market data (TCMB, FRED)…</button>
         </div>
     </div>
-    <div class="not-ready">Tools</div>
-    <div class="not-ready">AI</div>
-    <div class="not-ready">Help</div>
 </div>
 
 <div class="commandbar-separator" aria-hidden="true"></div>
 
 <div class="toolbar">
     <div class="menu-item source-menu">
-        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Import data from a file, a database or an online source">Data Source ▾</button>
+        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Import data from a file, a database or an online source">Import data ▾</button>
         <div class="menu-dropdown source-dropdown" role="menu" hidden>
                 <div class="menu-heading">Files</div>
                 <button type="button" role="menuitem" data-action="source-file">Excel or CSV file…</button>
@@ -149,7 +145,7 @@
     <button id="importSqlButton" type="button" hidden></button>
 
     <div class="menu-item source-menu">
-        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Download the table you see">Export Worksheet ▾</button>
+        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Download the table you see">Export ▾</button>
         <div class="menu-dropdown source-dropdown" role="menu" hidden>
             <div class="menu-heading">Download the table you see</div>
             <button type="button" role="menuitem" data-action="export-xlsx" data-mirror="exportExcelButton">Excel workbook <kbd>.xlsx</kbd></button>
@@ -182,7 +178,7 @@
         <button class="align-button" type="button" data-style-toggle="b" aria-pressed="false" title="Bold (Ctrl+B)"><b>B</b></button>
         <button class="align-button" type="button" data-style-toggle="i" aria-pressed="false" title="Italic (Ctrl+I)"><i style="font-family: Georgia, serif">I</i></button>
         <div class="menu-item">
-            <button class="align-button menu-button style-menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Text color"><span class="text-color-icon">A</span>▾</button>
+            <button class="align-button menu-button style-menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Text color"><span class="text-color-icon">A</span><span class="style-label">Text color</span>▾</button>
             <div class="menu-dropdown source-dropdown" role="menu" hidden>
                 <div class="menu-heading">Text color</div>
                 <button type="button" role="menuitem" data-action="color-none"><span class="swatch-label"><span class="swatch color-swatch-none"></span>Automatic</span></button>
@@ -196,7 +192,7 @@
             </div>
         </div>
         <div class="menu-item">
-            <button class="align-button menu-button style-menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Fill color"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5L7.5 4L12 8.5L7.5 13Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M3 8.5H12L7.5 13Z" fill="#fff2cc"/><path d="M13 10.5c0 1-.6 1.8-1 1.8s-1-.8-1-1.8.9-2 1-2.2c.1.2 1 1.2 1 2.2Z" fill="currentColor"/></svg>▾</button>
+            <button class="align-button menu-button style-menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Fill color"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5L7.5 4L12 8.5L7.5 13Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M3 8.5H12L7.5 13Z" fill="#fff2cc"/><path d="M13 10.5c0 1-.6 1.8-1 1.8s-1-.8-1-1.8.9-2 1-2.2c.1.2 1 1.2 1 2.2Z" fill="currentColor"/></svg><span class="style-label">Fill</span>▾</button>
             <div class="menu-dropdown source-dropdown" role="menu" hidden>
                 <div class="menu-heading">Fill</div>
                 <button type="button" role="menuitem" data-action="fill-none"><span class="swatch-label"><span class="swatch fill-swatch-none"></span>No fill</span></button>
@@ -211,7 +207,7 @@
             </div>
         </div>
         <div class="menu-item">
-            <button class="align-button menu-button style-menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Borders"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2.5V13.5M2.5 8H13.5" stroke="currentColor" stroke-width="1" stroke-dasharray="1.5 1.5"/></svg>▾</button>
+            <button class="align-button menu-button style-menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Borders"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2.5V13.5M2.5 8H13.5" stroke="currentColor" stroke-width="1" stroke-dasharray="1.5 1.5"/></svg><span class="style-label">Borders</span>▾</button>
             <div class="menu-dropdown source-dropdown" role="menu" hidden>
                 <div class="menu-heading">Borders</div>
                 <button type="button" role="menuitem" data-action="border-bottom">Bottom border</button>
@@ -228,7 +224,7 @@
     </div>
 
     <div class="menu-item source-menu">
-        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="How numbers are shown (the value does not change). In a workbook the format follows the measure.">Number ▾</button>
+        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="How numbers are shown (the value does not change). In a workbook the format follows the measure.">Number format ▾</button>
         <div class="menu-dropdown source-dropdown" role="menu" hidden>
             <div class="menu-heading">Number format</div>
             <button type="button" role="menuitem" data-action="numfmt-general">General <kbd>1234,5</kbd></button>
@@ -250,7 +246,7 @@
     </div>
 
     <div class="menu-item source-menu">
-        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Color cells by their value, e.g. red when below budget. In a workbook the rule follows the measure.">Conditional ▾</button>
+        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Color cells by their value, e.g. red when below budget. In a workbook the rule follows the measure.">Highlight cells ▾</button>
         <div class="menu-dropdown source-dropdown" role="menu" hidden>
             <div class="menu-heading">Highlight cells</div>
             <button type="button" role="menuitem" data-action="cond-gt">Greater than…</button>
@@ -264,11 +260,6 @@
         </div>
     </div>
 
-    <button class="btn not-ready" disabled>Explain</button>
-    <button class="btn not-ready" disabled>Compare</button>
-    <button class="btn not-ready" disabled>Forecast</button>
-    <button class="btn not-ready" disabled>Dashboard</button>
-    <button class="btn not-ready" disabled>Report</button>
 </div>
 </div>
 
@@ -340,8 +331,8 @@
             </div>
         </div>
         <div id="benchBar" class="bench-bar" hidden>
-            <span class="bench-text"><b>Workbench</b> · Type or paste your table, like in Excel (for example items down, regions or months across).</span>
-            <button id="benchToModel" class="btn bench-button" type="button" title="Turn this table into a HyperSheet workbook">Make a Model ▸</button>
+            <span class="bench-text"><b>Workbench</b> · Type or paste your table, like in Excel (for example items down, regions or months across). <b>Make a Model</b> turns it into a workbook you can turn and total any way.</span>
+            <button id="benchToModel" class="btn bench-button" type="button" title="Turns this table into a workbook you can turn and total any way (rows ↔ columns, by quarter, by region …)">Make a Model ▸</button>
         </div>
         <div id="hsMessage" class="hs-message" hidden></div>
 

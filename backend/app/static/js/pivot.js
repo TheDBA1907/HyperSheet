@@ -2379,12 +2379,12 @@ function hsSetupMarketLinks() {
 // ---------------------------------------------------------------------------
 // Workbench: the user prepares data with no file of their own (type or paste a table).
 // "Make a Model" sends the sheet through the same import / X-ray as an Excel file.
-// A file the user already has never comes here: Data Source -> Workbook directly.
+// A file the user already has never comes here: Import data -> Workbook directly.
 // ---------------------------------------------------------------------------
 
 const hsBench = { rows: null, lastFile: null, leaving: false };
 const HS_BENCH_HINT = "Workbench: type or paste a table into the sheet. <b>Make a Model</b> turns it into a workbook.<br><br>"
-    + "Have a file already? Use <b>Data Source</b>: it goes straight to the Workbook.";
+    + "Have a file already? Use <b>Import data</b>: it goes straight to the Workbook.";
 window.hsView = "workbook";
 
 function hsBenchFields() {
@@ -3061,7 +3061,7 @@ function hsRunAction(action) {
             hsExport(kind);
         }
     } else if (verb === "source") {
-        // Data Source: Excel / CSV, SQL Server, Market Data
+        // Import data: Excel / CSV, SQL Server, Market Data
         if (kind === "market") {
             hsStashAndGo("/market-network");
             return;
@@ -3092,6 +3092,7 @@ function hsSetupMenus() {
         button.addEventListener("click", () => {
             const open = dropdown.hidden;
             hsCloseMenus();
+            if (open && window.hsUpdateStyleButtons) window.hsUpdateStyleButtons();   // ✓ on the current number format
             dropdown.hidden = !open;
             button.setAttribute("aria-expanded", String(open));
             // items that mirror a button are disabled when that button is (e.g. Export without a workbook)
