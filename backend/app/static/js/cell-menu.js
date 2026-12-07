@@ -6,7 +6,7 @@
 // - Paste from a menu needs the browser's clipboard permission, which only exists on
 //   HTTPS (e.g. the Cloudflare link). On plain http:// the item is greyed; Ctrl+V works,
 //   and Shift + right-click still opens the browser's own menu with Paste.
-// - Number format items are copied from the "123 ▾" menu, so both stay the same.
+// - Number format items are copied from the "Number ▾" menu, so both stay the same.
 // Loaded after pivot.js.
 
 (function () {

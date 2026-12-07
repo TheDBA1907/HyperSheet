@@ -522,3 +522,36 @@ body {
     transform: translateY(-50%);
     background: #3a4658;
 }
+
+/* Top menu as one segmented control (same as the sheet page, hypersheet.css) */
+.main-menu {
+    gap: 2px;
+    padding: 3px;
+    font-size: 13px;
+    background: #161d26;
+    border: 1px solid #2f3a48;
+    border-radius: 8px;
+}
+
+.main-menu a {
+    padding: 5px 14px;
+    border-radius: 6px;
+    border-bottom: none;
+    color: #9ca3af;
+    font-weight: 500;
+}
+
+.main-menu a:hover {
+    background: #222c38;
+    color: #ffffff;
+}
+
+.main-menu a.active,
+.main-menu a.active:hover {
+    background: #4f46e5;
+    color: #ffffff;
+}
+
+.main-menu a + a::before {
+    display: none;
+}

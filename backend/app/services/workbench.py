@@ -1,6 +1,6 @@
 """Workbench: the user types or pastes a table in HyperSheet (no file of their own).
 
-"Make it a model" writes that sheet as an Excel file into the upload folder (in the
+"Make a Model" writes that sheet as an Excel file into the upload folder (in the
 browser's memory, never on the server) so that the same import and X-ray that read an
 Excel file read it too. Nothing new to learn: the sheet goes the same way as a file.
 """

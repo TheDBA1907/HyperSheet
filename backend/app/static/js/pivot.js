@@ -430,13 +430,14 @@ function hsRenderDatePanelEmpty(hint, candidates) {
     ((hsCalendar.info && hsCalendar.info.levels) || []).forEach(lv => { counts[lv.level] = lv.count; });
     const bench = window.hsView === "workbench";
     if (bench) {
-        hint = "Select a cell, open <b>Calendar…</b>, pick months, quarters or days, then <b>Fill right</b> or <b>Fill down</b>. After <b>Make it a model</b> the workbook is on the calendar by itself.";
+        hint = "Select a cell, open <b>Calendar…</b>, pick months, quarters or days, then <b>Fill right</b> or <b>Fill down</b>. After <b>Make a Model</b> the workbook is on the calendar by itself.";
     }
-    panel.innerHTML = `<h3 class="date-title">Date <span class="date-source">· ${hsCalendarCaption()}</span>
+    panel.innerHTML = `<h3 class="date-title">Date
         ${bench ? '<button class="btn cal-open" type="button" id="calFillOpen" title="Fill cells with months, quarters or days">Calendar…</button>' : ""}</h3>
+        <div class="date-source date-caption">${hsCalendarCaption()}</div>
         <div class="date-levels">
             ${["Year", "Half", "Quarter", "Month", "Week", "Date"].map((lv, i) =>
-                `<div class="dim-chip date-chip disabled" style="margin-left:${i * 8}px" title="Built-in calendar">
+                `<div class="dim-chip date-chip disabled ${i ? "date-sub" : "date-top"}" title="Built-in calendar">
                     <span class="dim-name">${lv}</span>
                     <span class="dim-count">${counts[lv] !== undefined ? counts[lv].toLocaleString("tr-TR") : ""}</span>
                  </div>`).join("")}
@@ -491,13 +492,14 @@ function hsRenderDatePanel() {
         return;
     }
     panel.innerHTML = dateDims.map(dd => `
-        <h3 class="date-title">Date <span class="date-source">· ${hsEscape(dd.name)}${dd.grain === "Month" ? " (monthly)" : ""}</span>
+        <h3 class="date-title">Date
             <button class="btn cal-open" type="button" data-cal="${hsEscape(dd.name)}" title="Open the calendar: pick years, quarters, months or days">Calendar…</button></h3>
+        <div class="date-source date-caption">from ${hsEscape(dd.name)}${dd.grain === "Month" ? " · monthly" : ""}</div>
         <div class="date-levels">
             ${dd.levels.map((lv, i) => {
                 const placed = hsPlacement(lv.name);
-                return `<div class="dim-chip date-chip ${placed ? "placed" : ""}" draggable="true" data-dim="${hsEscape(lv.name)}"
-                             style="margin-left:${i * 8}px" title="${placed ? "In " + placed : "Drag to Rows, Columns or Filters"}">
+                return `<div class="dim-chip date-chip ${i ? "date-sub" : "date-top"} ${placed ? "placed" : ""}" draggable="true" data-dim="${hsEscape(lv.name)}"
+                             title="${placed ? "In " + placed : "Drag to Rows, Columns or Filters"}">
                             <span class="dim-name">${hsEscape(lv.level)}</span>
                             <span class="dim-count">${lv.members.length}</span>
                         </div>`;
@@ -705,7 +707,7 @@ function hsCalendarFill(direction) {
     document.querySelector("#calModal").hidden = true;
     const last = targets[targets.length - 1];
     gridApi.setFocusedCell(last[0], fields[last[1]]);
-    hsShowMessage(`Wrote ${values.length} ${hsCal.level === "Date" ? "days" : hsCal.level.toLowerCase() + (values.length > 1 ? "s" : "")}: ${values[0]}${values.length > 1 ? " … " + values[values.length - 1] : ""}. Type the rest of the table, then Make it a model.`, false);
+    hsShowMessage(`Wrote ${values.length} ${hsCal.level === "Date" ? "days" : hsCal.level.toLowerCase() + (values.length > 1 ? "s" : "")}: ${values[0]}${values.length > 1 ? " … " + values[values.length - 1] : ""}. Type the rest of the table, then Make a Model.`, false);
 }
 
 function hsCalFirstMonthWithData(y) {
@@ -2163,7 +2165,7 @@ function hsDownload(bytes, fileName) {
 
 async function hsSaveToDisk(asNew) {
     if (!hsState.file && window.hsView === "workbench") {
-        hsShowMessage("This is the Workbench: click Make it a model first, then save the workbook.", true);
+        hsShowMessage("This is the Workbench: click Make a Model first, then save the workbook.", true);
         return;
     }
     if (!hsState.file) {
@@ -2376,12 +2378,12 @@ function hsSetupMarketLinks() {
 
 // ---------------------------------------------------------------------------
 // Workbench: the user prepares data with no file of their own (type or paste a table).
-// "Make it a model" sends the sheet through the same import / X-ray as an Excel file.
+// "Make a Model" sends the sheet through the same import / X-ray as an Excel file.
 // A file the user already has never comes here: Data Source -> Workbook directly.
 // ---------------------------------------------------------------------------
 
 const hsBench = { rows: null, lastFile: null, leaving: false };
-const HS_BENCH_HINT = "Workbench: type or paste a table into the sheet. <b>Make it a model</b> turns it into a workbook.<br><br>"
+const HS_BENCH_HINT = "Workbench: type or paste a table into the sheet. <b>Make a Model</b> turns it into a workbook.<br><br>"
     + "Have a file already? Use <b>Data Source</b>: it goes straight to the Workbook.";
 window.hsView = "workbook";
 
@@ -2520,7 +2522,7 @@ async function hsBenchToModel() {
 
 // ---------------------------------------------------------------------------
 // Workbench templates: a ready table with example numbers and formulas (Excel style),
-// periods from the calendar, so Make it a model puts it on the calendar by itself.
+// periods from the calendar, so Make a Model puts it on the calendar by itself.
 // Example numbers are only examples: the message says so.
 // ---------------------------------------------------------------------------
 
@@ -2637,10 +2639,10 @@ function hsLoadTemplate(kind) {
     for (let j = 2; j <= t.rows[0].length; j++) widths.push({ key: `col_${j}`, newWidth: 96 });
     gridApi.setColumnWidths(widths);
     hsShowMessage(`${HS_TEMPLATE_NAMES[kind]}: the numbers are only examples — write your own over them. `
-        + "Rows like Brüt kâr are formulas (click a cell to see it above). When it is ready: Make it a model.", false);
+        + "Rows like Brüt kâr are formulas (click a cell to see it above). When it is ready: Make a Model.", false);
 }
 
-// Number formats of the Workbench cells, for the Excel file Make it a model writes: {"row,col": code}
+// Number formats of the Workbench cells, for the Excel file Make a Model writes: {"row,col": code}
 function hsBenchFormats(fields, rowCount, width) {
     const out = {};
     Object.entries(hsBlankNumber).forEach(([key, code]) => {

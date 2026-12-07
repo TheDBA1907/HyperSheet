@@ -2,7 +2,7 @@
 // ("highlight cells greater than ..."). Palette and rules: app/services/cellstyles.py.
 //
 // Workbench: per cell (like Excel), kept when visiting Market Data, shifted by
-// Insert / Delete row and column, written into the Excel file of Make it a model
+// Insert / Delete row and column, written into the Excel file of Make a Model
 // (so the model's measures keep them).
 // Workbook: the format follows the item (Improv): it is stored on the member —
 // a value cell -> its measure; a row label -> that label's item — and every cell of
@@ -474,7 +474,7 @@
         });
     };
 
-    // Make it a model: {"row,col": style} / {"row,col": [rules]} for the Excel file
+    // Make a Model: {"row,col": style} / {"row,col": [rules]} for the Excel file
     window.hsBenchStyles = function (fields, rowCount, width) {
         const pick = map => {
             const out = {};
