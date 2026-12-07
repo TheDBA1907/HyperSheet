@@ -20,7 +20,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from app.services import excel_xray, numformats
+from app.services import cellstyles, excel_xray, numformats
 from app.storage.formula import _NEEDS_BRACKETS
 from app.storage.hyperfile import HyperFile, HyperFileError
 
@@ -216,9 +216,23 @@ def import_grid(
             code = numformats.from_excel(wb_f[sheets[0]].cell(r, cols[0]).number_format) if cols else None
             if code:
                 numbers[name] = code
-        if numbers:
-            f.set_meta("formats", json.dumps({"members": {}, "dims": {}, "numbers": {measure_dim: numbers}},
-                                             ensure_ascii=False))
+        # Kalın / renk / kenarlık (etiket hücresinden) ve koşullu biçim (ilk değer hücresinden) de ölçüye
+        styles, cond = {}, {}
+        ws0 = wb_f[sheets[0]]
+        for name, r in input_rows + formula_rows + value_rows:
+            st = cellstyles.from_excel_cell(ws0.cell(r, g0.label_col))
+            if st:
+                styles[name] = st
+            rules = cellstyles.rules_from_excel(ws0, r, cols[0]) if cols else []
+            if rules:
+                cond[name] = rules
+        if numbers or styles or cond:
+            fmt = {"members": {}, "dims": {}, "numbers": {measure_dim: numbers} if numbers else {}}
+            if styles:
+                fmt["styles"] = {measure_dim: styles}
+            if cond:
+                fmt["cond"] = {measure_dim: cond}
+            f.set_meta("formats", json.dumps(fmt, ensure_ascii=False))
         f.set_meta("layout", json.dumps({
             "rows": [measure_dim], "columns": [column_dimension],
             "filterDims": [month_dim] if month_dim else [], "filters": {},

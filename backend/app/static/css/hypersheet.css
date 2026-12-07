@@ -397,12 +397,13 @@ th {
 .formula-apply-button:hover {
     background-color: #e8efe9;
 }
+/* selection tints on top of the cell's own fill (background-image), like Excel */
 .hypersheet-selected-cell {
-    background-color: rgba(33, 115, 70, 0.12) !important;
+    background-image: linear-gradient(rgba(33, 115, 70, 0.14), rgba(33, 115, 70, 0.14)) !important;
 }
 
 .hypersheet-active-cell {
-    background-color: rgba(33, 115, 70, 0.04) !important;
+    background-image: linear-gradient(rgba(33, 115, 70, 0.04), rgba(33, 115, 70, 0.04)) !important;
 }
 
 .hypersheet-selection-top {
@@ -1906,3 +1907,71 @@ body {
 .cell-menu-sub:hover > button {
     background: #2a3440;
 }
+
+/* ---- Cell styles (cell-style.js, palette: app/services/cellstyles.py) ---- */
+.ag-theme-quartz .ag-cell.hs-b { font-weight: 700; }
+.ag-theme-quartz .ag-cell.hs-i { font-style: italic; }
+.ag-theme-quartz .ag-cell.hs-c-red { color: #C00000; }
+.ag-theme-quartz .ag-cell.hs-c-orange { color: #C55A11; }
+.ag-theme-quartz .ag-cell.hs-c-green { color: #2E7D32; }
+.ag-theme-quartz .ag-cell.hs-c-blue { color: #1F4E9C; }
+.ag-theme-quartz .ag-cell.hs-c-purple { color: #7030A0; }
+.ag-theme-quartz .ag-cell.hs-c-gray { color: #7F7F7F; }
+.ag-theme-quartz .ag-cell.hs-c-white { color: #FFFFFF; }
+.ag-theme-quartz .ag-cell.hs-f-yellow { background-color: #FFF2CC; }
+.ag-theme-quartz .ag-cell.hs-f-green { background-color: #E2EFDA; }
+.ag-theme-quartz .ag-cell.hs-f-red { background-color: #FCE4E4; }
+.ag-theme-quartz .ag-cell.hs-f-blue { background-color: #DDEBF7; }
+.ag-theme-quartz .ag-cell.hs-f-orange { background-color: #FDE9D9; }
+.ag-theme-quartz .ag-cell.hs-f-gray { background-color: #EDEDED; }
+.ag-theme-quartz .ag-cell.hs-f-purple { background-color: #ECE1F5; }
+.ag-theme-quartz .ag-cell.hs-f-navy { background-color: #1F4E79; }
+.ag-theme-quartz .ag-cell.hs-bd-t { box-shadow: inset 0 1px 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-r { box-shadow: inset -1px 0 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-b { box-shadow: inset 0 -1px 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-l { box-shadow: inset 1px 0 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-tr { box-shadow: inset 0 1px 0 #1f2937, inset -1px 0 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-tb { box-shadow: inset 0 1px 0 #1f2937, inset 0 -1px 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-tl { box-shadow: inset 0 1px 0 #1f2937, inset 1px 0 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-rb { box-shadow: inset -1px 0 0 #1f2937, inset 0 -1px 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-rl { box-shadow: inset -1px 0 0 #1f2937, inset 1px 0 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-bl { box-shadow: inset 0 -1px 0 #1f2937, inset 1px 0 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-trb { box-shadow: inset 0 1px 0 #1f2937, inset -1px 0 0 #1f2937, inset 0 -1px 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-trl { box-shadow: inset 0 1px 0 #1f2937, inset -1px 0 0 #1f2937, inset 1px 0 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-tbl { box-shadow: inset 0 1px 0 #1f2937, inset 0 -1px 0 #1f2937, inset 1px 0 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-rbl { box-shadow: inset -1px 0 0 #1f2937, inset 0 -1px 0 #1f2937, inset 1px 0 0 #1f2937; }
+.ag-theme-quartz .ag-cell.hs-bd-trbl { box-shadow: inset 0 1px 0 #1f2937, inset -1px 0 0 #1f2937, inset 0 -1px 0 #1f2937, inset 1px 0 0 #1f2937; }
+/* conditional colors win over the cell's own colors (like Excel) */
+.ag-theme-quartz .ag-row .ag-cell.hs-cf-red { background-color: #FFC7CE; color: #9C0006; }
+.ag-theme-quartz .ag-row .ag-cell.hs-cf-green { background-color: #C6EFCE; color: #006100; }
+.ag-theme-quartz .ag-row .ag-cell.hs-cf-yellow { background-color: #FFEB9C; color: #9C5700; }
+.ag-theme-quartz .ag-row .ag-cell.hs-cf-redtext { color: #C00000; }
+/* toolbar swatches */
+.swatch-label { display: inline-flex; align-items: center; gap: 8px; }
+.swatch { width: 14px; height: 14px; border-radius: 3px; border: 1px solid #4b5563; display: inline-block; }
+.color-swatch-red { background: #C00000; }
+.color-swatch-orange { background: #C55A11; }
+.color-swatch-green { background: #2E7D32; }
+.color-swatch-blue { background: #1F4E9C; }
+.color-swatch-purple { background: #7030A0; }
+.color-swatch-gray { background: #7F7F7F; }
+.color-swatch-white { background: #FFFFFF; }
+.fill-swatch-yellow { background: #FFF2CC; }
+.fill-swatch-green { background: #E2EFDA; }
+.fill-swatch-red { background: #FCE4E4; }
+.fill-swatch-blue { background: #DDEBF7; }
+.fill-swatch-orange { background: #FDE9D9; }
+.fill-swatch-gray { background: #EDEDED; }
+.fill-swatch-purple { background: #ECE1F5; }
+.fill-swatch-navy { background: #1F4E79; }
+.color-swatch-none { background: #111827; }
+.fill-swatch-none { background: linear-gradient(135deg, #ffffff 45%, #c00000 47%, #c00000 53%, #ffffff 55%); }
+.style-group .menu-item { display: flex; }
+.style-menu-button { width: auto; padding: 0 5px; gap: 1px; font-size: 11px; }
+.text-color-icon { font-weight: 700; font-size: 14px; border-bottom: 3px solid #c00000; line-height: 13px; }
+.style-group .menu-dropdown { top: calc(100% + 6px); left: -4px; }
+.cond-values { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; font-size: 13px; color: #cbd5e1; }
+.cond-values input, .dim-field select {
+    background: #202a35; color: #f3f4f6; border: 1px solid #3b4654; border-radius: 5px; padding: 6px 8px; font: inherit;
+}
+.cond-values input { flex: 1; min-width: 0; }

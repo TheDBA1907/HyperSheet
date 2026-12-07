@@ -2469,6 +2469,8 @@ function hsNewWorkbench() {
     }
     hsBench.rows = null;
     Object.keys(hsBlankNumber).forEach(k => delete hsBlankNumber[k]);
+    Object.keys(hsBlankAlign).forEach(k => delete hsBlankAlign[k]);
+    if (window.hsClearBlankStyles) window.hsClearBlankStyles();
     if (window.hsView === "workbench") {
         hsShowBlankGrid(null, HS_BENCH_HINT);
     } else {
@@ -2503,6 +2505,7 @@ async function hsBenchToModel() {
                 name: "Workbench",
                 rows: rows.slice(0, last).map(r => r.slice(0, width)),
                 formats: hsBenchFormats(fields, last, width),
+                ...(window.hsBenchStyles ? window.hsBenchStyles(fields, last, width) : {}),
             }),
         });
         hsState.importSession = preview;
@@ -2530,10 +2533,12 @@ function hsColLetter(i) {   // 0 -> A
 function hsTemplate(kind) {
     const y = new Date().getFullYear();
     const months = HS_MONTHS_TR.map(m => `${m} ${y}`);
-    const t = { rows: [], formats: {} };
+    const t = { rows: [], formats: {}, styles: {} };
     // rows: [label, value(colIndex 1..n, letter) or formula builder]
     const build = (periods, spec) => {
         t.rows.push(["Kalem", ...periods]);
+        // header: bold with a line under it; result rows (formulas): bold label
+        for (let i = 1; i <= periods.length + 1; i++) t.styles[`0:col_${i}`] = { b: true, bd: "b" };
         spec.forEach(([label, cell, fmt], r) => {
             const row = [label];
             periods.forEach((_, i) => {
@@ -2542,6 +2547,7 @@ function hsTemplate(kind) {
                 row.push(typeof cell === "function" ? cell(L, i, prev) : (cell === null ? "" : String(cell)));
                 if (fmt) t.formats[`${r + 1}:col_${i + 2}`] = fmt;
             });
+            if (String(row[row.length - 1] || "").startsWith("=")) t.styles[`${r + 1}:col_1`] = { b: true };
             t.rows.push(row);
         });
     };
@@ -2618,6 +2624,9 @@ function hsLoadTemplate(kind) {
     hsBench.rows = rows;
     Object.keys(hsBlankNumber).forEach(k => delete hsBlankNumber[k]);
     Object.assign(hsBlankNumber, t.formats);
+    Object.keys(hsBlankAlign).forEach(k => delete hsBlankAlign[k]);
+    if (window.hsClearBlankStyles) window.hsClearBlankStyles();
+    if (window.hsBlankStyle) Object.assign(window.hsBlankStyle, t.styles);
     if (window.hsView === "workbench") {
         hsShowBlankGrid(rows, HS_BENCH_HINT);
         hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
@@ -2655,6 +2664,9 @@ function hsStashBench() {
         window.sessionStorage.setItem("hs-bench", JSON.stringify({
             view: window.hsView, lastFile: hsBench.lastFile, rows: (hsBench.rows || []).length, cells,
             numbers: hsBlankNumber,
+            align: hsBlankAlign,
+            styles: window.hsBlankStyle || {},
+            cond: window.hsBlankCond || {},
         }));
     } catch (error) {
         console.warn("Workbench not kept", error);
@@ -2678,6 +2690,9 @@ function hsRestoreBench() {
     }
     if (saved.lastFile) hsBench.lastFile = saved.lastFile;
     Object.assign(hsBlankNumber, saved.numbers || {});
+    Object.assign(hsBlankAlign, saved.align || {});
+    if (window.hsBlankStyle) Object.assign(window.hsBlankStyle, saved.styles || {});
+    if (window.hsBlankCond) Object.assign(window.hsBlankCond, saved.cond || {});
     return saved;
 }
 
@@ -2964,6 +2979,7 @@ function hsBlankInsert(kind, count) {
         const at = b ? b.firstRow : focused.rowIndex;
         const rows = typeof createEmptyRows === "function" ? createEmptyRows(count) : Array.from({ length: count }, () => ({}));
         gridApi.applyTransaction({ add: rows, addIndex: at });
+        if (window.hsShiftBlankFormats) window.hsShiftBlankFormats("row", at, count, false);
         gridApi.refreshCells({ force: true }); // row numbers
         hsShowMessage(`Inserted ${count} row${count > 1 ? "s" : ""}`, false);
         return;
@@ -2979,6 +2995,7 @@ function hsBlankInsert(kind, count) {
             node.data[cols[i]] = "";
         }
     });
+    if (window.hsShiftBlankFormats) window.hsShiftBlankFormats("column", start, count, false, cols);
     gridApi.refreshCells({ force: true });
     hsShowMessage(`Inserted ${count} column${count > 1 ? "s" : ""}`, false);
 }
@@ -2996,6 +3013,7 @@ function hsBlankDelete(kind, count) {
             }
         }
         gridApi.applyTransaction({ remove: doomed });
+        if (window.hsShiftBlankFormats) window.hsShiftBlankFormats("row", from, doomed.length, true);
         gridApi.refreshCells({ force: true });
         hsShowMessage(`Deleted ${doomed.length} row${doomed.length > 1 ? "s" : ""}`, false);
         return;
@@ -3008,6 +3026,7 @@ function hsBlankDelete(kind, count) {
             node.data[cols[i]] = i + count < cols.length ? node.data[cols[i + count]] : "";
         }
     });
+    if (window.hsShiftBlankFormats) window.hsShiftBlankFormats("column", start, count, true, cols);
     gridApi.refreshCells({ force: true });
     hsShowMessage(`Deleted ${count} column${count > 1 ? "s" : ""}`, false);
 }
@@ -3058,6 +3077,8 @@ function hsRunAction(action) {
         hsInsert(kind);
     } else if (verb === "delete") {
         hsDelete(kind);
+    } else if (window.hsStyleAction) {
+        window.hsStyleAction(verb, kind);   // style-, color-, fill-, border-, cond- (cell-style.js)
     }
 }
 

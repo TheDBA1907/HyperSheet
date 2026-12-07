@@ -108,6 +108,25 @@
         });
     }
 
+    // a submenu = the items of a toolbar menu (same actions, same names)
+    function copyFrom(prefix) {
+        return panel => {
+            const first = document.querySelector(`.menu-dropdown [data-action^="${prefix}"]`);
+            const source = first ? first.closest(".menu-dropdown") : null;
+            if (!source) return;
+            source.querySelectorAll(`[data-action^="${prefix}"], .menu-separator`).forEach(src => {
+                if (src.classList.contains("menu-separator")) {
+                    if (panel.lastChild && !panel.lastChild.classList.contains("menu-separator")) panel.append(separator());
+                    return;
+                }
+                const action = src.dataset.action;
+                const b = item("", "", () => hsRunAction(action));
+                b.innerHTML = src.innerHTML;
+                panel.append(b);
+            });
+        };
+    }
+
     function build(where) {
         const m = document.createElement("div");
         m.className = "cell-menu menu-dropdown";
@@ -119,21 +138,13 @@
             item("Copy", "Ctrl+C", () => copySelectedCells(false)),
             item("Paste", "Ctrl+V", paste, !canReadClipboard(), canReadClipboard() ? "" : httpsHint),
             separator(),
-            submenu("Number format", panel => {
-                const first = document.querySelector('.menu-dropdown [data-action^="numfmt-"]');
-                const source = first ? first.closest(".menu-dropdown") : null;
-                if (!source) return;
-                source.querySelectorAll('[data-action^="numfmt-"], .menu-separator').forEach(src => {
-                    if (src.classList.contains("menu-separator")) {
-                        panel.append(separator());
-                        return;
-                    }
-                    const code = src.dataset.action;
-                    const b = item("", "", () => hsRunAction(code));
-                    b.innerHTML = src.innerHTML;
-                    panel.append(b);
-                });
-            }),
+            item("Bold", "Ctrl+B", () => hsRunAction("style-bold")),
+            item("Italic", "Ctrl+I", () => hsRunAction("style-italic")),
+            submenu("Number format", copyFrom("numfmt-")),
+            submenu("Text color", copyFrom("color-")),
+            submenu("Fill", copyFrom("fill-")),
+            submenu("Borders", copyFrom("border-")),
+            submenu("Conditional", copyFrom("cond-")),
             submenu("Align", panel => {
                 [["left", "Left"], ["center", "Center"], ["right", "Right"]].forEach(([a, name]) => {
                     panel.append(item(name, "", () => hsApplyAlignment(a)));
@@ -141,6 +152,7 @@
             }),
             separator(),
             item("Clear contents", "Delete", () => clearSelectedCells()),
+            item("Clear formats", "", () => hsRunAction("style-clear")),
             separator(),
         );
         if (where !== "column") {

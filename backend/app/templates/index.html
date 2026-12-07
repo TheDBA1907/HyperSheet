@@ -178,6 +178,55 @@
         <button class="align-button" type="button" data-align="right" aria-label="Align right" aria-pressed="false" title="Align right"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5H14M6 6.5H14M2 9.5H14M6 12.5H14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
     </div>
 
+    <div class="align-group style-group" role="group" aria-label="Font and cell">
+        <button class="align-button" type="button" data-style-toggle="b" aria-pressed="false" title="Bold (Ctrl+B)"><b>B</b></button>
+        <button class="align-button" type="button" data-style-toggle="i" aria-pressed="false" title="Italic (Ctrl+I)"><i style="font-family: Georgia, serif">I</i></button>
+        <div class="menu-item">
+            <button class="align-button menu-button style-menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Text color"><span class="text-color-icon">A</span>▾</button>
+            <div class="menu-dropdown source-dropdown" role="menu" hidden>
+                <div class="menu-heading">Text color</div>
+                <button type="button" role="menuitem" data-action="color-none"><span class="swatch-label"><span class="swatch color-swatch-none"></span>Automatic</span></button>
+            <button type="button" role="menuitem" data-action="color-red"><span class="swatch-label"><span class="swatch color-swatch-red"></span>Red</span></button>
+            <button type="button" role="menuitem" data-action="color-orange"><span class="swatch-label"><span class="swatch color-swatch-orange"></span>Orange</span></button>
+            <button type="button" role="menuitem" data-action="color-green"><span class="swatch-label"><span class="swatch color-swatch-green"></span>Green</span></button>
+            <button type="button" role="menuitem" data-action="color-blue"><span class="swatch-label"><span class="swatch color-swatch-blue"></span>Blue</span></button>
+            <button type="button" role="menuitem" data-action="color-purple"><span class="swatch-label"><span class="swatch color-swatch-purple"></span>Purple</span></button>
+            <button type="button" role="menuitem" data-action="color-gray"><span class="swatch-label"><span class="swatch color-swatch-gray"></span>Gray</span></button>
+            <button type="button" role="menuitem" data-action="color-white"><span class="swatch-label"><span class="swatch color-swatch-white"></span>White</span></button>
+            </div>
+        </div>
+        <div class="menu-item">
+            <button class="align-button menu-button style-menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Fill color"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5L7.5 4L12 8.5L7.5 13Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M3 8.5H12L7.5 13Z" fill="#fff2cc"/><path d="M13 10.5c0 1-.6 1.8-1 1.8s-1-.8-1-1.8.9-2 1-2.2c.1.2 1 1.2 1 2.2Z" fill="currentColor"/></svg>▾</button>
+            <div class="menu-dropdown source-dropdown" role="menu" hidden>
+                <div class="menu-heading">Fill</div>
+                <button type="button" role="menuitem" data-action="fill-none"><span class="swatch-label"><span class="swatch fill-swatch-none"></span>No fill</span></button>
+            <button type="button" role="menuitem" data-action="fill-yellow"><span class="swatch-label"><span class="swatch fill-swatch-yellow"></span>Yellow</span></button>
+            <button type="button" role="menuitem" data-action="fill-green"><span class="swatch-label"><span class="swatch fill-swatch-green"></span>Green</span></button>
+            <button type="button" role="menuitem" data-action="fill-red"><span class="swatch-label"><span class="swatch fill-swatch-red"></span>Red</span></button>
+            <button type="button" role="menuitem" data-action="fill-blue"><span class="swatch-label"><span class="swatch fill-swatch-blue"></span>Blue</span></button>
+            <button type="button" role="menuitem" data-action="fill-orange"><span class="swatch-label"><span class="swatch fill-swatch-orange"></span>Orange</span></button>
+            <button type="button" role="menuitem" data-action="fill-gray"><span class="swatch-label"><span class="swatch fill-swatch-gray"></span>Gray</span></button>
+            <button type="button" role="menuitem" data-action="fill-purple"><span class="swatch-label"><span class="swatch fill-swatch-purple"></span>Purple</span></button>
+            <button type="button" role="menuitem" data-action="fill-navy"><span class="swatch-label"><span class="swatch fill-swatch-navy"></span>Dark blue</span></button>
+            </div>
+        </div>
+        <div class="menu-item">
+            <button class="align-button menu-button style-menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Borders"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2.5V13.5M2.5 8H13.5" stroke="currentColor" stroke-width="1" stroke-dasharray="1.5 1.5"/></svg>▾</button>
+            <div class="menu-dropdown source-dropdown" role="menu" hidden>
+                <div class="menu-heading">Borders</div>
+                <button type="button" role="menuitem" data-action="border-bottom">Bottom border</button>
+                <button type="button" role="menuitem" data-action="border-top">Top border</button>
+                <button type="button" role="menuitem" data-action="border-left">Left border</button>
+                <button type="button" role="menuitem" data-action="border-right">Right border</button>
+                <div class="menu-separator" role="separator"></div>
+                <button type="button" role="menuitem" data-action="border-all">All borders</button>
+                <button type="button" role="menuitem" data-action="border-outside">Outside borders</button>
+                <div class="menu-separator" role="separator"></div>
+                <button type="button" role="menuitem" data-action="border-none">No border</button>
+            </div>
+        </div>
+    </div>
+
     <div class="menu-item source-menu">
         <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="How numbers are shown (the value does not change). In a workbook the format follows the measure.">123 ▾</button>
         <div class="menu-dropdown source-dropdown" role="menu" hidden>
@@ -197,6 +246,21 @@
             <div class="menu-separator" role="separator"></div>
             <button type="button" role="menuitem" data-action="numfmt-k">Thousands <kbd>1,2 B</kbd></button>
             <button type="button" role="menuitem" data-action="numfmt-m">Millions <kbd>1,2 Mn</kbd></button>
+        </div>
+    </div>
+
+    <div class="menu-item source-menu">
+        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Color cells by their value, e.g. red when below budget. In a workbook the rule follows the measure.">Conditional ▾</button>
+        <div class="menu-dropdown source-dropdown" role="menu" hidden>
+            <div class="menu-heading">Highlight cells</div>
+            <button type="button" role="menuitem" data-action="cond-gt">Greater than…</button>
+            <button type="button" role="menuitem" data-action="cond-lt">Less than…</button>
+            <button type="button" role="menuitem" data-action="cond-between">Between…</button>
+            <button type="button" role="menuitem" data-action="cond-eq">Equal to…</button>
+            <div class="menu-separator" role="separator"></div>
+            <button type="button" role="menuitem" data-action="cond-neg">Negative numbers red</button>
+            <div class="menu-separator" role="separator"></div>
+            <button type="button" role="menuitem" data-action="cond-clear">Clear rules</button>
         </div>
     </div>
 
@@ -348,6 +412,37 @@
     </div>
 </div>
 
+<div id="condModal" class="modal-backdrop" hidden>
+    <div class="modal dim-modal" role="dialog" aria-modal="true" aria-labelledby="condTitle">
+        <h2 id="condTitle">Highlight cells</h2>
+        <p id="condTarget" class="modal-file"></p>
+        <label class="dim-field">Format cells that are
+            <select id="condOp">
+                <option value="gt">greater than</option>
+                <option value="lt">less than</option>
+                <option value="between">between</option>
+                <option value="eq">equal to</option>
+            </select></label>
+        <div class="cond-values">
+            <input id="condV1" type="text" autocomplete="off" placeholder="1.000.000 or %40">
+            <span id="condAnd">and</span>
+            <input id="condV2" type="text" autocomplete="off" placeholder="2.000.000">
+        </div>
+        <label class="dim-field">with
+            <select id="condStyle">
+                <option value="red">Light red fill, dark red text</option>
+                <option value="green">Green fill, dark green text</option>
+                <option value="yellow">Yellow fill, dark yellow text</option>
+                <option value="redtext">Red text</option>
+            </select></label>
+        <p id="condError" class="import-error"></p>
+        <div class="modal-actions">
+            <button id="condCancel" class="btn" type="button">Cancel</button>
+            <button id="condSave" class="btn primary" type="button">Apply</button>
+        </div>
+    </div>
+</div>
+
 <div id="calModal" class="modal-backdrop" hidden>
     <div class="modal cal-modal" role="dialog" aria-modal="true" aria-labelledby="calTitle">
         <div class="cal-head">
@@ -424,6 +519,7 @@
 <script src="{{ asset('js/hypersheet.js') }}"></script>
 <script src="{{ asset('js/sheet-formula.js') }}"></script>
 <script src="{{ asset('js/pivot.js') }}"></script>
+<script src="{{ asset('js/cell-style.js') }}"></script>
 <script src="{{ asset('js/cell-menu.js') }}"></script>
 
 </body>

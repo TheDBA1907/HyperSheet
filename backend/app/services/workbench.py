@@ -12,7 +12,7 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from app.services import numformats
+from app.services import cellstyles, numformats
 from app.services.import_service import to_number
 
 MAX_ROWS = 5000
@@ -80,8 +80,17 @@ def trim(rows: list[list]) -> list[list]:
     return [r[:width] + [None] * (width - len(r[:width])) for r in rows]
 
 
+def _rc(key: str):
+    try:
+        r, c = (int(x) for x in key.split(","))
+        return r, c
+    except ValueError:
+        return None, None
+
+
 def write_xlsx(rows: list[list], path: str | Path, sheet_name: str = "Workbench",
-               formats: dict[str, str] | None = None) -> tuple[int, int]:
+               formats: dict[str, str] | None = None, styles: dict[str, dict] | None = None,
+               cond: dict[str, list[dict]] | None = None) -> tuple[int, int]:
     """Write the sheet as .xlsx; returns (rows, columns) written. Empty sheet -> ValueError."""
     rows = trim(rows)
     if not rows or not rows[0]:
@@ -97,5 +106,23 @@ def write_xlsx(rows: list[list], path: str | Path, sheet_name: str = "Workbench"
                 code = (formats or {}).get(f"{r - 1},{c - 1}")
                 if code in numformats.TO_EXCEL:
                     cell.number_format = numformats.TO_EXCEL[code]
+    # bold / italic / colors / borders and conditional rules, also on empty cells
+    for key, style in (styles or {}).items():
+        r, c = _rc(key)
+        if r is not None and r < len(rows) and c < len(rows[0]):
+            try:
+                cellstyles.apply_to_excel(ws.cell(row=r + 1, column=c + 1), cellstyles.clean_style(style))
+            except cellstyles.StyleError:
+                pass
+    for key, rules in (cond or {}).items():
+        r, c = _rc(key)
+        if r is None or r >= len(rows) or c >= len(rows[0]):
+            continue
+        for rule in rules:
+            try:
+                ws.conditional_formatting.add(ws.cell(row=r + 1, column=c + 1).coordinate,
+                                              cellstyles.excel_rule(cellstyles.clean_rule(rule)))
+            except cellstyles.StyleError:
+                pass
     wb.save(path)
     return len(rows), len(rows[0])

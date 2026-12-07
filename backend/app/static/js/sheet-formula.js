@@ -370,6 +370,21 @@
         }
     };
 
+    // the number a blank-sheet cell shows (formula result or typed number), for conditional formats
+    window.hsSheetNumber = function (row, field) {
+        const col = Number(String(field).replace("col_", ""));
+        if (!col || row === null || row === undefined) return null;
+        try {
+            const v = cellValue(row, col);
+            if (typeof v === "number") return isFinite(v) ? v : null;
+            if (typeof v === "string" && v.trim() !== "") return parseNumberText(v);
+        } catch (e) {
+            return null;
+        }
+        return null;
+    };
+    window.hsParseNumber = text => (String(text).trim() === "" ? null : parseNumberText(text));
+
     window.hsSheetIsFormula = raw => typeof raw === "string" && raw.trim().startsWith("=") && raw.trim().length > 1;
 
     // any change in the blank sheet: recompute every visible formula

@@ -33,7 +33,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import excel_xray, export_service, import_service, market_feed, numformats, sql_source, workbench, xray_import
+from app.services import cellstyles, excel_xray, export_service, import_service, market_feed, numformats, sql_source, workbench, xray_import
 from app.storage import datelevels
 from app.storage.hyperfile import HyperFile, HyperFileError
 
@@ -169,6 +169,8 @@ class WorkbenchRequest(BaseModel):
     name: str = "Workbench"
     rows: list[list[str | float | int | None]]
     formats: dict[str, str] = {}      # {"row,col" (0-based): number format code}
+    styles: dict[str, dict] = {}      # {"row,col": style}  (app/services/cellstyles.py)
+    cond: dict[str, list[dict]] = {}  # {"row,col": [rule, ...]}
 
 
 @router.post("/import/workbench")
@@ -179,7 +181,7 @@ def import_workbench(req: WorkbenchRequest):
     upload_id = uuid.uuid4().hex
     path = UPLOADS_DIR / f"{upload_id}_{name}.xlsx"
     try:
-        workbench.write_xlsx(req.rows, path, name, req.formats)
+        workbench.write_xlsx(req.rows, path, name, req.formats, req.styles, req.cond)
         result = import_service.preview(path)
     except ValueError as error:
         path.unlink(missing_ok=True)
@@ -515,6 +517,10 @@ class FormatsRequest(BaseModel):
     members: dict[str, dict[str, str]] = {}
     dims: dict[str, str] = {}
     numbers: dict[str, dict[str, str]] = {}
+    # {"styles": {boyut: {eleman: {"b", "i", "c", "f", "bd"}}}, "cond": {boyut: {eleman: [kural]}}}
+    # (app/services/cellstyles.py)
+    styles: dict[str, dict[str, dict]] = {}
+    cond: dict[str, dict[str, list[dict]]] = {}
 
 
 @router.put("/files/{name}/formats")
@@ -529,7 +535,23 @@ def save_formats(name: str, req: FormatsRequest):
         raise HTTPException(400, "Çok fazla biçim")
     numbers = {d: {m: c for m, c in ms.items() if c != "general"} for d, ms in req.numbers.items()}
     numbers = {d: ms for d, ms in numbers.items() if ms}
-    data = json.dumps({"members": req.members, "dims": req.dims, "numbers": numbers}, ensure_ascii=False)
+    try:
+        styles = {d: {m: cellstyles.clean_style(s) for m, s in ms.items()} for d, ms in req.styles.items()}
+        cond = {d: {m: [cellstyles.clean_rule(r) for r in rs] for m, rs in ms.items()} for d, ms in req.cond.items()}
+    except cellstyles.StyleError as error:
+        raise HTTPException(400, str(error))
+    styles = {d: {m: s for m, s in ms.items() if s} for d, ms in styles.items()}
+    styles = {d: ms for d, ms in styles.items() if ms}
+    cond = {d: {m: rs for m, rs in ms.items() if rs} for d, ms in cond.items()}
+    cond = {d: ms for d, ms in cond.items() if ms}
+    if sum(len(ms) for ms in styles.values()) + sum(len(ms) for ms in cond.values()) > 10_000:
+        raise HTTPException(400, "Çok fazla biçim")
+    out = {"members": req.members, "dims": req.dims, "numbers": numbers}
+    if styles:
+        out["styles"] = styles
+    if cond:
+        out["cond"] = cond
+    data = json.dumps(out, ensure_ascii=False)
     with _WRITE_LOCK:
         f = _open(name)
         try:

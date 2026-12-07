@@ -20,6 +20,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from app.services import cellstyles, numformats
+
 THIN = Side(style="thin", color="BFC5CC")
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 HEADER_FILL = PatternFill("solid", fgColor="EEF0F3")
@@ -50,6 +52,21 @@ def build_xlsx(
 
     member_align = formats.get("members", {}) if formats else {}
     dim_align = formats.get("dims", {}) if formats else {}
+    member_numbers = formats.get("numbers", {}) if formats else {}
+    member_styles = formats.get("styles", {}) if formats else {}
+    member_cond = formats.get("cond", {}) if formats else {}
+
+    def style_of(coords: dict) -> dict:
+        # the format follows the item: every member of the cell adds its style, the measure last
+        out: dict = {}
+        for d, m in sorted(coords.items(), key=lambda kv: kv[0] == measure_dimension):
+            st = member_styles.get(d, {}).get(m)
+            if st:
+                bd = "".join(sorted(set(out.get("bd", "")) | set(st.get("bd", ""))))
+                out.update(st)
+                if bd:
+                    out["bd"] = bd
+        return out
 
     def is_formula(dim: str, member: str) -> bool:
         return member in formulas.get(dim, {})
@@ -128,6 +145,9 @@ def build_xlsx(
             c.border = BORDER
             c.font = Font(bold=True, italic=is_formula(rows[i], label))
             c.alignment = Alignment(horizontal=_ALIGN.get(dim_align.get(rows[i]), "left"))
+            st = member_styles.get(rows[i], {}).get(label)
+            if st:
+                cellstyles.apply_to_excel(c, st)
         for j, value in enumerate(values):
             c = ws.cell(row=excel_row, column=first_value_col + j, value=value)
             c.border = BORDER
@@ -138,11 +158,27 @@ def build_xlsx(
             if any(is_formula(d, m) for d, m in coords.items()):
                 c.font = FORMULA_FONT
             align = None
+            key_dim = None
             if measure_dimension and measure_dimension in coords:
-                align = member_align.get(measure_dimension, {}).get(coords[measure_dimension])
+                key_dim = measure_dimension
             elif columns:
-                align = member_align.get(columns[-1], {}).get(coords[columns[-1]])
+                key_dim = columns[-1]
+            if key_dim:
+                align = member_align.get(key_dim, {}).get(coords[key_dim])
+                code = member_numbers.get(key_dim, {}).get(coords[key_dim])
+                if code in numformats.TO_EXCEL:
+                    c.number_format = numformats.TO_EXCEL[code]
             c.alignment = Alignment(horizontal=_ALIGN.get(align, "right"))
+            # the file is a snapshot: a conditional rule is written as the color it gives now
+            hit = None
+            if key_dim:
+                for rule in member_cond.get(key_dim, {}).get(coords[key_dim], []):
+                    if cellstyles.matches(rule, value):
+                        hit = rule["s"]
+                        break
+            st = style_of(coords)
+            if st or hit:
+                cellstyles.apply_to_excel(c, st, hit)
 
     # --- Genislikler ve dondurma
     for i in range(n_label):
