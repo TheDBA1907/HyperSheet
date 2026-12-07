@@ -3192,7 +3192,14 @@ async function hsPreview({ file, uploadId, sheet }) {
 
 function hsRenderImportDialog(preview, keepName) {
     const modal = document.querySelector("#importModal");
-    document.querySelector("#importFileLabel").textContent = preview.original_filename;
+    const fileLabel = document.querySelector("#importFileLabel");
+    fileLabel.textContent = preview.original_filename;
+    if (preview.note) {
+        const note = document.createElement("span");
+        note.className = "import-note";
+        note.textContent = preview.note;
+        fileLabel.append(document.createElement("br"), note);
+    }
     document.querySelector("#importSheet").innerHTML = preview.sheets
         .map(s => `<option ${s === preview.sheet ? "selected" : ""}>${hsEscape(s)}</option>`).join("");
     document.querySelector("#importName").value = keepName || preview.suggested_name;

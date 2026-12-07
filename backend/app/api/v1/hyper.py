@@ -33,7 +33,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import cellstyles, excel_xray, export_service, import_service, market_feed, numformats, sql_source, workbench, xray_import
+from app.services import cellstyles, xls_convert, excel_xray, export_service, import_service, market_feed, numformats, sql_source, workbench, xray_import
 from app.storage import datelevels
 from app.storage.hyperfile import HyperFile, HyperFileError
 
@@ -110,14 +110,23 @@ async def import_preview(
 ):
     """Ilk cagrida dosyayi yukler; sayfa degistirirken upload_id ile tekrar yukleme yapilmaz."""
     if file is not None and file.filename:
-        if not file.filename.lower().endswith((".xlsx", ".xlsm") + import_service.TABLE_SUFFIXES):
-            raise HTTPException(400, "Yalnızca Excel (.xlsx, .xlsm) ve CSV (.csv, .txt, .tsv) dosyaları destekleniyor")
+        if not file.filename.lower().endswith((".xlsx", ".xlsm", ".xls") + import_service.TABLE_SUFFIXES):
+            raise HTTPException(400, "Yalnızca Excel (.xlsx, .xlsm, .xls) ve CSV (.csv, .txt, .tsv) dosyaları destekleniyor")
         UPLOADS_DIR.mkdir(exist_ok=True)
         upload_id = uuid.uuid4().hex
         safe = Path(file.filename).name
         path = UPLOADS_DIR / f"{upload_id}_{safe}"
         path.write_bytes(await file.read())
         original = safe
+        if path.suffix.lower() == ".xls":
+            # Excel 97–2003: converted once to .xlsx (values, formats); the .xls is not kept
+            try:
+                converted = xls_convert.convert(path, path.with_suffix(".xlsx"))
+            except xls_convert.XlsError as error:
+                path.unlink(missing_ok=True)
+                raise HTTPException(400, str(error))
+            path.unlink(missing_ok=True)
+            path = converted
     elif upload_id:
         path = _upload_path(upload_id)
         original = path.name.split("_", 1)[1]
@@ -130,7 +139,10 @@ async def import_preview(
         raise HTTPException(400, str(error))
 
     suggested = Path(original).stem
-    return {"upload_id": upload_id, "original_filename": original, "suggested_name": suggested, **result}
+    out = {"upload_id": upload_id, "original_filename": original, "suggested_name": suggested, **result}
+    if original.lower().endswith(".xls"):
+        out["note"] = xls_convert.NOTE
+    return out
 
 
 class SqlImportRequest(BaseModel):

@@ -7,7 +7,7 @@ konmaz (~27 MB), bu aracla indirilir:
     python -m app.tools.fetch_pyodide
 
 GitHub'daki Pyodide surum paketinden yalnizca gereken dosyalar alinir; Pyodide'de olmayan
-saf Python paketleri (openpyxl, et_xmlfile, python-multipart) PyPI'dan indirilir.
+saf Python paketleri (openpyxl, et_xmlfile, python-multipart, xlrd) PyPI'dan indirilir.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from pathlib import Path
 VERSION = "314.0.8"
 URL = f"https://github.com/pyodide/pyodide/releases/download/{VERSION}/pyodide-{VERSION}.tar.bz2"
 PACKAGES = ["numpy", "duckdb", "fastapi"]                       # Pyodide paketleri (bagimliliklariyla)
-PURE_WHEELS = ["openpyxl==3.1.5", "et_xmlfile==2.0.0", "python-multipart==0.0.32"]
+PURE_WHEELS = ["openpyxl==3.1.5", "et_xmlfile==2.0.0", "python-multipart==0.0.32", "xlrd==2.0.1"]   # xlrd: .xls
 CORE = ["pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json"]
 
 TARGET = Path(__file__).resolve().parents[1] / "static" / "pyodide"
@@ -54,7 +54,7 @@ def main() -> None:
                 print(f"  {name}")
     subprocess.run([sys.executable, "-m", "pip", "download", "--no-deps", "-q", "-d", str(dest), *PURE_WHEELS], check=True)
     wheels = sorted(p.name for p in dest.glob("*.whl")
-                    if p.name.lower().startswith(("openpyxl-", "et_xmlfile-", "python_multipart-")))
+                    if p.name.lower().startswith(("openpyxl-", "et_xmlfile-", "python_multipart-", "xlrd-")))
     (TARGET / "manifest.json").write_text(json.dumps(
         {"version": VERSION, "packages": PACKAGES, "wheels": wheels}, indent=1), encoding="utf-8")
     size = sum(p.stat().st_size for p in dest.iterdir()) / 1e6

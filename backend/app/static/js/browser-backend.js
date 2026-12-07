@@ -44,7 +44,8 @@
     async function start() {
         const t0 = performance.now();
         banner("Starting HyperSheet in your browser… (first time: about 27 MB, then from cache)");
-        const manifest = await (await realFetch(PYODIDE_BASE + "manifest.json")).json();
+        // no-cache: a new wheel (e.g. xlrd for .xls) must be seen without the user clearing the cache
+        const manifest = await (await realFetch(PYODIDE_BASE + "manifest.json", { cache: "no-cache" })).json();
         const base = `${PYODIDE_BASE}${manifest.version}/`;
         const { loadPyodide } = await import(base + "pyodide.mjs");
         py = await loadPyodide({ indexURL: base });
