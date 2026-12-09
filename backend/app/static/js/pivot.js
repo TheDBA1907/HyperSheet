@@ -1244,6 +1244,10 @@ function hsRenderPivotGrid(rawResult) {
     const columnDefs = rowNumberColumn.concat(rowDims.map((dim, i) => ({
         headerName: dim,
         field: `r${i}`,
+        // Labels are plain text. Without this AG Grid guesses a type from the first data it
+        // sees in column r0 (Tarih's "2026-01-05" -> dateString) and keeps it after the Rows
+        // change, so "⊞ İstanbul" was formatted as an invalid date and shown empty.
+        cellDataType: false,
         pinned: "left",
         editable: false,
         width: 64,
