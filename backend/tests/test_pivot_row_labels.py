@@ -76,3 +76,15 @@ def test_group_rows_use_arrows_not_boxes():
     assert "if (sub) row[`r${i}`] = i === sub - 1 ? label : \"\";" in src
     css = (PIVOT_JS.parents[1] / "css/hypersheet.css").read_text(encoding="utf-8")
     assert ".hs-twisty" in css
+
+
+def test_first_view_text_dimensions_on_rows_months_on_columns():
+    """Make a Model / Import sonrası ilk görünüm (9 Ara, kullanıcının seçimi): metin boyutları
+    satırda az elemanlıdan çoğa, ay sütunda; tek ölçü Filters'ta görünür, gizli bir şey yok."""
+    src = PIVOT_JS.read_text(encoding="utf-8")
+    fn = re.search(r"function hsDefaultLayout\(model\) \{.*?\n}\n", src, re.S).group(0)
+    assert ".sort((a, b) => a.count - b.count || a.index - b.index)" in fn
+    assert 'lv.level === "Month"' in fn and "layout.columns.push(month.name)" in fn
+    assert "d.count <= HS_DEFAULT_MAX_ROW_MEMBERS" in fn
+    assert "layout.filterDims.push(measureDim);" in fn
+    assert "const HS_DEFAULT_MAX_ROW_MEMBERS = 50;" in src

@@ -275,17 +275,45 @@ function hsSanitizeLayout(layout, model) {
     return clean;
 }
 
+// First view of a new workbook (Make a Model, Import data, or a file without a saved view),
+// chosen by Yuri on 9 Dec: the text dimensions on Rows, fewest members first (Şehir 6 > Müşteri 7),
+// months on Columns. A dimension with more than HS_DEFAULT_MAX_ROW_MEMBERS members stays off
+// Rows (it is added together; the status line says so). Nothing is hidden in Filters.
+const HS_DEFAULT_MAX_ROW_MEMBERS = 50;
+
 function hsDefaultLayout(model) {
     const measureDim = model.measure_dimension;
-    const others = model.dimensions.map(d => d.name).filter(n => n !== measureDim);
     const layout = { rows: [], columns: [], filterDims: [], filters: {} };
-    if (others.length > 0) {
-        layout.rows.push(others[0]);
-        if (measureDim) {
-            layout.columns.push(measureDim);
+    const dateDims = model.date_dimensions || [];
+    const dateNames = new Set(dateDims.map(d => d.name));
+    const month = dateDims.map(d => (d.levels || []).find(lv => lv.level === "Month")).find(Boolean);
+    layout.rows = model.dimensions
+        .map((d, index) => ({ name: d.name, count: d.members.length, index }))
+        .filter(d => d.name !== measureDim && !dateNames.has(d.name) && d.count <= HS_DEFAULT_MAX_ROW_MEMBERS)
+        .sort((a, b) => a.count - b.count || a.index - b.index)
+        .map(d => d.name);
+    const measures = measureDim ? (model.dimensions.find(d => d.name === measureDim) || { members: [] }).members : [];
+    if (month) {
+        if (layout.rows.length === 0) {
+            layout.rows.push(month.name);
+        } else {
+            layout.columns.push(month.name);
         }
-    } else if (measureDim) {
-        layout.rows.push(measureDim);
+        if (measureDim && measures.length === 1) {
+            // one measure: shown in Filters (visible), so it is not "added together"
+            layout.filterDims.push(measureDim);
+            layout.filters[measureDim] = [measures[0]];
+        } else if (measureDim) {
+            layout.columns.unshift(measureDim); // several measures are never added together
+        }
+        return layout;
+    }
+    if (layout.rows.length === 0) {
+        const others = model.dimensions.map(d => d.name).filter(n => n !== measureDim);
+        if (others.length) layout.rows.push(others[0]);
+    }
+    if (measureDim) {
+        (layout.rows.length ? layout.columns : layout.rows).push(measureDim);
     }
     return layout;
 }
