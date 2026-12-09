@@ -933,7 +933,7 @@ function hsRenderZones() {
                     ${hsMembers(d).map(m => `<option value="${hsEscape(m)}" ${m === current ? "selected" : ""}>${hsEscape(m)}</option>`).join("")}
                 </select>`;
             }
-            const picked = zone !== "filters" && hsDateLevel(d) && l.filters[d] && l.filters[d].length
+            const picked = zone !== "filters" && l.filters[d] && l.filters[d].length
                 ? ` <span class="picked" title="${hsEscape(l.filters[d].join(", "))}">· ${l.filters[d].length} picked</span>` : "";
             return `<div class="zone-chip" draggable="true" data-dim="${hsEscape(d)}">
                         <span>${hsEscape(d)}${picked}</span>${filterControl}
@@ -1002,10 +1002,13 @@ function hsMoveDimension(dim, target, beforeDim) {
     hsChangeLayout(layout => {
         layout.rows = layout.rows.filter(d => d !== dim);
         layout.columns = layout.columns.filter(d => d !== dim);
-        const wasFilter = layout.filterDims.includes(dim);
         layout.filterDims = layout.filterDims.filter(d => d !== dim);
-        if (target === null && (wasFilter || hsDateLevel(dim))) {
-            delete layout.filters[dim]; // removed -> all members again (also periods picked in the calendar)
+        // An item picked in Filters stays only while the dimension is in Filters. On Rows / Columns
+        // nothing showed it, so Şehir = Bursa picked earlier and Müşteri = Kaya Tekstil kept
+        // narrowing the table invisibly, down to 0 rows. Periods picked in the calendar stay
+        // with their date level (shown as "· N picked"). Removed -> all members again.
+        if (!target || (target !== "filters" && !hsDateLevel(dim))) {
+            delete layout.filters[dim];
         }
         if (target) {
             const key = target === "filters" ? "filterDims" : target;
@@ -1160,7 +1163,7 @@ function hsBuildColumnTree(columnHeaders) {
     return roots;
 }
 
-// ⊞ / ⊟ groups (Yuri, 7 Dec): with 2+ dimensions on Rows, each group gets a row with its
+// ▸ / ▾ groups (Yuri, 7 Dec; arrows 9 Dec): with 2+ dimensions on Rows, each group gets a row with its
 // subtotal (from the server, so margins are right) and opens / closes with a click.
 // Groups start closed. The open groups are remembered while the Rows stay the same.
 const hsGroups = { key: "", open: new Set() };
@@ -1246,8 +1249,20 @@ function hsRenderPivotGrid(rawResult) {
         field: `r${i}`,
         // Labels are plain text. Without this AG Grid guesses a type from the first data it
         // sees in column r0 (Tarih's "2026-01-05" -> dateString) and keeps it after the Rows
-        // change, so "⊞ İstanbul" was formatted as an invalid date and shown empty.
+        // change, so "İstanbul" was formatted as an invalid date and shown empty.
         cellDataType: false,
+        // Group rows: ▸ closed / ▾ open before the label. The arrow is drawn, not part of the
+        // value, so copying a cell gives the plain label.
+        cellRenderer: params => {
+            const sub = params.data && result.sub ? result.sub[params.data._r] : 0;
+            if (!(sub && sub === i + 1)) return params.value ?? "";
+            const box = document.createElement("span");
+            const arrow = document.createElement("span");
+            arrow.className = "hs-twisty";
+            arrow.textContent = result.open[params.data._r] ? "▾" : "▸";
+            box.append(arrow, document.createTextNode(params.value ?? ""));
+            return box;
+        },
         pinned: "left",
         editable: false,
         width: 64,
@@ -1289,8 +1304,8 @@ function hsRenderPivotGrid(rawResult) {
         if (sub) row._sub = sub;
         headers.forEach((label, i) => {
             if (grouped) {
-                // group row: "⊞ Java" in its own column; data row: only its last label
-                if (sub) row[`r${i}`] = i === sub - 1 ? `${result.open[r] ? "⊟" : "⊞"} ${label}` : "";
+                // group row: "Java" in its own column (the renderer adds ▸ / ▾); data row: only its last label
+                if (sub) row[`r${i}`] = i === sub - 1 ? label : "";
                 else row[`r${i}`] = i === headers.length - 1 ? label : "";
                 return;
             }

@@ -38,3 +38,38 @@ def test_row_label_columns_have_no_guessed_type():
     src = PIVOT_JS.read_text(encoding="utf-8")
     block = re.search(r"rowDims\.map\(\(dim, i\) => \(\{(.*?)\}\)\)\)", src, re.S)
     assert block and "cellDataType: false" in block.group(1)
+
+
+def test_filter_pick_does_not_follow_dimension_to_rows():
+    """Filters'ta Şehir = Antalya, Müşteri = Kaya Tekstil seçilip ikisi Rows'a taşınınca seçim
+    görünmeden kalıyor, tablo 0 satır oluyordu. Rows/Columns'a giden boyutun seçimi silinmeli
+    (takvimden seçilen dönemler hariç) ve kalan bir seçim çipte görünmeli."""
+    src = PIVOT_JS.read_text(encoding="utf-8")
+    move = re.search(r"function hsMoveDimension\(.*?\n}\n", src, re.S).group(0)
+    assert 'if (!target || (target !== "filters" && !hsDateLevel(dim))) {' in move
+    assert "delete layout.filters[dim];" in move
+    assert 'const picked = zone !== "filters" && l.filters[d] && l.filters[d].length' in src
+
+
+def test_hidden_filter_on_row_dimensions_gives_zero_rows(tmp_path):
+    """Sunucu tarafı: satırdaki iki boyuta kesişmeyen seçim -> 0 satır (arayüzün önlemesi gereken durum)."""
+    with HyperFile.create(tmp_path / "f.hyper") as f:
+        f.add_dimension("Şehir", ["Bursa", "Antalya"])
+        f.add_dimension("Müşteri", ["Kaya", "Yıldız"])
+        f.add_dimension("Ölçü", ["Tutar"])
+        f.set_cells([({"Şehir": "Bursa", "Müşteri": "Kaya", "Ölçü": "Tutar"}, 1.0),
+                     ({"Şehir": "Antalya", "Müşteri": "Yıldız", "Ölçü": "Tutar"}, 2.0)])
+        piv = f.pivot(rows=["Şehir", "Müşteri"], columns=["Ölçü"],
+                      filters={"Şehir": ["Antalya"], "Müşteri": ["Kaya"]})
+        assert piv["values"] == []
+        assert len(f.pivot(rows=["Şehir", "Müşteri"], columns=["Ölçü"])["values"]) == 2
+
+
+def test_group_rows_use_arrows_not_boxes():
+    """Gruplar ▸ (kapalı) / ▾ (açık) okla gösterilir; ok hücre değerine yazılmaz (kopyalanan etiket düz kalır)."""
+    src = PIVOT_JS.read_text(encoding="utf-8")
+    assert "⊞" not in src and "⊟" not in src
+    assert 'result.open[params.data._r] ? "▾" : "▸"' in src
+    assert "if (sub) row[`r${i}`] = i === sub - 1 ? label : \"\";" in src
+    css = (PIVOT_JS.parents[1] / "css/hypersheet.css").read_text(encoding="utf-8")
+    assert ".hs-twisty" in css

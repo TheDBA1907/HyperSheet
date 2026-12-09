@@ -844,7 +844,7 @@ class HyperFile:
             "values": values,
         }
         if n_rows > 1:
-            # Subtotals for the ⊞ / ⊟ groups: the same table with only the first k row
+            # Subtotals for the ▸ / ▾ groups: the same table with only the first k row
             # dimensions (formulas such as a margin are computed on the totals, not summed).
             out["row_subtotals"] = []
             for k in range(1, n_rows):

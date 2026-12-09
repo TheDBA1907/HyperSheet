@@ -17,7 +17,8 @@ from app.services.import_service import to_number
 
 MAX_ROWS = 5000
 MAX_COLUMNS = 200
-_NUMBERISH = re.compile(r"^\s*[-+]?\s*(%|₺|\$|€)?\s*[\d.,]+\s*(%|TL|₺|\$|€)?\s*$")
+# a number as Excel copies it: 4.265,37 / 4,265.37 / 4 265,37 / ₺4.265,37 / 4.265,37 TL / (1.234,00)
+_NUMBERISH = re.compile(r"^\s*\(?[-+]?\s*(%|₺|\$|€)?\s*\d[\d.,]*(?:[ \u00a0\u202f]\d{3}[\d.,]*)*\s*(%|TL|₺|\$|€)?\s*\)?\s*$")
 
 
 _TR_FUNCTIONS = {

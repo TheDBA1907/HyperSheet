@@ -253,22 +253,30 @@ def count_uncached_formulas(path: str | Path, sheet: str, max_rows: int = PREVIE
 # ----------------------------------------------------------------------
 
 _TR_NUMBER = re.compile(r"^-?\d{1,3}(\.\d{3})+(,\d+)?$|^-?\d+,\d+$")
+# English grouping, as an English-language Excel copies it: 4,265.37 / 1,234,567.
+# "1,234" alone stays Turkish (bir virgül iki yüz otuz dört): _TR_NUMBER is tried first.
+_EN_GROUPED = re.compile(r"^-?\d{1,3}(,\d{3})+(\.\d+)?$")
 
 
 def to_number(value) -> float | None:
-    """Sayiya cevirir. Cevrilemezse None. Turkce bicim (1.234,56) desteklenir."""
+    """Sayiya cevirir. Cevrilemezse None. Turkce bicim (1.234,56), Ingilizce Excel'in
+    bicimi (1,234.56) ve muhasebe bicimindeki eksi (1.234,56) desteklenir."""
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
         return float(value)
     if isinstance(value, str):
-        s = value.strip().replace(" ", "").replace(" ", "")
+        s = value.strip().replace(" ", "").replace(" ", "").replace(" ", "")
         for sym in ("₺", "$", "€", "TL", "%"):
             s = s.replace(sym, "")
+        if len(s) > 2 and s.startswith("(") and s.endswith(")"):
+            s = "-" + s[1:-1]
         if not s:
             return None
         if _TR_NUMBER.match(s):
             s = s.replace(".", "").replace(",", ".")
+        elif _EN_GROUPED.match(s):
+            s = s.replace(",", "")
         try:
             return float(s)
         except ValueError:
@@ -403,6 +411,8 @@ def import_to_hyper(
     members: list[OrderedDict] = [OrderedDict() for _ in dim_cols]
     totals: dict[tuple, float] = {}
     skipped_text = 0
+    numbers_in = {h: 0 for _, h in measure_cols}
+    first_text: dict[str, str] = {}
     for row in rows:
         key = []
         for k, (i, _) in enumerate(dim_cols):
@@ -417,9 +427,19 @@ def import_to_hyper(
             n = to_number(raw)
             if n is None:
                 skipped_text += 1
+                first_text.setdefault(h, str(raw))
                 continue
+            numbers_in[h] += 1
             cell = key + (h,)
             totals[cell] = totals.get(cell, 0.0) + n
+
+    # A measure column with no number at all would give a model with no data (an empty pivot):
+    # say so instead.
+    for h, count in numbers_in.items():
+        if count == 0 and h in first_text:
+            raise ExcelImportError(
+                f"'{h}' sütununda sayı bulunamadı (örnek değer: '{first_text[h]}'), "
+                "bu yüzden ölçü olamaz. Sütunu Dimension olarak işaretleyin ya da sayıları düzeltin.")
 
     hyper_path = Path(hyper_path)
     f = HyperFile.create(hyper_path)

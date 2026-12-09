@@ -2084,7 +2084,7 @@ body {
     color: #fbbf24;
 }
 
-/* ⊞ / ⊟ groups in the pivot (Yuri, 7 Dec) */
+/* ▸ / ▾ groups in the pivot (Yuri, 7 Dec; arrows 9 Dec) */
 .ag-theme-quartz .ag-cell.hs-group-label {
     cursor: pointer;
     font-weight: 600;
@@ -2092,6 +2092,20 @@ body {
 }
 
 .ag-theme-quartz .ag-cell.hs-group-label:hover {
+    color: #4f46e5;
+}
+
+/* the arrow: muted, fixed width so the labels after it line up */
+.ag-theme-quartz .ag-cell .hs-twisty {
+    display: inline-block;
+    width: 1em;
+    margin-right: 2px;
+    color: #9aa0ac;
+    font-weight: 400;
+    text-align: center;
+}
+
+.ag-theme-quartz .ag-cell.hs-group-label:hover .hs-twisty {
     color: #4f46e5;
 }
 
