@@ -1,0 +1,13 @@
+[Unit]
+Description=HyperSheet Cloudflare quick tunnel (https link for outside visitors)
+After=network-online.target hypersheet.service
+Wants=network-online.target
+
+[Service]
+User=gagarin
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --url http://localhost:8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

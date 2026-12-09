@@ -43,3 +43,7 @@ backend/workbooks/
 
 # Pyodide (Python in the browser): downloaded with  python -m app.tools.fetch_pyodide
 backend/app/static/pyodide/
+
+# Access password for outside visitors (app/access.py)
+backend/.access_password
+backend/.access_secret

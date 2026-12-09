@@ -11,9 +11,15 @@ from fastapi.encoders import jsonable_encoder
 
 from app.api.v1.system import router as system_router
 from app.api.v1.market import router as market_router
+from app import access
 
 
 app = FastAPI(title="HyperSheet")
+
+# Visitors from outside the home network (Cloudflare tunnel) must log in first.
+app.middleware("http")(access.gate)
+app.add_api_route("/login", access.login_get, methods=["GET"], include_in_schema=False)
+app.add_api_route("/login", access.login_post, methods=["POST"], include_in_schema=False)
 
 # Pyodide dosyalari dogru turle sunulsun (tarayici .mjs / .wasm icin bunu ister)
 mimetypes.add_type("text/javascript", ".mjs")
