@@ -1253,13 +1253,28 @@ function hsRenderPivotGrid(rawResult) {
         cellDataType: false,
         // Group rows: ▸ closed / ▾ open before the label. The arrow is drawn, not part of the
         // value, so copying a cell gives the plain label.
+        // One press on the arrow opens / closes at once (on mousedown: AG Grid's cellClicked
+        // comes later and a double-click toggled twice, so it took several clicks). A double-click
+        // on the label opens / closes too (Excel); a single click on the label only selects it.
         cellRenderer: params => {
             const sub = params.data && result.sub ? result.sub[params.data._r] : 0;
             if (!(sub && sub === i + 1)) return params.value ?? "";
+            const r = params.data._r;
             const box = document.createElement("span");
             const arrow = document.createElement("span");
             arrow.className = "hs-twisty";
-            arrow.textContent = result.open[params.data._r] ? "▾" : "▸";
+            arrow.textContent = result.open[r] ? "▾" : "▸";
+            arrow.title = result.open[r] ? "Close" : "Open";
+            arrow.addEventListener("mousedown", event => {
+                if (event.button !== 0) return;
+                event.preventDefault();
+                event.stopPropagation();   // no cell / range selection from the arrow
+                if (event.detail > 1) return; // the 2nd press of a double-click
+                hsGroups.arrowAt = performance.now();
+                hsToggleGroup(r);
+            });
+            ["click", "dblclick", "mouseup"].forEach(type =>
+                arrow.addEventListener(type, event => event.stopPropagation()));
             box.append(arrow, document.createTextNode(params.value ?? ""));
             return box;
         },
@@ -1278,7 +1293,10 @@ function hsRenderPivotGrid(rawResult) {
                 sub && sub === i + 1 ? "hs-group-label" : "",
             ].join(" ");
         },
-        onCellClicked: params => {
+        onCellDoubleClicked: params => {
+            // a double-click on the arrow: the arrow already toggled once (the grid was redrawn
+            // under the mouse, so this event reaches the cell)
+            if (performance.now() - (hsGroups.arrowAt || 0) < 800) return;
             const sub = params.data && result.sub ? result.sub[params.data._r] : 0;
             if (sub && sub === i + 1) hsToggleGroup(params.data._r);
         },

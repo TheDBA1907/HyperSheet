@@ -69,7 +69,10 @@ def test_group_rows_use_arrows_not_boxes():
     """Gruplar ▸ (kapalı) / ▾ (açık) okla gösterilir; ok hücre değerine yazılmaz (kopyalanan etiket düz kalır)."""
     src = PIVOT_JS.read_text(encoding="utf-8")
     assert "⊞" not in src and "⊟" not in src
-    assert 'result.open[params.data._r] ? "▾" : "▸"' in src
+    assert 'result.open[r] ? "▾" : "▸"' in src
+    # one press on the arrow toggles at once; a double-click must not toggle twice
+    assert 'arrow.addEventListener("mousedown"' in src and "if (event.detail > 1) return;" in src
+    assert "onCellDoubleClicked" in src
     assert "if (sub) row[`r${i}`] = i === sub - 1 ? label : \"\";" in src
     css = (PIVOT_JS.parents[1] / "css/hypersheet.css").read_text(encoding="utf-8")
     assert ".hs-twisty" in css
