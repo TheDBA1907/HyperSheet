@@ -60,14 +60,17 @@ gridElement.addEventListener(
     true
 );
 
-gridElement.addEventListener(
+// Ctrl+C / Ctrl+X / Ctrl+V and the paste event are listened to on the whole page, not only
+// on the grid: after a refresh (or a click on the toolbar) the keyboard focus is not in the
+// grid, and Ctrl+V then did nothing. Typing boxes (cell editor, formula bar, dialogs) keep
+// their own copy/paste (isTextEditorTarget).
+document.addEventListener(
     "keydown",
     handleClipboardKeyDown,
     true
 );
 
-// Copy / cut are handled in handleClipboardKeyDown (Ctrl+C / Ctrl+X).
-gridElement.addEventListener(
+document.addEventListener(
     "paste",
     handleNativePaste,
     true
@@ -630,6 +633,10 @@ function handleClipboardKeyDown(event) {
         return;
     }
 
+    if (document.querySelector(".modal-backdrop:not([hidden]), dialog[open]")) {
+        return; // a dialog is open: its own copy/paste
+    }
+
     if (isTextEditorTarget(event.target)) {
         return;
     }
@@ -656,12 +663,21 @@ function handleClipboardKeyDown(event) {
         // Let the browser fire a native "paste" event (handleNativePaste).
         // navigator.clipboard.readText() only works on https/localhost,
         // the paste event works everywhere (e.g. http://192.168.x.x).
+        // If the browser never sends it, say so instead of doing nothing.
+        clearTimeout(window.hsPasteWait);
+        window.hsPasteWait = setTimeout(() => {
+            if (typeof hsShowMessage === "function") {
+                hsShowMessage("Ctrl+V: the browser did not hand over the clipboard (no paste event). Please tell us your browser.", true);
+            }
+            console.warn("HyperSheet paste: keydown Ctrl+V but no paste event", document.activeElement);
+        }, 800);
         return;
     }
 
     if (
-        event.key === "Delete" ||
-        event.key === "Backspace"
+        (event.key === "Delete" ||
+        event.key === "Backspace") &&
+        event.target.closest && event.target.closest("#hypersheet-grid")
     ) {
         event.preventDefault();
         clearSelectedCells();
@@ -834,6 +850,8 @@ function fallbackCopyText(text) {
 }
 
 function handleNativePaste(event) {
+    clearTimeout(window.hsPasteWait);
+    console.info("HyperSheet paste: event on", event.target && (event.target.id || event.target.className || event.target.tagName));
     if (isTextEditorTarget(event.target)) {
         return; // pasting inside a cell editor: let the browser do it
     }
@@ -842,9 +860,16 @@ function handleNativePaste(event) {
         ? event.clipboardData.getData("text/plain")
         : "";
 
+    if (document.querySelector(".modal-backdrop:not([hidden]), dialog[open]")) {
+        return;
+    }
+
     event.preventDefault();
 
     if (!text) {
+        if (typeof hsShowMessage === "function") {
+            hsShowMessage("Nothing to paste: the clipboard has no text.", true);
+        }
         return;
     }
 
@@ -894,6 +919,9 @@ function pasteClipboardText(text) {
         getFocusedCellPosition();
 
     if (!startCell) {
+        if (typeof hsShowMessage === "function") {
+            hsShowMessage("Click the cell to paste into first, then press Ctrl+V.", true);
+        }
         return;
     }
 

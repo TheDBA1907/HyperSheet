@@ -2114,3 +2114,17 @@ body {
     border: 2px solid;
     border-radius: 1px;
 }
+
+/* Dragging over cells selects cells, not the page text (the blue browser highlight) */
+#hypersheet-grid,
+#hypersheet-grid .ag-cell,
+#hypersheet-grid .ag-cell * {
+    user-select: none !important;
+    -webkit-user-select: none !important;
+}
+
+#hypersheet-grid input,
+#hypersheet-grid textarea {
+    user-select: text !important;
+    -webkit-user-select: text !important;
+}
