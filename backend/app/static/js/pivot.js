@@ -2492,7 +2492,7 @@ async function hsStashAndGo(url) {
         hsDisk.dirty.clear();
     }
     hsBench.leaving = true;
-    window.location.href = url;
+    if (url) window.location.href = url; else window.location.reload();
 }
 
 // Coming back: put the kept workbooks back and forget the stash. Returns the workbook to show.
@@ -2525,6 +2525,19 @@ async function hsRestoreStash() {
 }
 
 function hsSetupMarketLinks() {
+    // The HyperSheet logo reloads the page (Yuri, 9 Dec). Open workbooks, unsaved changes
+    // and the Workbench are kept the same way as on a visit to Market Data.
+    const logo = document.querySelector(".logo-reload");
+    if (logo) {
+        const reload = () => hsStashAndGo(null);
+        logo.addEventListener("click", reload);
+        logo.addEventListener("keydown", event => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                reload();
+            }
+        });
+    }
     document.addEventListener("click", event => {
         const link = event.target.closest && event.target.closest('a[href="/market-network"]');
         if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
@@ -3390,7 +3403,7 @@ function hsRenderImportDialog(preview, keepName) {
     warnings.innerHTML = preview.warnings.map(w => `<li>${hsEscape(w)}</li>`).join("");
     warnings.hidden = preview.warnings.length === 0;
     document.querySelector("#importError").textContent = "";
-    // Röntgen yalnızca Excel dosyalarında anlamlı
+    // Untangle Data (eski adı Röntgen) yalnızca Excel dosyalarında anlamlı
     document.querySelector("#importXray").hidden = (preview.source || "excel") !== "excel";
     modal.hidden = false;
 }
@@ -3473,7 +3486,7 @@ async function hsRunSqlImport() {
 }
 
 // ---------------------------------------------------------------------------
-// Excel X-ray: what does this file calculate?
+// Untangle Data (formerly Excel X-ray): what does this file calculate?
 // ---------------------------------------------------------------------------
 
 async function hsOpenXray() {

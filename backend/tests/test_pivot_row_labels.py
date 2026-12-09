@@ -88,3 +88,13 @@ def test_first_view_text_dimensions_on_rows_months_on_columns():
     assert "d.count <= HS_DEFAULT_MAX_ROW_MEMBERS" in fn
     assert "layout.filterDims.push(measureDim);" in fn
     assert "const HS_DEFAULT_MAX_ROW_MEMBERS = 50;" in src
+
+
+def test_logo_reloads_and_keeps_open_workbooks():
+    """Logoya tıklayınca sayfa yenilenir; açık kitaplar (kaydedilmemiş değişiklikler dahil) ve
+    Workbench, Market Data'ya gidip gelirken olduğu gibi saklanıp geri gelir."""
+    src = PIVOT_JS.read_text(encoding="utf-8")
+    assert 'const reload = () => hsStashAndGo(null);' in src
+    assert "if (url) window.location.href = url; else window.location.reload();" in src
+    html = (PIVOT_JS.parents[2] / "templates/index.html").read_text(encoding="utf-8")
+    assert 'class="logo logo-reload" role="button"' in html

@@ -17,7 +17,7 @@
 
 <div class="topbar">
     <div class="topbar-left">
-    <div class="logo">
+    <div class="logo logo-reload" role="button" tabindex="0" title="Reload HyperSheet (open workbooks are kept)">
         <svg viewBox="0 0 64 64" class="logo-mark" aria-hidden="true"><defs><clipPath id="hs-logo-wave"><path d="M5 50 C13 50 19 41 25 33 C31 24 40 16.5 50 19 C58 21 60.5 31 54 35.5 C49 38.5 43.5 35 45.5 30 C41.5 31 38.5 37 40.5 42 C43 47.5 50 50 59 50 Z"/></clipPath></defs><rect width="64" height="64" rx="15" fill="#4f46e5"/><path d="M5 50 C13 50 19 41 25 33 C31 24 40 16.5 50 19 C58 21 60.5 31 54 35.5 C49 38.5 43.5 35 45.5 30 C41.5 31 38.5 37 40.5 42 C43 47.5 50 50 59 50 Z" fill="#fff"/><g clip-path="url(#hs-logo-wave)" stroke="#4f46e5" stroke-width="1.5"><path d="M14 30 V52"/><path d="M22 30 V52"/><path d="M30 30 V52"/><path d="M38 30 V52"/><path d="M0 36 H41"/><path d="M0 44 H41"/></g><path d="M5 55.5 H59" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity="0.55"/></svg>
         HyperSheet
     </div>
@@ -376,7 +376,7 @@
         <ul id="importWarnings" class="import-warnings" hidden></ul>
         <p id="importError" class="import-error"></p>
         <div class="modal-actions">
-            <button id="importXray" class="btn xray-button" type="button" title="Bu Excel dosyası ne hesaplıyor? Sayfa yapısı, okunur formüller, kalıbı bozan hücreler">Röntgen</button>
+            <button id="importXray" class="btn xray-button" type="button" title="Untangle Data: bu dosya ne hesaplıyor? Sayfa yapısı, okunur formüller, kalıbı bozan hücreler">Untangle Data</button>
             <button id="importCancel" class="btn" type="button">Cancel</button>
             <button id="importConfirm" class="btn primary" type="button">Import</button>
         </div>
@@ -482,7 +482,7 @@
 
 <div id="xrayModal" class="modal-backdrop" hidden>
     <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="xrayTitle">
-        <h2 id="xrayTitle">Excel röntgeni</h2>
+        <h2 id="xrayTitle">Untangle Data</h2>
         <p class="modal-file" id="xrayFile"></p>
         <div id="xrayBody" class="xray-body"></div>
         <div class="modal-actions">

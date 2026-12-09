@@ -982,6 +982,15 @@ body {
     gap: 10px;
 }
 
+.logo-reload {
+    cursor: pointer;
+    user-select: none;
+}
+
+.logo-reload:hover .logo-mark {
+    filter: brightness(1.15);
+}
+
 .logo-mark {
     width: 30px;
     height: 30px;

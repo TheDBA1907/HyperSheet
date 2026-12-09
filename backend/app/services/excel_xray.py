@@ -512,7 +512,7 @@ def to_dict(a) -> dict:
 def report(a) -> str:
     L = []
     w = L.append
-    w(f"# Excel röntgeni: {a['file'].split('/')[-1]}\n")
+    w(f"# Untangle Data: {a['file'].split('/')[-1]}\n")
     nrules = len(a["rules"])
     w(f"**{a['sheets']} sayfa, {a['formulas']} formül → {nrules} kural.** "
       f"**{len(a['issues'])} şüpheli hücre.**\n")

@@ -213,7 +213,7 @@ def import_xray(req: XrayRequest):
     """Excel rontgeni: dosya ne hesapliyor (sayfa yapisi, okunur kurallar, kalibi bozan hucreler)."""
     path = _upload_path(req.upload_id)
     if import_service.source_kind(path) != "excel":
-        raise HTTPException(400, "Röntgen yalnızca Excel dosyalarında çalışır")
+        raise HTTPException(400, "Untangle Data yalnızca Excel dosyalarında çalışır")
     try:
         result = excel_xray.to_dict(excel_xray.analyze(str(path)))
     except Exception as error:   # bozuk / desteklenmeyen dosya: kullaniciya anlasilir mesaj
@@ -254,7 +254,7 @@ def import_xray_commit(req: XrayCommitRequest):
     """Rontgenin buldugu yapiyla .hyper olustur (Ay x Bolge x Kalem, adli formuller)."""
     source = _upload_path(req.upload_id)
     if import_service.source_kind(source) != "excel":
-        raise HTTPException(400, "Röntgen yalnızca Excel dosyalarında çalışır")
+        raise HTTPException(400, "Untangle Data yalnızca Excel dosyalarında çalışır")
     target = _hyper_path(req.name)
     WORKBOOKS_DIR.mkdir(exist_ok=True)
     with _WRITE_LOCK:

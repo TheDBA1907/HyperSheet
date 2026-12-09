@@ -101,7 +101,7 @@ def import_grid(
 
     a, models = grid_models(excel_path)
     if not models:
-        raise XrayImportError("Röntgen bu dosyada içe aktarılabilecek bir tablo yapısı bulamadı")
+        raise XrayImportError("Untangle Data bu dosyada içe aktarılabilecek bir tablo yapısı bulamadı")
     if not 0 <= model_index < len(models):
         raise XrayImportError(f"Model bulunamadı: {model_index}")
     model = models[model_index]
