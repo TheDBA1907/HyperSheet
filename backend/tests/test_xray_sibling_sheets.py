@@ -101,7 +101,7 @@ def test_formula_without_expectation_is_not_counted_as_compared(tmp_path):
 
 
 def test_flagged_formula_is_counted_as_compared(tmp_path):
-    wb = branch_workbook()
+    wb = branch_workbook(summary=None)
     wb["Bornova"]["D8"] = "=D6-D7-1"
     x = xray(wb, tmp_path)
     assert cells(x) == {("Bornova", "D8")}
@@ -164,3 +164,112 @@ def test_whole_row_typed_on_summary_sheet_is_deliberate(tmp_path):
     for col in "CDEFG":
         wb["Şirket"][f"{col}9"] = 0.5
     assert xray(wb, tmp_path)["issues"] == []
+
+
+# --- kaynak hücre: beklenen formül hücrenin kendisine bakıyorsa rakam girdidir
+
+def rate_workbook(formula, count=12, others="input", names=None):
+    """Kur ilk sayfada elle yazılır (B8), diğer sayfalar formula(sütun) ile oradan alır.
+
+    others: satırın kalanı "input" (her sayfada girdi), "empty" ya da "linked" (hepsi ilk sayfadan).
+    """
+    names = names or [f"S{i + 1}" for i in range(count)]
+    wb = Workbook()
+    wb.remove(wb.active)
+    for n, name in enumerate(names):
+        ws = wb.create_sheet(name)
+        for c, label in zip("ABCDE", ["Kalem", "Kuzey", "Güney", "Doğu", "Batı"]):
+            ws[f"{c}3"] = label
+        for r, label in ((4, "Satış"), (5, "Maliyet"), (6, "Fark"), (8, "Kur"), (9, "Ek kur"),
+                         (10, "Hedef"), (11, "Prim")):
+            ws[f"A{r}"] = label
+        for i, c in enumerate("BCDE"):
+            ws[f"{c}4"], ws[f"{c}5"], ws[f"{c}6"] = 900 + n + i, 400 + n + i, f"={c}4-{c}5"
+            ws[f"{c}9"] = 5 + n + i
+            ws[f"{c}10"], ws[f"{c}11"] = f"={c}6*2", f"={c}6*0.1"
+            if c == "B" or others == "linked":
+                ws[f"{c}8"] = 32.5 + i if n == 0 else formula(c)
+            elif others == "input":
+                ws[f"{c}8"] = 20 + n + i
+    return wb
+
+
+@pytest.mark.parametrize("others", ["input", "empty", "linked"])
+@pytest.mark.parametrize("text", [
+    "=S1!{c}8", "=s1!{c}8", "='S1'!${c}$8", "=S1!${c}$8*1", "=S1!{c}8+{c}9",
+    "=SUM(S1!{c}8:{c}8)", "=MAX(S1!{c}7:{c}8)", "=SUM(S1:S1!{c}8)",
+])
+def test_source_cell_of_other_sheets_is_an_input(tmp_path, text, others):
+    wb = rate_workbook(lambda c: text.format(c=c), others=others)
+    assert xray(wb, tmp_path)["issues"] == []
+
+
+def test_source_cell_on_quoted_sheet_name(tmp_path):
+    names = ["Ali'nin şubesi"] + [f"Şube {i}" for i in range(2, 8)]
+    wb = rate_workbook(lambda c: f"='Ali''nin şubesi'!{c}8", names=names)
+    assert xray(wb, tmp_path)["issues"] == []
+
+
+def test_source_cell_inside_3d_range(tmp_path):
+    """Kaynak sayfa, 3B aralığın iki ucunda değil arasında."""
+    wb = rate_workbook(lambda c: f"=MAX(S2:S4!{c}8)", others="empty")
+    wb["S1"]["B8"] = "=MAX(S2:S4!B8)"
+    wb["S3"]["B8"] = 32.5
+    for name in ("S2", "S4"):
+        wb[name]["B8"] = None
+    assert xray(wb, tmp_path)["issues"] == []
+
+
+def test_several_source_cells_with_summary_sheet(tmp_path):
+    wb = branch_workbook()
+    for n, name in enumerate(SUBELER + ["Şirket"]):
+        for r, label in ((10, "Kur"), (11, "KDV")):
+            wb[name][f"B{r}"] = label
+            for col in "CD":
+                wb[name][f"{col}{r}"] = 0.2 * r if n == 0 else f"=Kadıköy!${col}${r}"
+    assert xray(wb, tmp_path)["issues"] == []
+
+
+def test_source_cell_reached_through_another_cell(tmp_path):
+    wb = rate_workbook(lambda c: f"=S1!{c}9")
+    wb["S1"]["B9"] = "=B8*1"
+    assert xray(wb, tmp_path)["issues"] == []
+
+
+def test_source_cell_reached_through_parameter_sheet(tmp_path):
+    wb = rate_workbook(lambda c: "=Param!$B$2")
+    ws = wb.create_sheet("Param")
+    ws["A2"], ws["B2"] = "Kur", "=S1!B8"
+    assert xray(wb, tmp_path)["issues"] == []
+
+
+@pytest.mark.parametrize("others", ["input", "empty"])
+def test_typed_number_is_still_found_when_source_is_elsewhere(tmp_path, others):
+    wb = rate_workbook(lambda c: "=Param!$B$2", others=others)
+    ws = wb.create_sheet("Param")
+    ws["A2"], ws["B2"] = "Kur", 32.5
+    assert cells(xray(wb, tmp_path)) == {("S1", "B8")}
+
+
+def test_typed_number_on_non_source_sheet_is_still_found(tmp_path):
+    wb = rate_workbook(lambda c: f"=S1!{c}8")
+    wb["S5"]["B8"] = 31
+    assert cells(xray(wb, tmp_path)) == {("S5", "B8")}
+
+
+# --- karşılaştırılan sayısı az sayfada da dürüst olmalı
+
+@pytest.mark.parametrize("products", [2, 4])
+def test_formulas_that_no_check_covers_are_not_counted_on_two_sheets(tmp_path, products):
+    """Rakama çevrilince hiç uyarı çıkmayan formül 'karşılaştırıldı' sayılmaz."""
+    wb = branch_workbook(sheets=["Plan", "Fiili"], summary=None, products=products)
+    clean = xray(wb, tmp_path)
+    found = 0
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    keep, cell.value = cell.value, 1234
+                    found += (ws.title, cell.coordinate) in cells(xray(wb, tmp_path))
+                    cell.value = keep
+    assert clean["compared"] == found < clean["formulas"]

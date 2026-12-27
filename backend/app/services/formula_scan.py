@@ -36,6 +36,7 @@ class SheetScan:
     name: str
     formulas: int = 0
     compared: set[tuple[int, int]] = field(default_factory=set)   # komşusuyla karşılaştırılabilen formüller
+    verified: set[tuple[int, int]] = field(default_factory=set)   # sapsaydı uyarı verilecek (ya da verilen) formüller
     findings: list[Finding] = field(default_factory=list)
     groups: list[tuple[str, list[tuple[int, int]]]] = field(default_factory=list)
 
@@ -101,6 +102,8 @@ def scan(name: str, cells: dict, parse) -> SheetScan:
             kb, ka = keys.get((r - dr, c - dc)), keys.get((r + dr, c + dc))
             if k and k in (kb, ka):
                 compared.add((r, c))
+                if all(keys.get((r + i * dr, c + i * dc)) == k for i in range(-MIN_SIDE, MIN_SIDE + 1)):
+                    out.verified.add((r, c))
             if k and _totals_the_line(refs_of[(r, c)], k, r, c, axis):
                 continue                            # satırın kendi (ara) toplamı
             if not kb or kb != ka or kb == k or "#REF!" in kb:
@@ -158,6 +161,7 @@ def scan(name: str, cells: dict, parse) -> SheetScan:
         groups[k].append(p)
     out.groups = sorted(groups.items(), key=lambda kv: -len(kv[1]))
     out.compared = compared
+    out.verified |= {p for f in out.findings for p in f.cells if p in keys}
     return out
 
 

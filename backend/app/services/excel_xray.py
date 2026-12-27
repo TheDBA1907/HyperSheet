@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from openpyxl import load_workbook
+from openpyxl.formula.translate import Translator
 from openpyxl.utils import column_index_from_string, get_column_letter
 
 from app.services import formula_scan
@@ -326,7 +327,52 @@ def _has_inputs(text, r, c, cells) -> bool:
         for x in own for rr, cc in cells)
 
 
-def _check_siblings(grids, groups, totals, sheet_cells, d, issues, checked) -> None:
+class _Precedents:
+    """Bir formülün baktığı hücreleri, dosyadaki öbür formüllerin üzerinden de geçerek izler."""
+
+    def __init__(self, sheet_cells):
+        self.names = list(sheet_cells)             # dosyadaki sıra: 3B aralık için
+        self.index = {n.casefold(): i for i, n in enumerate(self.names)}
+        self.formulas = [{p: t for p, v in cells.items() if (t := formula_scan.formula_text(v))}
+                         for cells in sheet_cells.values()]
+
+    def _areas(self, text, i, r, c):
+        for x in parse_formula(text, r, c)[1]:
+            ends = [self.index.get(s.casefold()) for s in x.sheets] if x.sheets else [i]
+            if None in ends:
+                continue                           # başka dosya ya da olmayan sayfa
+            (r1, c1), (r2, c2) = x.a, x.b or x.a
+            for j in range(min(ends), max(ends) + 1):
+                yield j, min(r1, r2), min(c1, c2), max(r1, r2), max(c1, c2)
+
+    def reaches_itself(self, text, sheet, r, c) -> bool:
+        """Formül (r,c) hücresine yazılsaydı döngü olur muydu? Öyleyse o hücre kaynaktır, rakam girdidir."""
+        home = self.index[sheet.casefold()]
+        todo, seen = [(text, home, r, c)], set()
+        while todo:
+            for area in self._areas(*todo.pop()):
+                if area in seen:
+                    continue
+                seen.add(area)
+                j, r1, c1, r2, c2 = area
+                if j == home and r1 <= r <= r2 and c1 <= c <= c2:
+                    return True
+                there = self.formulas[j]
+                if (r2 - r1 + 1) * (c2 - c1 + 1) <= len(there):
+                    inside = [(rr, cc) for rr in range(r1, r2 + 1) for cc in range(c1, c2 + 1) if (rr, cc) in there]
+                else:
+                    inside = [(rr, cc) for rr, cc in there if r1 <= rr <= r2 and c1 <= cc <= c2]
+                todo += [(there[p], j, *p) for p in inside]
+        return False
+
+
+def _moved(text, at, to) -> str:
+    """at hücresindeki formül to hücresine kopyalansaydı nasıl yazılırdı."""
+    return Translator(text, origin=f"{get_column_letter(at[1])}{at[0]}").translate_formula(
+        f"{get_column_letter(to[1])}{to[0]}")
+
+
+def _check_siblings(grids, groups, totals, sheet_cells, d, precedents, issues, checked) -> None:
     """Formül beklenen yerdeki elle rakamı, aynı düzendeki diğer sayfalara bakarak bulur.
 
       * diğer sayfalarda aynı hücre aynı formülse bu sayfada da o beklenir,
@@ -353,7 +399,7 @@ def _check_siblings(grids, groups, totals, sheet_cells, d, issues, checked) -> N
                     continue
                 es = next(name for name, k in others.items() if k == key)
                 text = grids[es].data[(r, c)]
-                if _has_inputs(text, r, c, sheet_cells[s]):
+                if _has_inputs(text, r, c, sheet_cells[s]) and not precedents.reaches_itself(text, s, r, c):
                     expected[(r, c)] = (d.formula(text, es, r, c)[0], f"diğer {n} sayfada bu hücre böyle")
             if s in totals:
                 inputs = {p for p in data if at[p] and not any(at[p].values())}
@@ -434,6 +480,7 @@ def analyze(path):
     member_of = {n: gname for gname, ms in groups.items() for n in ms}
 
     d = Describer(grids, flats, groups)
+    precedents = _Precedents(sheet_cells)
     rules: list[Rule] = []
     issues: list[Issue] = []
     models = []
@@ -456,13 +503,14 @@ def analyze(path):
                 else:
                     kinds[(r, c)][s] = "sabit"
         # satır ve sütun bazında baskın tür
-        line_kind = {}
+        line_kind, line_count = {}, {}
         for axis in ("row", "col"):
             buckets = defaultdict(list)
             for (r, c), per in kinds.items():
                 buckets[r if axis == "row" else c].extend(per.values())
             for idx, ks in buckets.items():
-                k, n = Counter(ks).most_common(1)[0]
+                line_count[(axis, idx)] = Counter(ks)
+                k, n = line_count[(axis, idx)].most_common(1)[0]
                 if n >= 0.6 * len(ks) and len(ks) >= 2:
                     line_kind[(axis, idx)] = (k, n, len(ks))
 
@@ -511,10 +559,12 @@ def analyze(path):
                     other_axis = line_kind.get(("col" if axis == "row" else "row", c if axis == "row" else r))
                     if other_axis and other_axis[0] == k:
                         continue
-                    seen.add((s, r, c))
                     exp_cell = next((rc for rc, p in kinds.items()
                                      if (rc[0] if axis == "row" else rc[1]) == idx and lk[0] in p.values()), None)
                     es = next(ss for ss, kk in kinds[exp_cell].items() if kk == lk[0])
+                    if precedents.reaches_itself(_moved(texts[(es, *exp_cell)], exp_cell, (r, c)), s, r, c):
+                        continue
+                    seen.add((s, r, c))
                     exp_expr, _ = d.formula(texts[(es, *exp_cell)], es, *exp_cell)
                     ctx = " · ".join(x for x in (s if len(ms) > 1 else None,
                                                  g0.col_labels.get(c), g0.row_labels.get(r)) if x)
@@ -528,8 +578,15 @@ def analyze(path):
                                         f"{exp_expr} (aynı satır/sütunda {lk[1]} hücre böyle)"))
 
         if len(ms) > 1:
-            checked |= {(s, r, c) for s, r, c in texts if (s, r, c) in seen or any(
-                line_kind.get(line, ("",))[0] == kinds[(r, c)][s] for line in (("row", r), ("col", c)))}
+            # denetlenen: kurala uyan ve yerine rakam yazılsaydı yukarıda uyarı verilecek olan
+            for s, r, c in texts:
+                k, lines = kinds[(r, c)][s], []
+                for line in (("row", r), ("col", c)):
+                    count = line_count[line] + Counter(["sabit"]) - Counter([k])
+                    top, n = count.most_common(1)[0]
+                    lines.append(top if n >= 0.6 * count.total() and count.total() >= 2 else None)
+                if (s, r, c) in seen or (k in lines and "sabit" not in lines):
+                    checked.add((s, r, c))
 
         # model önerisi
         derived_cols = {c for c in g0.col_labels if line_kind.get(("col", c), ("sabit",))[0] != "sabit"
@@ -580,8 +637,8 @@ def analyze(path):
             rules.append(Rule(f"{t} sayfası", f"{_dim_name(ms)} sayfalarının toplamı", cnt,
                               f"{t} · {cnt} hücre"))
 
-    _check_siblings(grids, groups, totals, sheet_cells, d, issues, checked)
-    compared = _add_scan_results(scans, sheet_cells, set(grids), checked, rules, issues)
+    _check_siblings(grids, groups, totals, sheet_cells, d, precedents, issues, checked)
+    compared = _add_scan_results(scans, sheet_cells, set(grids), {*member_of, *totals}, checked, rules, issues)
 
     return {
         "unmapped": unmapped, "compared": compared,
@@ -594,10 +651,12 @@ def analyze(path):
 MAX_SCAN_RULES = 12        # tablo modeli olmayan sayfa başına gösterilecek kural
 
 
-def _add_scan_results(scans, sheet_cells, grid_names, checked, rules, issues) -> int:
+def _add_scan_results(scans, sheet_cells, grid_names, in_group, checked, rules, issues) -> int:
     """Formül taramasının bulgularını ekler; karşılaştırılabilen formül sayısını döndürür."""
     known = {(i.sheet, i.cell) for i in issues}
-    compared = len(checked | {(name, r, c) for name, s in scans.items() for r, c in s.compared})
+    # aynı düzendeki sayfalarda asıl denetim sayfalar arasıdır: tek bir aynı komşu yeterli sayılmaz
+    compared = len(checked | {(name, r, c) for name, s in scans.items()
+                              for r, c in (s.verified if name in in_group else s.compared)})
     for name, s in scans.items():
         if not s.formulas:
             continue
