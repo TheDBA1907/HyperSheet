@@ -1,6 +1,7 @@
 """Aynı düzendeki sayfalar ve özet sayfa: formül yerine yazılan rakam bulunmalı, meşru girdi uyarı vermemeli."""
 import pytest
 from openpyxl import Workbook
+from openpyxl.workbook.defined_name import DefinedName
 
 from app.services import excel_xray
 
@@ -273,3 +274,70 @@ def test_formulas_that_no_check_covers_are_not_counted_on_two_sheets(tmp_path, p
                     found += (ws.title, cell.coordinate) in cells(xray(wb, tmp_path))
                     cell.value = keep
     assert clean["compared"] == found < clean["formulas"]
+
+
+# --- dosyada zaten döngü varsa kaynak hücre koruması gerçek hatayı susturmamalı
+
+@pytest.mark.parametrize("row", [8, 12])
+@pytest.mark.parametrize("name", ["Kadıköy", "Konak"])
+def test_typed_number_is_found_in_workbook_with_existing_loop(tmp_path, name, row):
+    """Net prime, prim Net'e bakıyor: formül her sayfada kendi yerinde de döngü yapar."""
+    wb = branch_workbook()
+    for ws in wb.worksheets:
+        ws["B12"] = "Prim"
+        for col in "CDEFG":
+            ws[f"{col}8"], ws[f"{col}12"] = f"={col}6-{col}7-{col}12", f"={col}8*0.1"
+    assert xray(wb, tmp_path)["issues"] == []
+    wb[name][f"D{row}"] = 77
+    assert cells(xray(wb, tmp_path)) == {(name, f"D{row}")}
+
+
+# --- kaynak hücre adlandırılmış alan ya da tam sütun / satırla okunuyorsa
+
+def define(wb, name, target):
+    wb.defined_names[name] = DefinedName(name, attr_text=target)
+
+
+@pytest.mark.parametrize("others", ["input", "empty"])
+@pytest.mark.parametrize("text", [
+    "=Kur", "=kur*2", "=MAX(Merkez!B:B)", "=MAX('Merkez'!$B:$B)", "=SUM(Merkez!8:8)", "=SUM(Merkez!$8:$8)",
+    "=INDEX(Merkez!A:E,8,2)", '=VLOOKUP("Kur",Merkez!A:B,2,0)', "=MAX(KurSütunu)",
+])
+def test_source_cell_read_by_name_or_whole_column(tmp_path, text, others):
+    names = ["Merkez"] + [f"Şube {i}" for i in range(2, 13)]
+    wb = rate_workbook(lambda c: text, others=others, names=names)
+    define(wb, "Kur", "Merkez!$B$8")
+    define(wb, "KurSütunu", "Merkez!$B:$B")
+    assert xray(wb, tmp_path)["issues"] == []
+
+
+def test_defined_name_inside_quoted_sheet_name_is_not_replaced(tmp_path):
+    names = ["Ana Kur Sayfası"] + [f"S{i}" for i in range(2, 8)]
+    wb = rate_workbook(lambda c: "='Ana Kur Sayfası'!B8", names=names)
+    define(wb, "Kur", "S2!$B$9")
+    assert xray(wb, tmp_path)["issues"] == []
+
+
+@pytest.mark.parametrize("text", [
+    "=Kur", "=SUM(Veri!B:B)", "=SUM(Veri!2:2)", '=SUMIFS(Veri!B:B,Veri!A:A,"Kur")',
+    "=OFFSET(Veri!$A$1,1,1)", '=INDIRECT("Veri!B2")', "=TanımsızAd", '=IF(Veri!B2>0,Veri!B2,"Kur")',
+])
+def test_typed_number_is_found_when_name_or_column_points_elsewhere(tmp_path, text):
+    wb = rate_workbook(lambda c: text)
+    wb["S1"]["B8"] = text
+    ws = wb.create_sheet("Veri")
+    ws["A2"], ws["B2"] = "Kur", 32.5
+    define(wb, "Kur", "Veri!$B$2")
+    wb["S5"]["B8"] = 31
+    assert cells(xray(wb, tmp_path)) == {("S5", "B8")}
+
+
+# --- formüle benzeyen ama çözümlenemeyen metin
+
+@pytest.mark.parametrize("text", ["='x", '="a', "=["])
+def test_unparsable_text_does_not_crash(tmp_path, text):
+    wb = rate_workbook(lambda c: text, others="linked")
+    for c in "BCDE":
+        wb["S1"][f"{c}8"] = text
+    wb["S5"]["B8"] = 3
+    assert cells(xray(wb, tmp_path)) == {("S5", "B8")}

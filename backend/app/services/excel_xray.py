@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import sys
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
@@ -327,49 +328,107 @@ def _has_inputs(text, r, c, cells) -> bool:
         for x in own for rr, cc in cells)
 
 
+_QUOTED = r"'(?:[^']|'')+'!"
+_NAME_RE = re.compile(rf"{_QUOTED}|(?<![\w.$!\[\]'])([^\W\d][\w.]*)(?![\w.(!:\[\]])")
+_WHOLE_RE = re.compile(rf"(?<![\w.$:!'\]])({_QUOTED}|[^\W\d][\w.]*(?::[^\W\d][\w.]*)?!)?"
+                       rf"(?:\$?([A-Z]{{1,3}}):\$?([A-Z]{{1,3}})|\$?(\d+):\$?(\d+))(?![\w.(:!])|{_QUOTED}")
+
+
 class _Precedents:
     """Bir formülün baktığı hücreleri, dosyadaki öbür formüllerin üzerinden de geçerek izler."""
 
-    def __init__(self, sheet_cells):
-        self.names = list(sheet_cells)             # dosyadaki sıra: 3B aralık için
-        self.index = {n.casefold(): i for i, n in enumerate(self.names)}
-        self.formulas = [{p: t for p, v in cells.items() if (t := formula_scan.formula_text(v))}
-                         for cells in sheet_cells.values()]
+    def __init__(self, sheet_cells, defined_names):
+        self.index = {n.casefold(): i for i, n in enumerate(sheet_cells)}     # dosyadaki sıra: 3B aralık için
+        self.names = {n.casefold(): x.attr_text for n, x in defined_names.items() if x.attr_text}
+        self.formulas, self.rows = {}, [defaultdict(list) for _ in sheet_cells]
+        for i, cells in enumerate(sheet_cells.values()):
+            for (r, c), v in sorted(cells.items(), key=lambda kv: kv[0]):
+                if text := formula_scan.formula_text(v):
+                    self.formulas[(i, r, c)] = text
+                    self.rows[i][c].append(r)
+        self.areas, self.loops = {}, {}            # önbellek
 
-    def _areas(self, text, i, r, c):
-        for x in parse_formula(text, r, c)[1]:
+    def _expand(self, text) -> str:
+        """Adları hedefiyle, B:C ve 8:9 biçimini hücre aralığıyla yazar."""
+        def whole(m):
+            sheet, c1, c2, r1, r2 = m.groups()
+            if c1:
+                return f"{sheet or ''}{c1}1:{c2}1048576"
+            return f"{sheet or ''}A{r1}:XFD{r2}" if r1 else m.group(0)
+
+        parts = re.split(r'("(?:[^"]|"")*")', text)
+        for i in range(0, len(parts), 2):
+            part = _NAME_RE.sub(lambda m: self.names.get((m.group(1) or "").casefold(), m.group(0)), parts[i])
+            parts[i] = _WHOLE_RE.sub(whole, part)
+        return "".join(parts)
+
+    def _areas(self, text, i, r, c) -> list:
+        out = []
+        for x in parse_formula(self._expand(text), r, c)[1]:
             ends = [self.index.get(s.casefold()) for s in x.sheets] if x.sheets else [i]
             if None in ends:
                 continue                           # başka dosya ya da olmayan sayfa
             (r1, c1), (r2, c2) = x.a, x.b or x.a
-            for j in range(min(ends), max(ends) + 1):
-                yield j, min(r1, r2), min(c1, c2), max(r1, r2), max(c1, c2)
+            out += [(j, min(r1, r2), min(c1, c2), max(r1, r2), max(c1, c2))
+                    for j in range(min(ends), max(ends) + 1)]
+        return out
+
+    def _new_formulas(self, area, skip):
+        """Alandaki, bu gezide henüz görülmemiş formüller; skip görülenlerin üzerinden atlatır."""
+        j, r1, c1, r2, c2 = area
+        columns = self.rows[j]
+        for c in ([c1] if c1 == c2 else [c for c in columns if c1 <= c <= c2]):
+            rows, jump = columns.get(c, ()), skip[(j, c)]
+            n = bisect_left(rows, r1)
+            while True:
+                path = []
+                while n in jump:
+                    path.append(n)
+                    n = jump[n]
+                jump.update(dict.fromkeys(path, n))
+                if n >= len(rows) or rows[n] > r2:
+                    break
+                jump[n] = n + 1
+                yield j, rows[n], c
 
     def reaches_itself(self, text, sheet, r, c) -> bool:
-        """Formül (r,c) hücresine yazılsaydı döngü olur muydu? Öyleyse o hücre kaynaktır, rakam girdidir."""
+        """Formül (r,c) hücresine yazılsaydı döngü olur muydu?"""
         home = self.index[sheet.casefold()]
-        todo, seen = [(text, home, r, c)], set()
+        todo, seen, skip = [self._areas(text, home, r, c)], set(), defaultdict(dict)
         while todo:
-            for area in self._areas(*todo.pop()):
+            for area in todo.pop():
                 if area in seen:
                     continue
                 seen.add(area)
                 j, r1, c1, r2, c2 = area
                 if j == home and r1 <= r <= r2 and c1 <= c <= c2:
                     return True
-                there = self.formulas[j]
-                if (r2 - r1 + 1) * (c2 - c1 + 1) <= len(there):
-                    inside = [(rr, cc) for rr in range(r1, r2 + 1) for cc in range(c1, c2 + 1) if (rr, cc) in there]
-                else:
-                    inside = [(rr, cc) for rr, cc in there if r1 <= rr <= r2 and c1 <= cc <= c2]
-                todo += [(there[p], j, *p) for p in inside]
+                for p in self._new_formulas(area, skip):
+                    if p not in self.areas:
+                        self.areas[p] = self._areas(self.formulas[p], *p)
+                    todo.append(self.areas[p])
         return False
+
+    def is_source(self, text, sheet, r, c, peer) -> bool:
+        """Beklenen formül bu hücrenin kendisine mi bakıyor? Öyleyse hücre kaynaktır, rakam girdidir.
+
+        peer: formülün örnek alındığı (metin, sayfa, satır, sütun). Orada da döngü varsa dosya zaten
+        döngülüdür; bu, hücrenin kaynak olduğunu göstermez.
+        """
+        if not self.reaches_itself(text, sheet, r, c):
+            return False
+        if peer not in self.loops:
+            self.loops[peer] = self.reaches_itself(*peer)
+        return not self.loops[peer]
 
 
 def _moved(text, at, to) -> str:
-    """at hücresindeki formül to hücresine kopyalansaydı nasıl yazılırdı."""
-    return Translator(text, origin=f"{get_column_letter(at[1])}{at[0]}").translate_formula(
-        f"{get_column_letter(to[1])}{to[0]}")
+    """at hücresindeki formül to hücresine kopyalansaydı nasıl yazılırdı (çözümlenemiyorsa olduğu gibi)."""
+    try:
+        return Translator(text, origin=f"{get_column_letter(at[1])}{at[0]}").translate_formula(
+            f"{get_column_letter(to[1])}{to[0]}")
+    except Exception:
+        return text
 
 
 def _check_siblings(grids, groups, totals, sheet_cells, d, precedents, issues, checked) -> None:
@@ -399,7 +458,8 @@ def _check_siblings(grids, groups, totals, sheet_cells, d, precedents, issues, c
                     continue
                 es = next(name for name, k in others.items() if k == key)
                 text = grids[es].data[(r, c)]
-                if _has_inputs(text, r, c, sheet_cells[s]) and not precedents.reaches_itself(text, s, r, c):
+                if _has_inputs(text, r, c, sheet_cells[s]) and not precedents.is_source(
+                        text, s, r, c, (text, es, r, c)):
                     expected[(r, c)] = (d.formula(text, es, r, c)[0], f"diğer {n} sayfada bu hücre böyle")
             if s in totals:
                 inputs = {p for p in data if at[p] and not any(at[p].values())}
@@ -480,7 +540,7 @@ def analyze(path):
     member_of = {n: gname for gname, ms in groups.items() for n in ms}
 
     d = Describer(grids, flats, groups)
-    precedents = _Precedents(sheet_cells)
+    precedents = _Precedents(sheet_cells, wb.defined_names)
     rules: list[Rule] = []
     issues: list[Issue] = []
     models = []
@@ -562,7 +622,8 @@ def analyze(path):
                     exp_cell = next((rc for rc, p in kinds.items()
                                      if (rc[0] if axis == "row" else rc[1]) == idx and lk[0] in p.values()), None)
                     es = next(ss for ss, kk in kinds[exp_cell].items() if kk == lk[0])
-                    if precedents.reaches_itself(_moved(texts[(es, *exp_cell)], exp_cell, (r, c)), s, r, c):
+                    peer = (texts[(es, *exp_cell)], es, *exp_cell)
+                    if precedents.is_source(_moved(peer[0], exp_cell, (r, c)), s, r, c, peer):
                         continue
                     seen.add((s, r, c))
                     exp_expr, _ = d.formula(texts[(es, *exp_cell)], es, *exp_cell)
