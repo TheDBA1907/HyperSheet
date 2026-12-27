@@ -296,6 +296,102 @@ def _dim_name(names):
     return "Sayfa"
 
 
+MIN_PEERS = 3              # beklenti için aynı formülü taşıyan en az bu kadar benzer hücre
+PEER_SHARE = 0.9           # benzer hücrelerin en az bu kadarı aynı olmalı
+
+
+def _agree(n: int, total: int) -> bool:
+    return n >= MIN_PEERS and n >= PEER_SHARE * total
+
+
+def _cells_key(text, r, c) -> str:
+    """Aynı konumdaki iki formül aynı hücrelere bakıyorsa aynı anahtar ($ farkı önemsiz)."""
+    _, refs, tpl = parse_formula(text, r, c)
+    return formula_scan._norm(re.sub(r"\x00(\d+)\x00", lambda m: "{%s%s%s}" % (
+        refs[int(m.group(1))].sheets, refs[int(m.group(1))].a, refs[int(m.group(1))].b), tpl))
+
+
+def _adds_sheets(text, r, c) -> bool:
+    """=Ocak!B4+Şubat!B4 ya da =SUM(Ocak:Aralık!B4): başka sayfaların aynı hücresini birleştirir."""
+    refs = parse_formula(text, r, c)[1]
+    return (bool(refs) and all(x.sheets and x.b is None and x.a == (r, c) for x in refs)
+            and len({s for x in refs for s in x.sheets}) > 1)
+
+
+def _has_inputs(text, r, c, cells) -> bool:
+    """Formül bu sayfada yazılsaydı hesaplayacak bir şey bulur muydu? (kırılım boşsa toplam elle girilir)"""
+    own = [x for x in parse_formula(text, r, c)[1] if not x.sheets]
+    return not own or any(
+        x.a[0] <= rr <= (x.b or x.a)[0] and x.a[1] <= cc <= (x.b or x.a)[1]
+        for x in own for rr, cc in cells)
+
+
+def _check_siblings(grids, groups, totals, sheet_cells, d, issues, checked) -> None:
+    """Formül beklenen yerdeki elle rakamı, aynı düzendeki diğer sayfalara bakarak bulur.
+
+      * diğer sayfalarda aynı hücre aynı formülse bu sayfada da o beklenir,
+      * özet sayfada, üyelerin girdi hücresi için aynı satır/sütundaki gibi sayfaların toplamı beklenir.
+    Yan yana STRUCTURAL kadar hücre elle yazılmışsa bilinçli düzendir. Denetlenen formüller checked'e eklenir.
+    """
+    known = {(i.sheet, i.cell) for i in issues}
+    for gname, ms in groups.items():
+        at = defaultdict(dict)                     # (r,c) -> {üye sayfa: formül anahtarı / None}
+        for s in ms:
+            for (r, c), v in grids[s].data.items():
+                at[(r, c)][s] = _cells_key(v, r, c) if _is_formula(v) else None
+        for s in ms + [t for t, gn in totals.items() if gn == gname]:
+            data = grids[s].data
+            expected = {}                          # (r,c) -> (beklenen formül, gerekçe)
+            for (r, c), v in data.items():
+                others = {n: k for n, k in at[(r, c)].items() if n != s}
+                key, n = Counter(others.values()).most_common(1)[0] if others else (None, 0)
+                if key is None or not _agree(n, len(others)):
+                    continue
+                if _is_formula(v):
+                    if _cells_key(v, r, c) == key:
+                        checked.add((s, r, c))
+                    continue
+                es = next(name for name, k in others.items() if k == key)
+                text = grids[es].data[(r, c)]
+                if _has_inputs(text, r, c, sheet_cells[s]):
+                    expected[(r, c)] = (d.formula(text, es, r, c)[0], f"diğer {n} sayfada bu hücre böyle")
+            if s in totals:
+                inputs = {p for p in data if at[p] and not any(at[p].values())}
+                sums = {p for p in inputs if _is_formula(data[p]) and _adds_sheets(data[p], *p)}
+                for r, c in inputs:
+                    if _is_formula(data[(r, c)]):
+                        continue
+                    row = {p for p in inputs if p[0] == r and p[1] != c}
+                    col = {p for p in inputs if p[1] == c and p[0] != r}
+                    # iki yön de desteklemeli: toplanmayan bir satır (fiyat gibi) hata değildir
+                    if not (row & sums and col & sums):
+                        continue
+                    line = next((x for x in (row, col) if _agree(len(x & sums), len(x))), None)
+                    if line:
+                        expected[(r, c)] = (f"{len(ms)} sayfanın toplamı ({ms[0]}…{ms[-1]})",
+                                            f"aynı satır/sütunda {len(line & sums)} hücre böyle")
+            for (r, c), (text, why) in sorted(expected.items()):
+                cell = f"{get_column_letter(c)}{r}"
+                if (s, cell) in known or _run_length(expected, r, c) >= formula_scan.STRUCTURAL:
+                    continue
+                g = grids[s]
+                issues.append(Issue(s, cell, " · ".join((s, g.col_labels[c], g.row_labels[r])),
+                                    f"elle yazılmış rakam: {_number(data[(r, c)])}", f"{text} ({why})"))
+
+
+def _run_length(cells, r, c) -> int:
+    """(r,c) hücresinden geçen kesintisiz satır ya da sütun parçasının uzunluğu (uzun olanı)."""
+    best = 1
+    for dr, dc in ((1, 0), (0, 1)):
+        n = 1
+        for sign in (-1, 1):
+            i = 1
+            while (r + sign * i * dr, c + sign * i * dc) in cells:
+                n, i = n + 1, i + 1
+        best = max(best, n)
+    return best
+
+
 def analyze(path):
     wb = load_workbook(path)                       # formüller (değerler değil)
     grids, flats, other = {}, {}, []
@@ -341,6 +437,7 @@ def analyze(path):
     rules: list[Rule] = []
     issues: list[Issue] = []
     models = []
+    checked = set()                                # (sayfa, r, c): bir beklentiyle karşılaştırılan formül
 
     # --- ızgara grupları ve tek ızgaralar
     units = [(gname, ms) for gname, ms in groups.items()]
@@ -430,6 +527,10 @@ def analyze(path):
                     issues.append(Issue(s, f"{get_column_letter(c)}{r}", ctx, found,
                                         f"{exp_expr} (aynı satır/sütunda {lk[1]} hücre böyle)"))
 
+        if len(ms) > 1:
+            checked |= {(s, r, c) for s, r, c in texts if (s, r, c) in seen or any(
+                line_kind.get(line, ("",))[0] == kinds[(r, c)][s] for line in (("row", r), ("col", c)))}
+
         # model önerisi
         derived_cols = {c for c in g0.col_labels if line_kind.get(("col", c), ("sabit",))[0] != "sabit"
                         and all(per.get(s, "sabit") != "sabit" for (rr, cc), per in kinds.items() if cc == c for s in ms)}
@@ -468,6 +569,7 @@ def analyze(path):
             if used is None:
                 continue
             cnt += 1
+            checked.add((t, r, c))
             missing = [m for m in ms if m not in used]
             if missing:
                 issues.append(Issue(t, f"{get_column_letter(c)}{r}",
@@ -478,7 +580,8 @@ def analyze(path):
             rules.append(Rule(f"{t} sayfası", f"{_dim_name(ms)} sayfalarının toplamı", cnt,
                               f"{t} · {cnt} hücre"))
 
-    compared = _add_scan_results(scans, sheet_cells, set(grids), groups, totals, rules, issues)
+    _check_siblings(grids, groups, totals, sheet_cells, d, issues, checked)
+    compared = _add_scan_results(scans, sheet_cells, set(grids), checked, rules, issues)
 
     return {
         "unmapped": unmapped, "compared": compared,
@@ -491,14 +594,11 @@ def analyze(path):
 MAX_SCAN_RULES = 12        # tablo modeli olmayan sayfa başına gösterilecek kural
 
 
-def _add_scan_results(scans, sheet_cells, grid_names, groups, totals, rules, issues) -> int:
+def _add_scan_results(scans, sheet_cells, grid_names, checked, rules, issues) -> int:
     """Formül taramasının bulgularını ekler; karşılaştırılabilen formül sayısını döndürür."""
     known = {(i.sheet, i.cell) for i in issues}
-    in_group = {n for ms in groups.values() for n in ms} | set(totals)
-    compared = 0
+    compared = len(checked | {(name, r, c) for name, s in scans.items() for r, c in s.compared})
     for name, s in scans.items():
-        # aynı düzendeki sayfalarda her formül diğer sayfalardaki karşılığıyla da karşılaştırılır
-        compared += s.formulas if name in in_group else s.compared
         if not s.formulas:
             continue
         labels = formula_scan.Labels(sheet_cells[name])

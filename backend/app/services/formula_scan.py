@@ -35,7 +35,7 @@ class Finding:
 class SheetScan:
     name: str
     formulas: int = 0
-    compared: int = 0               # en az bir komşusuyla karşılaştırılabilen formül
+    compared: set[tuple[int, int]] = field(default_factory=set)   # komşusuyla karşılaştırılabilen formüller
     findings: list[Finding] = field(default_factory=list)
     groups: list[tuple[str, list[tuple[int, int]]]] = field(default_factory=list)
 
@@ -157,7 +157,7 @@ def scan(name: str, cells: dict, parse) -> SheetScan:
     for p, k in sorted(keys.items()):
         groups[k].append(p)
     out.groups = sorted(groups.items(), key=lambda kv: -len(kv[1]))
-    out.compared = len(compared)
+    out.compared = compared
     return out
 
 
