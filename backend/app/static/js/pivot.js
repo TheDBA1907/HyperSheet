@@ -3593,7 +3593,14 @@ function hsRenderXray(x) {
         parts.push(`<ul class="xray-issues">${x.issues.map(i =>
             `<li><b>${e(i.sheet)}!${e(i.cell)}</b> <span class="hint">(${e(i.context)})</span><br>${e(i.found)}.<br><span class="hint">Beklenen: ${e(i.expected)}.</span></li>`).join("")}</ul>`);
     } else {
-        parts.push('<p class="xray-good">Bulunamadı. Formüller tutarlı görünüyor.</p>');
+        parts.push(x.compared
+            ? '<p class="xray-good">Karşılaştırılabilen formüllerde kalıbı bozan hücre bulunamadı.</p>'
+            : '<p class="hint">Karşılaştırılabilecek formül yok; bu dosya için "hatasız" denemez.</p>');
+    }
+    if (x.formulas) {
+        const alone = x.formulas - x.compared;
+        parts.push(`<p class="hint">${x.formulas} formülün ${x.compared} tanesi benzerleriyle karşılaştırıldı.${
+            alone ? ` ${alone} formülün benzeri yok; bunları gözle kontrol edin.` : ""}</p>`);
     }
     parts.push("<h3>Bu dosya aslında ne?</h3>");
     for (const m of x.models) {
@@ -3622,6 +3629,9 @@ function hsRenderXray(x) {
         } else {
             parts.push(`<p><b>${e(m.name)}</b> bir rapor: elle girilmiş rakam yok, her şey ${list(m.sources)} sayfalarından hesaplanıyor.</p>`);
         }
+    }
+    if ((x.unmapped_sheets || []).length) {
+        parts.push(`<p class="hint">Tablo yapısı çıkarılamayan sayfalar (formülleri yine de incelendi): ${list(x.unmapped_sheets)}.</p>`);
     }
     if (x.text_sheets.length) {
         parts.push(`<p class="hint">Hesap içermeyen sayfalar: ${list(x.text_sheets)}.</p>`);

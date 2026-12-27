@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from openpyxl import load_workbook
 from openpyxl.utils import column_index_from_string, get_column_letter
 
+from app.services import formula_scan
+
 AYLAR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz",
          "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
 MONTHS_EN = ["January", "February", "March", "April", "May", "June", "July",
@@ -297,17 +299,21 @@ def _dim_name(names):
 def analyze(path):
     wb = load_workbook(path)                       # formüller (değerler değil)
     grids, flats, other = {}, {}, []
+    unmapped = []                                  # formülü var ama tablo modeli çıkarılamadı
+    scans, sheet_cells = {}, {}
     total_formulas = 0
     for ws in wb.worksheets:
         k = classify(ws)
-        n = sum(1 for row in ws.iter_rows() for c in row if _is_formula(c.value))
+        sheet_cells[ws.title] = formula_scan.read_cells(ws)
+        scans[ws.title] = formula_scan.scan(ws.title, sheet_cells[ws.title], parse_formula)
+        n = scans[ws.title].formulas
         total_formulas += n
         if isinstance(k, Grid):
             grids[ws.title] = k
         elif isinstance(k, Flat):
             flats[ws.title] = k
         else:
-            other.append(ws.title)
+            (unmapped if n else other).append(ws.title)
 
     # aynı düzendeki ızgaraları grupla
     by_sig = defaultdict(list)
@@ -396,9 +402,9 @@ def analyze(path):
                 continue
             rules.append(Rule(name, expr, len(cl), f"{gname if len(ms) == 1 else _dim_name(ms) + ' sayfaları'} · {where}"))
 
-        # sapmalar
+        # sapmalar: aynı düzendeki sayfalar birbiriyle karşılaştırılır (tek sayfayı formül taraması inceler)
         seen = set()
-        for (r, c), per in kinds.items():
+        for (r, c), per in (kinds.items() if len(ms) > 1 else ()):
             for s, k in per.items():
                 for axis, idx in (("row", r), ("col", c)):
                     lk = line_kind.get((axis, idx))
@@ -472,11 +478,80 @@ def analyze(path):
             rules.append(Rule(f"{t} sayfası", f"{_dim_name(ms)} sayfalarının toplamı", cnt,
                               f"{t} · {cnt} hücre"))
 
+    compared = _add_scan_results(scans, sheet_cells, set(grids), groups, totals, rules, issues)
+
     return {
+        "unmapped": unmapped, "compared": compared,
         "file": path, "sheets": len(wb.worksheets), "formulas": total_formulas,
         "grids": grids, "flats": flats, "other": other, "groups": groups, "totals": totals,
         "rules": rules, "issues": issues, "models": models,
     }
+
+
+MAX_SCAN_RULES = 12        # tablo modeli olmayan sayfa başına gösterilecek kural
+
+
+def _add_scan_results(scans, sheet_cells, grid_names, groups, totals, rules, issues) -> int:
+    """Formül taramasının bulgularını ekler; karşılaştırılabilen formül sayısını döndürür."""
+    known = {(i.sheet, i.cell) for i in issues}
+    in_group = {n for ms in groups.values() for n in ms} | set(totals)
+    compared = 0
+    for name, s in scans.items():
+        # aynı düzendeki sayfalarda her formül diğer sayfalardaki karşılığıyla da karşılaştırılır
+        compared += s.formulas if name in in_group else s.compared
+        if not s.formulas:
+            continue
+        labels = formula_scan.Labels(sheet_cells[name])
+        for f in s.findings:
+            r, c = f.cells[0]
+            cell = f"{get_column_letter(c)}{r}"
+            if (name, cell) in known:
+                continue
+            context = labels.context(r, c) or name
+            if f.kind == "ref":
+                more = f" (aynı hata {len(f.cells)} hücrede)" if len(f.cells) > 1 else ""
+                issues.append(Issue(name, cell, context, f"#REF! hatası: silinmiş bir hücreye bakıyor{more}",
+                                    "geçerli bir hücre adresi"))
+                continue
+            er, ec = f.expected_at
+            expected = _readable(formula_scan.formula_text(sheet_cells[name][(er, ec)]), er, ec, labels)
+            if f.kind == "sabit":
+                found = f"elle yazılmış rakam: {_number(f.value)}"
+            else:
+                found = "farklı formül: " + formula_scan.formula_text(f.value)[:200]
+            issues.append(Issue(name, cell, context, found,
+                                f"{expected[:200]} (iki yanındaki {f.support} hücre böyle)"))
+        if name in grid_names:
+            continue
+        for _, ps in [g for g in s.groups if len(g[1]) >= 3][:MAX_SCAN_RULES]:
+            r, c = ps[0]
+            rows, cols = {p[0] for p in ps}, {p[1] for p in ps}
+            label = (labels.col(r, c) if len(cols) == 1 else labels.row(r, c)) or f"{get_column_letter(c)}{r}"
+            rules.append(Rule(label, _readable(formula_scan.formula_text(sheet_cells[name][(r, c)]), r, c, labels)[:200],
+                              len(ps), f"{name} · {len(rows)} satır × {len(cols)} sütun"))
+    return compared
+
+
+def _number(v) -> str:
+    text = f"{v:,.0f}" if float(v).is_integer() else f"{v:,.4f}".rstrip("0")
+    return text.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _readable(text, row, col, labels) -> str:
+    """Formülü, tablo modeli olmadan, en yakın etiketlerle okunur yazar; ad belirsizse adres kalır."""
+    _, refs, tpl = parse_formula(text, row, col)
+    names = []
+    for ref in refs:
+        address = f"{get_column_letter(ref.a[1])}{ref.a[0]}"
+        if ref.b:
+            address += f":{get_column_letter(ref.b[1])}{ref.b[0]}"
+        name = None
+        if not ref.sheets and not ref.b:
+            name = labels.col(*ref.a) if ref.a[0] == row else labels.row(*ref.a) if ref.a[1] == col else None
+        names.append((":".join(ref.sheets) + "!" if ref.sheets else "") + (name or address))
+    if len({n for n in names}) < len({r.key for r in refs}):     # aynı ad iki hücreye düştü: adres yaz
+        return text.lstrip("=")
+    return re.sub(r"\x00(\d+)\x00", lambda m: names[int(m.group(1))], tpl).lstrip("=").strip()
 
 
 # --------------------------------------------------------------------------- JSON (arayüz için)
@@ -501,6 +576,8 @@ def to_dict(a) -> dict:
         "formulas": a["formulas"],
         "models": models,
         "text_sheets": a["other"],
+        "unmapped_sheets": a["unmapped"],
+        "compared": a["compared"],
         "rules": [{"name": r.name, "expr": r.expr, "count": r.count, "where": r.where} for r in a["rules"]],
         "issues": [{"sheet": i.sheet, "cell": i.cell, "context": i.context,
                     "found": i.found, "expected": i.expected} for i in a["issues"]],
@@ -508,6 +585,15 @@ def to_dict(a) -> dict:
 
 
 # --------------------------------------------------------------------------- rapor
+
+def coverage_text(formulas: int, compared: int) -> str:
+    if not formulas:
+        return "Bu dosyada formül yok."
+    text = f"{formulas} formülün {compared} tanesi benzerleriyle karşılaştırıldı."
+    if compared < formulas:
+        text += f" {formulas - compared} formülün benzeri yok; bunları gözle kontrol edin."
+    return text
+
 
 def report(a) -> str:
     L = []
@@ -542,6 +628,10 @@ def report(a) -> str:
     if a["other"]:
         w(f"Hesap içermeyen sayfalar: {', '.join(a['other'])}.\n")
 
+    if a["unmapped"]:
+        w(f"Tablo yapısı çıkarılamayan sayfalar (formülleri yine de incelendi): {', '.join(a['unmapped'])}.\n")
+    w(coverage_text(a["formulas"], a["compared"]) + "\n")
+
     w("## Formüller, okunur halde\n")
     w("| Kural | Ne hesaplıyor | Kaç hücre | Nerede |")
     w("|---|---|---|---|")
@@ -551,7 +641,7 @@ def report(a) -> str:
 
     w("## Kalıbı bozan hücreler\n")
     if not a["issues"]:
-        w("Bulunamadı.")
+        w("Karşılaştırılabilen formüllerde bulunamadı.")
     for i in a["issues"]:
         w(f"- **{i.sheet}!{i.cell}** ({i.context}): {i.found}. Beklenen: {i.expected}.")
     return "\n".join(L)
