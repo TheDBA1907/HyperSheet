@@ -1336,12 +1336,20 @@ body {
     display: flex;
     align-items: center;
     gap: 28px;
+    flex: none;
 }
 
+/* The workbook name sits in the space between the tabs and the buttons, centred there.
+   (It was centred on the page with position: absolute, so on a narrow window a long name
+   such as "Workbench" covered the Market Data tab.) */
 .topbar .title {
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0 16px;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     pointer-events: none;
 }
 
@@ -1999,11 +2007,25 @@ body {
     border-bottom: none;
     color: #9ca3af;
     font-weight: 500;
+    white-space: nowrap;   /* "Market Data" on one line */
 }
 
-.main-menu a:hover {
-    background: #222c38;
-    color: #ffffff;
+/* hover only with a real mouse: on a touch screen :hover stays on the last tapped tab
+   and the previous tab looked half-selected (Yuri, 9 Dec) */
+@media (hover: hover) and (pointer: fine) {
+    .main-menu a:not(.active):hover {
+        background: #222c38;
+        color: #ffffff;
+    }
+}
+
+.main-menu a:focus {
+    outline: none;
+}
+
+.main-menu a:focus-visible {
+    outline: 1px solid #6b74e8;
+    outline-offset: 1px;
 }
 
 .main-menu a.active,
@@ -2013,9 +2035,23 @@ body {
     border-radius: 6px;
 }
 
-.main-menu a + a::before {
-    display: none;
+.topbar .actions {
+    flex: none;
 }
+
+/* thin line between the tabs (Yuri, 9 Dec), always visible */
+.main-menu {
+    gap: 7px;   /* room for the line, so it does not touch the purple tab */
+}
+
+.main-menu a + a::before {
+    display: block;
+    left: -4px;
+    height: 14px;
+    background: #4a5568;
+}
+
+
 
 /* Date panel as a small tree (Yuri, 7 Dec): Year, then the levels under it */
 .date-levels {

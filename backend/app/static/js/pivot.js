@@ -72,15 +72,17 @@ async function hsStartup() {
             hsShowMessage(`Could not copy market data: ${error.message || error}`, true);
         }
     }
-    const bench = hsRestoreBench();
+    hsRestoreBench();
+    // The URL says which tab was picked (#workbench or not); it is kept in step with the view.
+    const wantBench = window.location.hash === "#workbench";
     await hsRefreshFileList(show || undefined);
-    if (show && !(bench.view === "workbench" && !copied)) {
+    if (show && !(wantBench && !copied)) {
         await hsOpenFile(show);
         hsShowSaveStatus();
     } else if (show) {
         hsBench.lastFile = show;
     }
-    if (!copied && (bench.view === "workbench" || window.location.hash === "#workbench")) {
+    if (!copied && wantBench) {
         hsShowWorkbench();
     }
     if (copied) {
@@ -2631,7 +2633,7 @@ async function hsShowWorkbook() {
         await hsOpenFile(target);
     } else {
         hsShowBlankGrid(null, "Import a data file or open an existing workbook above.");
-        if (typeof setPageTitle === "function") setPageTitle("Semantic Data Workspace");
+        if (typeof setPageTitle === "function") setPageTitle("");
     }
 }
 
@@ -2874,6 +2876,7 @@ function hsSetupWorkbench() {
         link.addEventListener("click", event => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
             event.preventDefault();
+            link.blur();   // no leftover focus / highlight on the tab just clicked
             if (link.dataset.view === "workbench") hsShowWorkbench(); else hsShowWorkbook();
         });
     });

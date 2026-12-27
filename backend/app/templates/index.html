@@ -8,6 +8,8 @@
 
     <link rel="icon" type="image/svg+xml" href="{{ asset('favicon.svg') }}">
     <link rel="stylesheet" href="{{ asset('css/hypersheet.css') }}">
+    <link rel="stylesheet" href="{{ asset('css/themes.css') }}">
+    <script src="{{ asset('js/theme-switch.js') }}"></script>
 
     <!-- AG Grid Community 36.3.0 (MIT), kept inside the project: no internet needed, updates only when we choose -->
     <script src="{{ asset('vendor/ag-grid-community/36.3.0/ag-grid-community.min.js') }}"></script>
@@ -27,11 +29,15 @@
         <a href="/" class="active" data-view="workbook">Workbook</a>
         <a href="/market-network">Market Data</a>
     </nav>
+    <script>
+        // Highlight the right tab from the first paint (the app loads a few seconds later).
+        if (window.location.hash === "#workbench") {
+            document.querySelectorAll(".main-menu a").forEach(a => a.classList.toggle("active", a.dataset.view === "workbench"));
+        }
+    </script>
     </div>
 
-    <div class="title">
-        Semantic Data Workspace
-    </div>
+    <div class="title"></div>
 
     <div class="actions">
         <span class="not-ready">↶ ↷</span>
