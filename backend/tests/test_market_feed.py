@@ -177,7 +177,7 @@ def test_api_only_fetches_what_is_asked_and_caches(monkeypatch):
 
     monkeypatch.setattr(mf, "http_get", counting)
     mf.clear_cache()
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))
     r = client.get("/api/v1/market/quotes", params={"codes": "US10Y,SP500"})
     assert r.status_code == 200
     assert set(r.json()["quotes"]) == {"US10Y", "SP500"}
@@ -189,6 +189,6 @@ def test_api_only_fetches_what_is_asked_and_caches(monkeypatch):
 
 
 def test_market_page_renders():
-    r = TestClient(app).get("/market-network")
+    r = TestClient(app, client=("127.0.0.1", 50000)).get("/market-network")
     assert r.status_code == 200
     assert "marketMenus" in r.text and "marketLang" in r.text
