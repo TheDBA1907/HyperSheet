@@ -580,12 +580,11 @@ def analyze(path):
         if len(ms) > 1:
             # denetlenen: kurala uyan ve yerine rakam yazılsaydı yukarıda uyarı verilecek olan
             for s, r, c in texts:
-                k, lines = kinds[(r, c)][s], []
-                for line in (("row", r), ("col", c)):
-                    count = line_count[line] + Counter(["sabit"]) - Counter([k])
-                    top, n = count.most_common(1)[0]
-                    lines.append(top if n >= 0.6 * count.total() and count.total() >= 2 else None)
-                if (s, r, c) in seen or (k in lines and "sabit" not in lines):
+                k = kinds[(r, c)][s]
+                counts = [line_count[("row", r)], line_count[("col", c)]]
+                rule = any(n[k] - 1 >= 0.6 * n.total() for n in counts)
+                typed = any(n["sabit"] + 1 >= 0.6 * n.total() for n in counts)
+                if (s, r, c) in seen or (rule and not typed):
                     checked.add((s, r, c))
 
         # model önerisi
