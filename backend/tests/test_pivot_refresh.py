@@ -53,3 +53,11 @@ def test_emptied_rows_stay_until_layout_or_workbook_changes():
 def test_typed_text_is_shown_as_typed_until_the_server_answers():
     """"1.500" kayıt sürerken 1,5; "1.234,5" NaN görünmemeli."""
     assert 'if (typeof v === "string") {' in function("hsFormatValue")
+
+
+def test_focus_moves_at_once_after_enter():
+    """Kuyrukta bekleyen tuş eski hücreye gitmesin: odak setTimeout ile sonradan taşınmaz."""
+    grid = (Path(__file__).resolve().parents[1] / "app/static/js/hypersheet.js").read_text(encoding="utf-8")
+    body = re.search(r"function handleGridNavigationKey\(.*?\n}\n", grid, re.S).group(0)
+    assert "setTimeout(" not in body
+    assert body.rindex("gridApi.stopEditing();") < body.rindex("gridApi.setFocusedCell(")

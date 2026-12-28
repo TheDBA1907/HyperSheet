@@ -308,6 +308,19 @@ function handleGridNavigationKey(event) {
         return;
     }
 
+    if (event.key === "Escape" && gridApi.getEditingCells().length > 0) {
+        // AG Grid closes the editor a moment later; a key already waiting would still go into it
+        const cell = gridApi.getFocusedCell();
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        gridApi.stopEditing(true);
+        if (cell) {
+            gridApi.setFocusedCell(cell.rowIndex, cell.column.getColId());
+        }
+        return;
+    }
+
     const supportedKeys = [
         "Enter",
         "Home",
@@ -402,21 +415,21 @@ function handleGridNavigationKey(event) {
 
     gridApi.stopEditing();
 
-    setTimeout(function () {
-        gridApi.ensureIndexVisible(
-            targetRowIndex,
-            "middle"
-        );
+    // At once, not in a setTimeout: keys pressed while the browser was busy wait in line, and
+    // the next one would still go to the old cell.
+    gridApi.ensureIndexVisible(
+        targetRowIndex,
+        "middle"
+    );
 
-        gridApi.ensureColumnVisible(
-            targetColumnId
-        );
+    gridApi.ensureColumnVisible(
+        targetColumnId
+    );
 
-        gridApi.setFocusedCell(
-            targetRowIndex,
-            targetColumnId
-        );
-    }, 0);
+    gridApi.setFocusedCell(
+        targetRowIndex,
+        targetColumnId
+    );
 }
 function handleCellMouseDown(params) {
     if (!params.column || params.column.getColId() === "rowNumber") {

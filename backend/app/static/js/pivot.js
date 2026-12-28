@@ -1817,9 +1817,16 @@ function hsApplyFormulaBar() {
         hsSaveFormula(f.dim, f.member, input.value, f.member)
             .catch(error => hsShowMessage(`Formula not saved: ${error.message}`, true))
             .finally(() => {
-                gridApi.setFocusedCell(info.rowIndex, info.colId);
+                // the user may be somewhere else by now: do not pull the next keys back here
+                const now = gridApi.getFocusedCell();
+                const here = !now || (now.rowIndex === info.rowIndex && now.column.getColId() === info.colId);
+                const active = document.activeElement;
+                if (here && (active === document.body || active.closest("#hypersheet-grid"))) {
+                    gridApi.setFocusedCell(info.rowIndex, info.colId);
+                }
                 hsUpdateFormulaBar();
             });
+        gridApi.setFocusedCell(info.rowIndex, info.colId);
         return;
     }
     if (info.isPivotValue) {
