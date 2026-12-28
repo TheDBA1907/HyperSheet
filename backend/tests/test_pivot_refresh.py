@@ -35,3 +35,21 @@ def test_focus_never_moves_to_the_row_that_took_the_place():
     body = function("hsUpdatePivotGrid")
     assert body.index("gridApi.clearFocusedCell();") < body.index("hsRenderPivotGrid(rawResult);")
     assert "if (focus) {" in body
+
+
+def test_unapplied_formula_bar_text_is_not_overwritten():
+    """Çubuktaki kaydedilmemiş metin, onay düğmesi basılıyken ya da odak düğmedeyken de korunur."""
+    assert "hsBarEdited ||" in function("hsRefreshMustWait")
+    assert "(hsBarEdited && !discard)" in function("hsUpdateFormulaBar")
+    assert 'apply.addEventListener("mousedown", event => event.preventDefault());' in SRC
+
+
+def test_emptied_rows_stay_until_layout_or_workbook_changes():
+    assert "hsUpdatePivotGrid(hsKeepEmptied(result, hsState.rawResult));" in function("hsRefreshNow")
+    assert "before.layoutKey !== result.layoutKey" in function("hsKeepEmptied")
+    assert "hsKeepEmptied" not in function("hsRunPivot")
+
+
+def test_typed_text_is_shown_as_typed_until_the_server_answers():
+    """"1.500" kayıt sürerken 1,5; "1.234,5" NaN görünmemeli."""
+    assert 'if (typeof v === "string") {' in function("hsFormatValue")

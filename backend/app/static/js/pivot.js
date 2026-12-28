@@ -30,8 +30,8 @@ document.addEventListener("DOMContentLoaded", function () {
     if (typeof gridApi !== "undefined" && gridApi) {
         gridApi.addEventListener("cellValueChanged", hsOnCellValueChanged);
         gridApi.addEventListener("cellValueChanged", () => hsUpdateFormulaBar());
-        gridApi.addEventListener("cellFocused", () => hsUpdateFormulaBar());
-        gridApi.addEventListener("rowDataUpdated", () => hsUpdateFormulaBar());
+        gridApi.addEventListener("cellFocused", () => hsUpdateFormulaBar(true));
+        gridApi.addEventListener("rowDataUpdated", () => hsUpdateFormulaBar(true));
         gridApi.addEventListener("cellEditingStopped", hsRefreshSoon);
     }
     hsSetupFormulaBar();
@@ -1120,25 +1120,28 @@ async function hsRunPivot() {
 
 // The pivot for the current layout; null when the answer is no longer wanted
 async function hsFetchPivot(requestId) {
-    const file = hsState.file;
     const l = hsState.layout;
-    const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(file)}/pivot`, {
+    const layoutKey = JSON.stringify([l.rows, l.columns, l.filters]);
+    const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/pivot`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ rows: l.rows, columns: l.columns, filters: l.filters }),
     });
-    return requestId === hsPivotRequestId && hsState.file === file ? result : null;
+    result.layoutKey = layoutKey;
+    return requestId === hsPivotRequestId ? result : null;
 }
 
 // After a write the formulas and subtotals are asked again, without disturbing the user:
 // - one refresh for many writes, only when every write has been answered (an earlier
 //   answer would bring the old value back);
-// - never while a cell or the formula bar is being edited: it waits until the edit ends.
+// - never while a cell or the formula bar is being edited: it waits until the edit ends;
+// - a row or column that lost its last number stays, empty, so a new number can be typed there.
 const hsRefresh = { needed: false, writes: 0, loading: 0, timer: null };
+let hsBarEdited = false; // the formula bar holds text that is not applied yet, focused or not
 
 function hsRefreshMustWait() {
     return hsRefresh.writes > 0 || hsRefresh.loading > 0 || gridApi.getEditingCells().length > 0
-        || document.activeElement === document.querySelector("#formulaInput");
+        || hsBarEdited || document.activeElement === document.querySelector("#formulaInput");
 }
 
 function hsRefreshSoon() {
@@ -1151,6 +1154,7 @@ async function hsRefreshNow() {
         return; // the end of the write / edit / request calls hsRefreshSoon again
     }
     hsRefresh.needed = false;
+    const file = hsState.file;
     const requestId = ++hsPivotRequestId;
     try {
         const result = await hsFetchPivot(requestId);
@@ -1161,13 +1165,51 @@ async function hsRefreshNow() {
             hsRefresh.needed = true;
             return;
         }
-        hsUpdatePivotGrid(result);
+        hsUpdatePivotGrid(hsKeepEmptied(result, hsState.rawResult));
     } catch (error) {
+        if (requestId === hsPivotRequestId && hsState.file !== file) {
+            hsRefresh.needed = true; // Save gave the workbook another name meanwhile: ask again
+            hsRefreshSoon();
+            return;
+        }
         // "Not saved: ..." is more important than this
         if (requestId === hsPivotRequestId && !document.querySelector("#hsMessage").classList.contains("error")) {
             hsShowMessage(`Formulas and totals may be out of date: ${error.message}`, true);
         }
     }
+}
+
+// The server leaves out rows / columns without any number. Those on screen keep their place, empty,
+// until the layout, the filters or the workbook change (hsRunPivot draws only what the server sends).
+function hsKeepEmptied(result, before) {
+    if (!before || before.layoutKey !== result.layoutKey) {
+        return result;
+    }
+    const merge = (old, now) => { // both are in the same order; at: place in `now`, -1 = emptied
+        const place = new Map(now.map((h, i) => [JSON.stringify(h), i]));
+        const out = [];
+        let next = 0;
+        const addUpTo = end => { while (next < end) out.push({ header: now[next], at: next++ }); };
+        old.forEach(header => {
+            const at = place.get(JSON.stringify(header));
+            if (at === undefined) out.push({ header, at: -1 });
+            else addUpTo(at + 1);
+        });
+        addUpTo(now.length);
+        return out;
+    };
+    const rows = merge(before.row_headers, result.row_headers);
+    const columns = merge(before.column_headers, result.column_headers);
+    const line = values => columns.map(c => (values && c.at >= 0 ? values[c.at] : null));
+    return {
+        ...result,
+        row_headers: rows.map(r => r.header),
+        column_headers: columns.map(c => c.header),
+        values: rows.map(r => line(result.values[r.at])),
+        row_subtotals: result.row_subtotals && result.row_subtotals.map(level => ({
+            ...level, values: level.values.map(line),
+        })),
+    };
 }
 
 function hsWriteFinished() {
@@ -1214,6 +1256,9 @@ function hsFormatValue(params) {
     const v = params.value;
     if (v === null || v === undefined || v === "") {
         return ""; // no data (not zero)
+    }
+    if (typeof v === "string") {
+        return v; // as typed, until the server answers with the number ("1.500" is not 1,5)
     }
     if (params.node && params.node.rowIndex != null && params.colDef && window.hsFormatCode) {
         const code = hsNumberFormatOf(params.node.rowIndex, params.colDef.field);
@@ -1435,7 +1480,7 @@ function hsRenderPivotGrid(rawResult) {
 }
 
 // New numbers for the table on screen. Same rows and columns: only the numbers change, so
-// scroll, focus and selection stay as they are. Otherwise (a row lost its last number, ...) the
+// scroll, focus and selection stay as they are. Otherwise (a new row came in, ...) the
 // table is drawn again and focus / selection follow their own row, never the row that took its place.
 function hsUpdatePivotGrid(rawResult) {
     const before = hsState.lastResult;
@@ -1729,11 +1774,17 @@ function hsFocusedInfo() {
     };
 }
 
-function hsUpdateFormulaBar() {
+// Text that is not applied yet is only replaced with discard = true (another cell was chosen,
+// applied, Esc, table redrawn), never by a write that ends meanwhile
+function hsUpdateFormulaBar(discard = false) {
     const address = document.querySelector("#cellAddress");
     const input = document.querySelector("#formulaInput");
-    if (!address || !input || document.activeElement === input) {
+    if (!address || !input || document.activeElement === input || (hsBarEdited && !discard)) {
         return;
+    }
+    if (hsBarEdited) {
+        hsBarEdited = false;
+        hsRefreshSoon();
     }
     const info = hsFocusedInfo();
     if (!info) {
@@ -1773,7 +1824,7 @@ function hsApplyFormulaBar() {
     }
     if (info.isPivotValue) {
         hsSetCellSilently(info.node, info.field, input.value);
-        hsWriteCell(info.node, info.field, input.value, oldValue).then(hsUpdateFormulaBar);
+        hsWriteCell(info.node, info.field, input.value, oldValue).then(() => hsUpdateFormulaBar());
     } else {
         info.node.setDataValue(info.colId, input.value);
     }
@@ -1791,21 +1842,25 @@ function hsSetupFormulaBar() {
             event.preventDefault();
             hsApplyFormulaBar();
             input.blur();
-            hsUpdateFormulaBar();
+            hsUpdateFormulaBar(true);
         } else if (event.key === "Escape") {
             event.preventDefault();
             input.blur();
-            hsUpdateFormulaBar();
+            hsUpdateFormulaBar(true);
             const info = hsFocusedInfo();
             if (info) {
                 gridApi.setFocusedCell(info.rowIndex, info.colId);
             }
         }
     });
+    input.addEventListener("input", () => { hsBarEdited = true; });
     input.addEventListener("blur", hsRefreshSoon);
+    // the bar stays in edit mode while the button is held down (or let go outside it)
+    apply.addEventListener("mousedown", event => event.preventDefault());
     apply.addEventListener("click", () => {
         hsApplyFormulaBar();
-        hsUpdateFormulaBar();
+        input.blur();
+        hsUpdateFormulaBar(true);
     });
 }
 
@@ -2498,6 +2553,8 @@ async function hsSaveToDisk(asNew) {
                 name = await window.hsBackend.renameWorkbook(name, wanted);
                 hsDisk.dirty.delete(hsState.file);
                 delete hsDisk.handles[hsState.file];
+                // same workbook, new name: the open groups stay open
+                hsGroups.key = hsGroups.key.replace(hsState.file + HS_SEP, () => name + HS_SEP);
                 hsState.file = name;
                 await hsRefreshFileList(name);
                 if (typeof setPageTitle === "function") setPageTitle(name);
@@ -2743,6 +2800,7 @@ function hsSetView(view) {
 // Blank Excel-like sheet (Workbench, or Workbook with nothing open)
 function hsShowBlankGrid(rows, hint) {
     window.hsPivotMode = false;
+    hsPivotRequestId += 1; // a table still on its way must not cover this sheet
     hsState.file = null;
     hsState.model = null;
     hsState.lastResult = null;
