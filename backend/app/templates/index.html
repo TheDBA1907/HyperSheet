@@ -86,6 +86,7 @@
         <div class="menu-dropdown source-dropdown" role="menu" hidden>
             <div class="menu-heading">Files</div>
             <button type="button" role="menuitem" data-action="source-file">Excel or CSV file…</button>
+            <button type="button" role="menuitem" data-action="source-untangle" title="Clean a messy CSV first: it asks what is not sure and opens a clean Workbench sheet">Untangle a messy CSV…</button>
             <button type="button" role="menuitem" disabled title="Coming soon">Parquet file <kbd>soon</kbd></button>
             <button type="button" role="menuitem" disabled title="Coming soon">JSON file <kbd>soon</kbd></button>
             <div class="menu-heading">Databases</div>
@@ -121,6 +122,7 @@
         <div class="menu-dropdown source-dropdown" role="menu" hidden>
                 <div class="menu-heading">Files</div>
                 <button type="button" role="menuitem" data-action="source-file">Excel or CSV file…</button>
+            <button type="button" role="menuitem" data-action="source-untangle" title="Clean a messy CSV first: it asks what is not sure and opens a clean Workbench sheet">Untangle a messy CSV…</button>
                 <button type="button" role="menuitem" disabled title="Coming soon">Parquet file <kbd>soon</kbd></button>
                 <button type="button" role="menuitem" disabled title="Coming soon">JSON file <kbd>soon</kbd></button>
                 <div class="menu-heading">Databases</div>
@@ -149,6 +151,7 @@
 
     <button id="importExcelButton" type="button" hidden></button>
     <button id="importSqlButton" type="button" hidden></button>
+    <input type="file" id="untangleFileInput" accept=".csv,.txt,.tsv" hidden>
 
     <div class="menu-item source-menu">
         <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Download the table you see">Export ▾</button>
@@ -347,13 +350,14 @@
             class="ag-theme-quartz"
         ></div>
 
+        <div id="benchTabs" class="bench-tabs" role="group" aria-label="Workbench sheets" hidden></div>
+
     </main>
 
     <aside class="rightbar">
-        <div id="benchTabs" class="bench-tabs" role="group" aria-label="Workbench sheets" hidden></div>
-
         <h3>Measures</h3>
         <div id="measureList"></div>
+        <div id="untangleReport" class="untangle-report" hidden></div>
     </aside>
 
 </div>
@@ -499,6 +503,20 @@
     </div>
 </div>
 
+<div id="untangleModal" class="modal-backdrop" hidden>
+    <div class="modal modal-wide untangle-modal" role="dialog" aria-modal="true" aria-labelledby="untangleTitle">
+        <h2 id="untangleTitle">Untangle Data</h2>
+        <p class="modal-file" id="untangleFile"></p>
+        <div id="untangleBody" class="xray-body" tabindex="-1" aria-live="polite"></div>
+        <p id="untangleError" class="import-error" role="alert"></p>
+        <div class="modal-actions">
+            <button id="untangleBack" class="btn untangle-back" type="button">← Back</button>
+            <button id="untangleCancel" class="btn" type="button">Cancel</button>
+            <button id="untangleNext" class="btn primary" type="button" hidden></button>
+        </div>
+    </div>
+</div>
+
 <div id="hsDialog" class="modal-backdrop" hidden>
     <div class="modal dialog-small" role="dialog" aria-modal="true" aria-labelledby="hsDialogTitle">
         <h2 id="hsDialogTitle"></h2>
@@ -519,6 +537,7 @@
 <script src="{{ asset('js/sheet-formula.js') }}"></script>
 <script src="{{ asset('js/pivot.js') }}"></script>
 <script src="{{ asset('js/cell-style.js') }}"></script>
+<script src="{{ asset('js/untangle.js') }}"></script>
 <script src="{{ asset('js/cell-menu.js') }}"></script>
 <script src="{{ asset('js/point-mode.js') }}"></script>
 

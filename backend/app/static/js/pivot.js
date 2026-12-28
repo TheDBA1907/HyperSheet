@@ -130,7 +130,7 @@ function hsEscape(value) {
 function hsIsWrite(url, options) {
     const method = (options && options.method) || "GET";
     return method !== "GET" && !url.includes("/pivot") && !url.includes("/import/preview")
-        && !url.includes("/import/xray") && !url.includes("/import/sql") && !url.includes("/import/workbench");
+        && !url.includes("/import/xray") && !url.includes("/import/sql") && !url.includes("/import/workbench") && !url.includes("/untangle");
 }
 
 async function hsFetchJson(url, options) {
@@ -3341,6 +3341,10 @@ function hsRunAction(action) {
             hsStashAndGo("/market-network");
             return;
         }
+        if (kind === "untangle") {
+            window.hsUntangle.pick();
+            return;
+        }
         const target = { file: "#importExcelButton", sql: "#importSqlButton" }[kind];
         const button = target && document.querySelector(target);
         if (button) {
@@ -3437,7 +3441,15 @@ function hsSetupImport() {
         }
     });
     document.querySelector("#importCancel").addEventListener("click", hsCloseImport);
-    document.querySelector("#importXray").addEventListener("click", hsOpenXray);
+    document.querySelector("#importXray").addEventListener("click", () => {
+        const session = hsState.importSession;
+        if (session.source !== "csv") {
+            hsOpenXray();
+            return;
+        }
+        hsCloseImport();        // a CSV has no formulas to read: clean it, question by question
+        window.hsUntangle.open(session.upload_id);
+    });
     document.querySelector("#xrayClose").addEventListener("click", () => {
         document.querySelector("#xrayModal").hidden = true;
     });
@@ -3508,8 +3520,12 @@ function hsRenderImportDialog(preview, keepName) {
     warnings.innerHTML = preview.warnings.map(w => `<li>${hsEscape(w)}</li>`).join("");
     warnings.hidden = preview.warnings.length === 0;
     document.querySelector("#importError").textContent = "";
-    // Untangle Data (eski adı Röntgen) yalnızca Excel dosyalarında anlamlı
-    document.querySelector("#importXray").hidden = (preview.source || "excel") !== "excel";
+    // Untangle Data: Excel -> what the file calculates; CSV -> clean it. Not for SQL rows.
+    const xray = document.querySelector("#importXray");
+    xray.hidden = preview.source === "sql";
+    xray.title = preview.source === "csv"
+        ? "Untangle Data: tabloyu temizler, emin olmadığını sorar, temiz sayfayı Workbench'te açar"
+        : "Untangle Data: bu dosya ne hesaplıyor? Sayfa yapısı, okunur formüller, kalıbı bozan hücreler";
     modal.hidden = false;
 }
 
