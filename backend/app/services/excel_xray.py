@@ -883,7 +883,11 @@ def _add_similar(deviations, sheet_cells, issues) -> None:
         own = formula_scan.formula_text(cells[x.cell])
         found = "farklı formül: " + own[:200] if own else f"elle yazılmış rakam: {_number(cells[x.cell])}"
         text = formula_scan.formula_text(sheet_cells[x.peer][x.cell]).lstrip("=")[:200]
-        if x.certain:
+        if x.support == 1:                         # iki sayfa: hangisinin yanlış olduğu bilinemez
+            here = own.lstrip("=")[:200] if own else _number(cells[x.cell])
+            found = f"{x.peer} ve {x.sheet} sayfaları bu hücrede farklı: burada {here}, {x.peer} sayfasında {text}"
+            expected = "iki sayfada aynı hesap; hangisinin doğru olduğu dosyadan anlaşılmıyor, kontrol edin"
+        elif x.certain:
             expected = f"{text} ({x.support} benzer sayfada bu hücre böyle)"
         else:
             expected = (f"bu hücrede formül olması; {x.support} benzer sayfada öyle. Örnek, {x.peer} sayfasında: {text}. "

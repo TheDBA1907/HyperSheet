@@ -19,6 +19,7 @@ MIN_COMMON = 10            # bundan az ortak formülle benzerlik rastlantı olab
 MIN_KINDS = 5              # ortak formüller en az bu kadar farklı olmalı (yalnız =Veri!A1 dizisi benzerlik değildir)
 AGREE = 0.9                # benzer sayfaların en az bu kadarı aynı formülü taşımalı
 ONLY_ONE = 0.75, 20        # tek benzer sayfa tanıksa gereken benzerlik ve ortak formül
+MAX_SHIFT = 10             # araya giren ya da silinen satır/sütunun kaydırdığı formül bu uzaklığa kadar aranır
 _CROSS = "@"
 
 
@@ -141,13 +142,31 @@ def _same_surroundings(p, own, peer) -> bool:
     return found
 
 
-def _row_label(cells, p):
-    """Hücrenin solundaki en yakın metin."""
-    for c in range(p[1] - 1, 0, -1):
-        v = cells.get((p[0], c))
-        if isinstance(v, str) and formula_scan.formula_text(v) is None and any(ch.isalpha() for ch in v):
-            return " ".join(v.split()).casefold()
-    return None
+def _input_moved(p, cells, peer, peer_cells) -> bool:
+    """Beklenen formülün baktığı bir hücre burada boş, örnek sayfada dolu: araya boş satır girmiş olabilir."""
+    return any(not x.sheets and x.b is None and x.a not in cells and x.a in peer_cells for x in peer.parsed[p][1])
+
+
+class _RowLabels:
+    """Hücrenin solundaki en yakın metin (sayı ve boş hücre etiket sayılmaz)."""
+
+    def __init__(self, cells):
+        self.rows = defaultdict(list)
+        for (r, c), v in cells.items():
+            if isinstance(v, str) and formula_scan.formula_text(v) is None and any(ch.isalpha() for ch in v):
+                self.rows[r].append((c, " ".join(v.split()).casefold()))
+        for texts in self.rows.values():
+            texts.sort()
+
+    def of(self, p):
+        texts = self.rows.get(p[0], ())
+        return next((text for c, text in reversed(texts) if c < p[1]), None)
+
+
+def _totals_own_line(p, scan) -> bool:
+    """Formül kendi satırının ya da sütununun bir parçasını mı topluyor (ara toplam)?"""
+    r, c = p
+    return any(not x.sheets and x.b and (x.a[1] == x.b[1] == c or x.a[0] == x.b[0] == r) for x in scan.parsed[p][1])
 
 
 class _Family:
@@ -169,11 +188,23 @@ class _Family:
                     else:
                         self.votes[p][None].append(n)
         self.targets = {}
+        self.labels = {n: _RowLabels(sheet_cells[n]) for n in self.names}
+        shapes = defaultdict(Counter)                              # konum -> {formül biçimi: sayfa sayısı}
+        for n in self.names:
+            for p, key in keys[n].items():
+                shapes[p][key[0]] += 1
+        others = len(self.names) - 1
+        self.usual = {(p, k) for p, ks in shapes.items() for k, n in ks.items() if 2 * n >= others}
+        self.odd = {n: [(p, key[0]) for p, key in keys[n].items() if 2 * (shapes[p][key[0]] - 1) < others]
+                    for n in self.names}
+        self.shifts = {}
         self.linked = any(s in sheets for n in self.names for _, refs in scans[n].parsed.values()
                           for x in refs if x.sheets for s in x.sheets)     # üyeler birbirine bakıyor mu
 
     def formula_elsewhere(self, p, sheet) -> bool:
-        return any(k is not None and (len(ns) > 1 or ns[0] != sheet) for k, ns in self.votes.get(p, {}).items())
+        """Başka bir sayfada burada formül var mı? (orada kaymış sayfanınki sayılmaz)"""
+        return any(k is not None and any(o != sheet and p not in self._shifts(o)[1] for o in ns)
+                   for k, ns in self.votes.get(p, {}).items())
 
     def expected(self, p, sheet, single):
         """(formül, onu taşıyan öbür sayfa sayısı) ya da None. single: tek tanık olarak yeten sayfalar."""
@@ -191,9 +222,9 @@ class _Family:
         if best is None or best[0] is None or not best[0][1]:
             return None                                            # girdi ya da hücreye bakmayan formül
         key, n = best
-        if n < total:                                              # formülün baktığı kaynak sayfa oy vermez
+        if n < total:                                  # formülün baktığı kaynak sayfa ve burada kaymış sayfa oy vermez
             sources = {s for x in self.scans[self.first(p, key, sheet)].parsed[p][1] for s in x.sheets or ()}
-            voters = n + sum(o != sheet and o not in sources
+            voters = n + sum(o != sheet and o not in sources and not self._moved(p, key, o)
                              for k, ns in self.votes[p].items() if k != key for o in ns)
             if n < AGREE * voters:
                 return None
@@ -205,7 +236,8 @@ class _Family:
         return self.names.index(self.first(p, a, sheet)) < self.names.index(self.first(p, b, sheet))
 
     def first(self, p, key, sheet) -> str:
-        return next(o for o in self.votes[p][key] if o != sheet)
+        sheets = self.votes[p][key]
+        return sheets[0] if sheets[0] != sheet else sheets[1]
 
     def _others(self, p, key, sheet, what):
         """Aynı formülü taşıyan öbür sayfaların what(başvurular) değerleri, yinelenmeden."""
@@ -224,8 +256,51 @@ class _Family:
         targets = self._others(p, key, sheet, _sheets_read)
         return len(targets) > 1 and any(s in self.sheets for t in targets for names in t for s in names)
 
+    def shifted(self, p, key, sheet, first) -> bool:
+        """Satır ya da sütun kayması şüphesi: hücre burada öbür sayfalardakinden başka bir şeyi anlatıyor olabilir."""
+        if self.labels[sheet].rows.get(p[0]) != self.labels[first].rows.get(p[0]) and (
+                mine := self.labels[sheet].of(p)) is not None and mine != self.labels[first].of(p):
+            theirs = {self.labels[o].of(p) for o in self.votes[p][key] if o != sheet}
+            if len(theirs) == 1 and None not in theirs:
+                return True
+        return self._moved(p, key, sheet)
+
+    def _moved(self, p, key, sheet) -> bool:
+        nearby, moved = self._shifts(sheet)
+        return p in moved or (p, key[0]) in nearby
+
+    def _shifts(self, sheet):
+        if sheet not in self.shifts:
+            self.shifts[sheet] = self._find_shifts(sheet)
+        return self.shifts[sheet]
+
+    def _find_shifts(self, sheet):
+        """({(konum, biçim)}: yakınında o biçim yalnız bu sayfada olan yerler, yerinden kaymış formüllerin çevresi)
+
+        Kaymış: biçim olağan yerinde yok, aynı satır/sütunda yakında var ve o çizgide ondan başka yerde olağan
+        değil. Her hücrede geçen bir biçim (=Veri!A1 dizisi) yer değiştirmiş sayılmaz.
+        """
+        own = self.keys[sheet]
+        nearby, moved = set(), set()
+        for q, shape in self.odd[sheet]:
+            nearby.update((p, shape) for p in _line(q))
+            for axis in (0, 1):
+                usual = [p for p in _line(q, axis) if (p, shape) in self.usual]
+                if len(usual) == 1 and (usual[0] not in own or own[usual[0]][0] != shape):
+                    for p in (q, usual[0]):
+                        moved.add(p)
+                        moved.update(_line(p))
+        return nearby, moved
+
     def same_addresses(self, p, key, sheet) -> bool:
         return _CROSS not in key[1] or len(self._others(p, key, sheet, _cross_addresses)) == 1
+
+
+def _line(p, axis=None) -> list:
+    """Aynı sütunda (axis 0), aynı satırda (axis 1) ya da ikisinde, MAX_SHIFT uzağa kadar olan konumlar."""
+    r, c = p
+    steps = [d for d in range(-MAX_SHIFT, MAX_SHIFT + 1) if d]
+    return ([(r + d, c) for d in steps] if axis != 1 else []) + ([(r, c + d) for d in steps] if axis != 0 else [])
 
 
 def _sheets_read(refs):
@@ -270,18 +345,20 @@ def compare(scans, sheet_cells, writable):
             first = family.first(p, key, name)
             peer = scans[first]
             if n == 1 and not _continues(p, key, own, scan, peer) and not (
-                    _same_surroundings(p, own, keys[first]) and _row_label(cells, p) == _row_label(sheet_cells[first], p)):
+                    _same_surroundings(p, own, keys[first])
+                    and family.labels[name].of(p) == family.labels[first].of(p)):
                 return False
-            return not (_in_block(p, differs) or family.chained(p, key, name) or _filled_by_hand(p, scan, peer)
+            return not (_in_block(p, differs) or family.shifted(p, key, name, first) or family.chained(p, key, name) or _filled_by_hand(p, scan, peer)
                         or not writable(first, name, p, p in same))
 
         def formula_is_reported(p, key, n) -> bool:
             first = family.first(p, key, name)
-            # iki formülden hangisinin yanlış olduğu ancak sayfadaki komşusu da tanıksa bilinir
-            if n == 1 and not _beside(p, scan, scans[first].keys[p]):
+            # tek tanıkta sayfadaki komşusu da öbür formülü taşımalı; ara toplam zaten komşusundan farklıdır
+            if n == 1 and (not _beside(p, scan, scans[first].keys[p]) or _totals_own_line(p, scan)):
                 return False
-            return not (_in_block(p, differs) or family.chained(p, key, name)
+            return not (_in_block(p, differs) or family.shifted(p, key, name, first) or family.chained(p, key, name)
                         or _other_length(p, scan, cells, sheet_cells[first])
+                        or _input_moved(p, cells, scans[first], sheet_cells[first])
                         or not writable(first, name, p, False))
 
         for p, (key, n) in same.items():

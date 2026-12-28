@@ -255,7 +255,7 @@ def test_two_versions_and_the_neighbour_together_show_the_wrong_formula(tmp_path
     wb = daily_workbook(["v1", "v2"], products=12)
     wb["v2"]["E4"] = "=B4+C4-D5"
     x = analyze(wb, tmp_path)
-    assert cells(x) == {("v2", "E4")} and "farklı formül" in issue(x, "v2", "E4")["found"]
+    assert cells(x) == {("v2", "E4")} and "bu hücrede farklı" in issue(x, "v2", "E4")["found"]
 
 
 def test_two_versions_that_differ_in_a_block(tmp_path):
@@ -466,8 +466,141 @@ def test_expected_text_is_definite_when_witnesses_read_the_same_cells(tmp_path):
     assert issue(x, "Feb", "C12")["expected"].startswith("E10/B10 (")
 
 
-def test_expected_text_with_a_single_witness_is_not_definite(tmp_path):
+def test_text_with_a_single_witness_blames_neither_side(tmp_path):
     wb = daily_workbook(["v1", "v2"], products=12)
-    wb["v2"]["C18"] = 7
-    text = issue(analyze(wb, tmp_path), "v2", "C18")["expected"]
-    assert "v1 sayfasında: E16/B16" in text and "kontrol edin" in text
+    wb["v2"]["C18"], wb["v2"]["E4"] = 7, "=B4+C4-D5"
+    x = analyze(wb, tmp_path)
+    number, formula = issue(x, "v2", "C18"), issue(x, "v2", "E4")
+    assert number["found"] == "v1 ve v2 sayfaları bu hücrede farklı: burada 7, v1 sayfasında E16/B16"
+    assert formula["found"] == "v1 ve v2 sayfaları bu hücrede farklı: burada B4+C4-D5, v1 sayfasında B4+C4-D4"
+    assert number["expected"] == formula["expected"] == (
+        "iki sayfada aynı hesap; hangisinin doğru olduğu dosyadan anlaşılmıyor, kontrol edin")
+
+
+def test_overwritten_subtotal_does_not_blame_the_correct_sheet(tmp_path):
+    """v1'de ara toplamın üstüne satır formülü kopyalanmış; v2'nin doğru ara toplamı suçlanmamalı."""
+    wb = daily_workbook(["v1", "v2"], products=14)
+    for ws in wb.worksheets:
+        for r in range(4, 18):
+            ws[f"H{r}"] = f"=B{r}*2"
+        ws["H10"] = "=SUM(H4:H9)"
+    wb["v1"]["H10"] = "=B10*2"
+    assert ("v2", "H10") not in cells(analyze(wb, tmp_path))
+
+
+# --------------------------------------------------------------------------- satır / sütun kayması
+
+def ledger_workbook(count, moved=(), change=None, labels="text"):
+    """Aralıklı sütunlu tablo: 24 kalem, ara toplam, 5 gider, ara toplam, düzeltme, toplam, vergi, net.
+
+    moved sayfalarında change(satır listesi) satır ekler ya da siler; formüller kullanıcının düzelttiği gibi doğrudur.
+    """
+    wb = Workbook()
+    wb.remove(wb.active)
+    for m in range(count):
+        rows = ([("in", f"Item {i}") for i in range(24)] + [("sub", "Subtotal A")]
+                + [("in", f"Cost {i}") for i in range(5)]
+                + [("sub", "Subtotal B"), ("adjust", "Adjustment"), ("total", "Total"), ("tax", "Tax"), ("net", "Net"),
+                   ("tax", "Carry"), ("close", "Close")])
+        if m in moved:
+            change(rows)
+        ws = wb.create_sheet(f"P{m + 1}")
+        first, subtotals, adjust = 4, [], None
+        for r, (kind, name) in enumerate(rows, 4):
+            ws[f"A{r}"] = {"text": name, "number": r - 3, "none": None}[labels]
+            for j, c in enumerate("FHJL"):
+                ws[f"{c}{r}"] = {
+                    "sub": f"=SUM({c}{first}:{c}{r - 1})", "net": f"={c}{r - 2}-{c}{r - 1}",
+                    "close": f"={c}{r - 2}*0.9+{c}{r - 1}",
+                    "total": "=" + "+".join(f"{c}{s}" for s in subtotals) + (f"+{c}{adjust}" if adjust else ""),
+                }.get(kind, (r * 7 + m * 3 + j * 5) % 50 + 1)
+            ws[f"B{r}"], ws[f"C{r}"], ws[f"D{r}"] = f"=F{r}*2", f"=H{r}*3", f"=B{r}+C{r}"
+            if kind == "sub":
+                subtotals.append(r)
+                first = r + 1
+            if kind == "adjust":
+                adjust = r
+    return wb
+
+
+def insert(at, count=1):
+    return lambda rows: rows.__setitem__(slice(at, at), [("in", f"Extra {i}") for i in range(count)])
+
+
+def delete(at, count=1):
+    return lambda rows: rows.__delitem__(slice(at, at + count))
+
+
+@pytest.mark.parametrize("labels", ["text", "number", "none"])
+@pytest.mark.parametrize("count, moved", [(2, (1,)), (3, (1,)), (8, (5,)), (8, (0,))])
+@pytest.mark.parametrize("change", [insert(0), insert(12, 2), insert(30), insert(31, 3), delete(12), delete(26, 2),
+                                    delete(31), delete(31, 2)])
+def test_extra_or_missing_row_on_one_sheet_is_not_an_error(tmp_path, count, moved, change, labels):
+    assert cells(analyze(ledger_workbook(count, moved, change, labels), tmp_path)) == set()
+
+
+def test_errors_are_still_found_while_one_sheet_is_shifted(tmp_path):
+    wb = ledger_workbook(8, (5,), insert(26))
+    wb["P2"]["H36"], wb["P3"]["J34"], wb["P6"]["D9"] = 777, 888, 999
+    assert cells(analyze(wb, tmp_path)) == {("P2", "H36"), ("P3", "J34"), ("P6", "D9")}
+
+
+def test_another_line_name_on_one_sheet_is_another_calculation(tmp_path):
+    """Öbür sayfalarda 'Total' olan satır bu sayfada başka bir şey: rakamı girdidir."""
+    wb = ledger_workbook(5)
+    for c in "FL":
+        wb["P3"][f"{c}36"] = 640
+    wb["P3"]["A36"] = "Opening"
+    assert cells(analyze(wb, tmp_path)) == set()
+    wb["P3"]["A36"] = "Total"
+    assert cells(analyze(wb, tmp_path)) == {("P3", "F36"), ("P3", "L36")}
+
+
+def test_compared_is_honest_when_a_sheet_is_shifted(tmp_path):
+    wb = ledger_workbook(3, (1,), insert(30))
+    x = analyze(wb, tmp_path)
+    assert x["issues"] == [] and x["compared"] == len(caught_when_typed(wb, tmp_path)) < x["formulas"]
+
+
+@pytest.mark.parametrize("count", [2, 5])
+def test_shifted_blocks_with_nothing_but_subtotals(tmp_path, count):
+    """Aynı biçimde birkaç ara toplam: hangisinin nereye kaydığı belli değildir, yine de susulur."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    for m in range(count):
+        ws, r = wb.create_sheet(f"P{m + 1}"), 4
+        for block in range(6):
+            first = r
+            for i in range(5 if m == 1 and block == 4 else 4):
+                for j, c in enumerate("FHJ"):
+                    ws[f"{c}{r}"] = 10 + (3 * r + m + j) % 40
+                ws[f"B{r}"], ws[f"C{r}"], ws[f"D{r}"] = f"=F{r}*2", f"=H{r}*3", f"=B{r}+C{r}"
+                r += 1
+            for c in "FHJ":
+                ws[f"{c}{r}"] = f"=SUM({c}{first}:{c}{r - 1})"
+            r += 1
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_blank_row_inserted_into_a_chain(tmp_path):
+    """Excel boş satır eklenince zinciri üstteki dolu satıra bağlı bırakır; beklenen hücre burada boştur."""
+    wb = daily_workbook()
+    for n, name in enumerate(MONTHS):
+        ws = wb[name]
+        ws["H4"] = 100
+        for r in range(5, 30):
+            ws[f"H{r}"] = f"=H{r - 1}*(1+$B$4)"
+    ws = wb["Mar"]
+    ws["H15"], ws["H16"] = None, "=H14*(1+$B$4)"
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_extra_link_does_not_hide_errors_beside_other_links(tmp_path):
+    """=Data!A1 gibi her yerde geçen bir formülün fazladan bir tane olması kayma değildir."""
+    wb = daily_workbook()
+    for n, name in enumerate(MONTHS):
+        for r in range(4, 21):
+            wb[name][f"H{r}"] = f"=Data!A{r + n}"
+        wb[name]["K12"] = "=E10*3-B10"
+    wb["Mar"]["H22"], wb["Mar"]["H12"], wb["Mar"]["K12"] = "=Data!A90", 55, 66
+    assert ("Mar", "K12") in cells(analyze(wb, tmp_path))
