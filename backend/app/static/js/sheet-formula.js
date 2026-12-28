@@ -62,6 +62,7 @@
         const raw = rawAt(row, col);
         if (raw === undefined || raw === null || String(raw).trim() === "") return "";
         const text = String(raw);
+        if (window.hsBlankNumberOf && window.hsBlankNumberOf(row, `col_${col}`) === "text") return text;   // a text cell is never a formula
         if (text.trim().startsWith("=") && text.trim().length > 1) {
             if (evaluating.has(key)) throw new FormulaError(ERR.cycle);
             evaluating.add(key);
@@ -350,6 +351,7 @@
         const row = params.node ? params.node.rowIndex : null;
         if (!col || row === null || row === undefined) return raw;
         const code = window.hsBlankNumberOf ? window.hsBlankNumberOf(row, field) : null;
+        if (code === "text" || code === "date") return raw;
         const isFormula = typeof raw === "string" && raw.trim().startsWith("=") && raw.trim().length > 1;
         if (!isFormula) {
             if (!code || raw === undefined || raw === null || String(raw).trim() === "") return raw;

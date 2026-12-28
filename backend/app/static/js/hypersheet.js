@@ -5,7 +5,8 @@ let selectionEndCell = null;
 let isSelectingCells = false;
 
 const EMPTY_ROW_COUNT = 1000;
-const EMPTY_COLUMN_COUNT = 100;
+const DEFAULT_COLUMN_COUNT = 100;
+let EMPTY_COLUMN_COUNT = DEFAULT_COLUMN_COUNT;   // a Workbench sheet with a wider table has more
 
 document.addEventListener("DOMContentLoaded", function () {
     const gridElement = document.querySelector("#hypersheet-grid");
@@ -960,6 +961,20 @@ function pasteClipboardText(text) {
         ] === ""
     ) {
         clipboardRows.pop();
+    }
+
+    // More rows than the sheet has: the sheet grows. More columns: refuse, never drop them silently.
+    const pastedColumns = clipboardRows.reduce(
+        (most, row) => Math.max(most, row.split("\t").length), 0);
+    if (startColumnIndex + pastedColumns > displayedColumns.length) {
+        if (typeof hsShowMessage === "function") {
+            hsShowMessage(`Nothing pasted: the table has ${pastedColumns} columns, there is room for ${displayedColumns.length - startColumnIndex} from this cell.`, true);
+        }
+        return;
+    }
+    const missingRows = startCell.rowIndex + clipboardRows.length - gridApi.getDisplayedRowCount();
+    if (missingRows > 0) {
+        gridApi.applyTransaction({ add: createEmptyRows(missingRows) });
     }
 
     let lastRowIndex =

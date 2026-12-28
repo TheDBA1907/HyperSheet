@@ -72,7 +72,7 @@ async function hsStartup() {
             hsShowMessage(`Could not copy market data: ${error.message || error}`, true);
         }
     }
-    hsRestoreBench();
+    await hsRestoreBench();
     // The URL says which tab was picked (#workbench or not); it is kept in step with the view.
     const wantBench = window.location.hash === "#workbench";
     await hsRefreshFileList(show || undefined);
@@ -2403,17 +2403,19 @@ function hsSetupSaving() {
 // - "recent": file handles of workbooks opened/saved here (names + where they are, no data)
 // - "stash": open workbooks kept for a moment while you visit Market Data and come back;
 //   deleted as soon as they are restored.
+// - "bench": the Workbench sheets, kept the same way (one record per browser tab).
 // ---------------------------------------------------------------------------
 
 const HS_RECENT_MAX = 10;
 
 function hsIdb() {
     return new Promise((resolve, reject) => {
-        const request = indexedDB.open("hypersheet", 1);
+        const request = indexedDB.open("hypersheet", 2);
         request.onupgradeneeded = () => {
             const db = request.result;
             if (!db.objectStoreNames.contains("recent")) db.createObjectStore("recent", { keyPath: "name" });
             if (!db.objectStoreNames.contains("stash")) db.createObjectStore("stash", { keyPath: "name" });
+            if (!db.objectStoreNames.contains("bench")) db.createObjectStore("bench", { keyPath: "id" });
         };
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
@@ -2484,8 +2486,8 @@ async function hsStashAndGo(url) {
             store.clear();
             items.forEach(item => store.put(item));
         });
+        await hsStashBench();
         hsDisk.dirty.clear(); // kept in the stash, so no "unsaved changes" warning
-        hsStashBench();
     } catch (error) {
         console.error(error);
         if (!confirm(`Could not keep your open workbooks while you leave (${error.message || error}). Leave anyway? Unsaved changes will be lost.`)) {
@@ -2554,7 +2556,9 @@ function hsSetupMarketLinks() {
 // A file the user already has never comes here: Import data -> Workbook directly.
 // ---------------------------------------------------------------------------
 
-const hsBench = { rows: null, lastFile: null, leaving: false };
+// Sheets: { name, rows, numbers, align, styles, cond, columns, report }. The one you see is
+// sheets[active]; its rows are in hsBench.rows and its formats in hsBlankNumber / hsBlankAlign / …
+const hsBench = { rows: null, lastFile: null, leaving: false, sheets: [{ name: "Sheet 1" }], active: 0 };
 const HS_BENCH_HINT = "Workbench: type or paste a table into the sheet. <b>Make a Model</b> turns it into a workbook.<br><br>"
     + "Have a file already? Use <b>Import data</b>: it goes straight to the Workbook.";
 window.hsView = "workbook";
@@ -2574,15 +2578,136 @@ function hsCaptureBench() {
     hsBench.rows = rows;
 }
 
-function hsBenchHasData() {
+function hsActiveSheetHasData() {
     hsCaptureBench();
     return hsRowsHaveData(hsBench.rows);
+}
+
+function hsBenchHasData() {
+    return hsActiveSheetHasData() || hsBench.sheets.some((s, i) => i !== hsBench.active && hsRowsHaveData(s.rows));
+}
+
+function hsBenchFormatMaps() {
+    return { numbers: hsBlankNumber, align: hsBlankAlign, styles: window.hsBlankStyle || {}, cond: window.hsBlankCond || {} };
+}
+
+// Put what you see into its sheet
+function hsStoreSheet() {
+    hsCaptureBench();
+    const sheet = hsBench.sheets[hsBench.active];
+    sheet.rows = hsBench.rows;
+    Object.entries(hsBenchFormatMaps()).forEach(([key, map]) => { sheet[key] = { ...map }; });
+    return sheet;
+}
+
+// Make sheets[index] the one you see (hsShowBlankGrid draws it)
+function hsLoadSheet(index) {
+    hsBench.active = index;
+    const sheet = hsBench.sheets[index];
+    hsBench.rows = sheet.rows || null;
+    Object.entries(hsBenchFormatMaps()).forEach(([key, map]) => {
+        Object.keys(map).forEach(k => delete map[k]);
+        Object.assign(map, sheet[key] || {});
+    });
+    EMPTY_COLUMN_COUNT = Math.max(DEFAULT_COLUMN_COUNT, sheet.columns || 0);
+}
+
+function hsDrawSheet() {
+    selectionStartCell = null;
+    selectionEndCell = null;
+    if (window.hsView === "workbench") {
+        hsShowBlankGrid(hsBench.rows, HS_BENCH_HINT);
+        hsRenderSheetTabs();
+        gridApi.ensureIndexVisible(0);
+        focusFirstEditableCell();
+    } else {
+        hsShowWorkbench();
+    }
+}
+
+function hsSwitchSheet(index) {
+    if (index === hsBench.active) return;
+    hsStoreSheet();
+    hsLoadSheet(index);
+    hsDrawSheet();
+}
+
+function hsSheetName(wanted) {
+    const taken = new Set(hsBench.sheets.map(s => s.name.toLocaleLowerCase("tr-TR")));
+    let name = wanted || "";
+    for (let n = wanted ? 2 : 1; !name || taken.has(name.toLocaleLowerCase("tr-TR")); n++) {
+        name = wanted ? `${wanted} (${n})` : `Sheet ${n}`;
+    }
+    return name;
+}
+
+// A new sheet beside the others; nothing that is already there is replaced.
+function hsAddSheet(sheet) {
+    hsStoreSheet();
+    hsBench.sheets.push({ ...sheet, name: hsSheetName(sheet.name) });
+    hsLoadSheet(hsBench.sheets.length - 1);
+    hsDrawSheet();
+}
+
+function hsRemoveSheet(index) {
+    hsStoreSheet();
+    hsBench.sheets.splice(index, 1);
+    if (!hsBench.sheets.length) hsBench.sheets.push({ name: "Sheet 1" });
+    hsLoadSheet(Math.min(index < hsBench.active ? hsBench.active - 1 : hsBench.active, hsBench.sheets.length - 1));
+    hsDrawSheet();
+}
+
+async function hsCloseSheet(index) {
+    hsStoreSheet();
+    const sheet = hsBench.sheets[index];
+    if (hsRowsHaveData(sheet.rows) && !(await hsDialog({
+        title: `Close "${sheet.name}"?`, text: "What is on this sheet will be lost.", okText: "Close sheet", danger: true,
+    }))) return;
+    hsRemoveSheet(hsBench.sheets.indexOf(sheet));
+}
+
+async function hsRenameSheet(index) {
+    const sheet = hsBench.sheets[index];
+    const name = await hsDialog({ title: "Rename sheet", input: { value: sheet.name }, okText: "Rename" });
+    if (!name || name === sheet.name) return;
+    sheet.name = "";
+    sheet.name = hsSheetName(name);
+    hsRenderSheetTabs();
+}
+
+function hsRenderSheetTabs() {
+    const box = document.querySelector("#benchTabs");
+    box.hidden = window.hsView !== "workbench";
+    box.innerHTML = hsBench.sheets.map((s, i) => `
+        <span class="bench-tab ${i === hsBench.active ? "active" : ""}">
+            <button type="button" class="bench-tab-name" data-sheet="${i}" aria-pressed="${i === hsBench.active}" title="Double-click to rename">${hsEscape(s.name)}</button>
+            <button type="button" class="bench-tab-close" data-close="${i}" aria-label="Close ${hsEscape(s.name)}" title="Close sheet">×</button>
+        </span>`).join("") + '<button type="button" class="bench-tab-add" title="New sheet" aria-label="New sheet">+</button>';
+    if (window.hsShowUntangleReport) {
+        window.hsShowUntangleReport(window.hsView === "workbench" ? hsBench.sheets[hsBench.active].report : null);
+    }
+}
+
+function hsSetupSheetTabs() {
+    const box = document.querySelector("#benchTabs");
+    box.addEventListener("click", event => {
+        const button = event.target.closest("button");
+        if (!button) return;
+        if (button.dataset.close !== undefined) hsCloseSheet(Number(button.dataset.close));
+        else if (button.dataset.sheet !== undefined) hsSwitchSheet(Number(button.dataset.sheet));
+        else hsAddSheet({});
+    });
+    box.addEventListener("dblclick", event => {
+        const button = event.target.closest("[data-sheet]");
+        if (button) hsRenameSheet(Number(button.dataset.sheet));
+    });
 }
 
 function hsSetView(view) {
     window.hsView = view;
     document.querySelectorAll(".main-menu a[data-view]").forEach(a => a.classList.toggle("active", a.dataset.view === view));
     document.querySelector("#benchBar").hidden = view !== "workbench";
+    hsRenderSheetTabs();
     const hash = view === "workbench" ? "#workbench" : "";
     if (window.location.hash !== hash) {
         window.history.replaceState(null, "", window.location.pathname + hash);
@@ -2638,18 +2763,7 @@ async function hsShowWorkbook() {
 }
 
 function hsNewWorkbench() {
-    if (hsBenchHasData() && !confirm("Clear the Workbench and start a new blank sheet? What you typed there will be lost.")) {
-        return;
-    }
-    hsBench.rows = null;
-    Object.keys(hsBlankNumber).forEach(k => delete hsBlankNumber[k]);
-    Object.keys(hsBlankAlign).forEach(k => delete hsBlankAlign[k]);
-    if (window.hsClearBlankStyles) window.hsClearBlankStyles();
-    if (window.hsView === "workbench") {
-        hsShowBlankGrid(null, HS_BENCH_HINT);
-    } else {
-        hsShowWorkbench();
-    }
+    if (hsActiveSheetHasData()) hsAddSheet({}); else hsShowWorkbench();
 }
 
 async function hsBenchToModel() {
@@ -2676,7 +2790,7 @@ async function hsBenchToModel() {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                name: "Workbench",
+                name: /^Sheet \d+$/.test(hsBench.sheets[hsBench.active].name) ? "Workbench" : hsBench.sheets[hsBench.active].name,
                 rows: rows.slice(0, last).map(r => r.slice(0, width)),
                 formats: hsBenchFormats(fields, last, width),
                 ...(window.hsBenchStyles ? window.hsBenchStyles(fields, last, width) : {}),
@@ -2791,22 +2905,13 @@ const HS_TEMPLATE_NAMES = { budget: "Budget, 12 months", cashflow: "Cash flow, 1
 function hsLoadTemplate(kind) {
     const t = hsTemplate(kind);
     if (!t.rows.length) return;
-    if (hsBenchHasData() && !confirm("Replace what is in the Workbench with this template?")) return;
     const fields = hsBenchFields();
     const rows = createEmptyRows(EMPTY_ROW_COUNT);
     t.rows.forEach((r, i) => r.forEach((v, j) => { rows[i][fields[j]] = v; }));
-    hsBench.rows = rows;
-    Object.keys(hsBlankNumber).forEach(k => delete hsBlankNumber[k]);
-    Object.assign(hsBlankNumber, t.formats);
-    Object.keys(hsBlankAlign).forEach(k => delete hsBlankAlign[k]);
-    if (window.hsClearBlankStyles) window.hsClearBlankStyles();
-    if (window.hsBlankStyle) Object.assign(window.hsBlankStyle, t.styles);
-    if (window.hsView === "workbench") {
-        hsShowBlankGrid(rows, HS_BENCH_HINT);
-        hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
-    } else {
-        hsShowWorkbench();
-    }
+    const sheet = { name: HS_TEMPLATE_NAMES[kind], rows, numbers: t.formats, styles: t.styles };
+    const replace = hsActiveSheetHasData() ? -1 : hsBench.active;    // an empty sheet makes room for the template
+    hsAddSheet(sheet);
+    if (replace >= 0) hsRemoveSheet(replace);
     const widths = [{ key: "col_1", newWidth: 190 }];
     for (let j = 2; j <= t.rows[0].length; j++) widths.push({ key: `col_${j}`, newWidth: 96 });
     gridApi.setColumnWidths(widths);
@@ -2825,53 +2930,50 @@ function hsBenchFormats(fields, rowCount, width) {
     return out;
 }
 
-// Visiting Market Data: keep the Workbench in this browser tab (sessionStorage), sparse.
-function hsStashBench() {
-    try {
-        hsCaptureBench();
-        const fields = hsBenchFields();
+// Visiting Market Data: keep the Workbench sheets in this browser (IndexedDB: a big sheet does
+// not fit in sessionStorage). An error here stops the visit (hsStashAndGo), nothing is dropped.
+async function hsStashBench() {
+    hsStoreSheet();
+    const id = String(Date.now()) + Math.random();
+    const sheets = hsBench.sheets.map(sheet => {
         const cells = [];
-        (hsBench.rows || []).forEach((r, i) => fields.forEach((f, j) => {
-            const v = r && r[f];
-            if (v !== undefined && v !== null && String(v) !== "") cells.push([i, j, v]);
+        (sheet.rows || []).forEach((r, i) => Object.entries(r || {}).forEach(([field, v]) => {
+            if (field.startsWith("col_") && v !== undefined && v !== null && String(v) !== "") cells.push([i, field, v]);
         }));
-        window.sessionStorage.setItem("hs-bench", JSON.stringify({
-            view: window.hsView, lastFile: hsBench.lastFile, rows: (hsBench.rows || []).length, cells,
-            numbers: hsBlankNumber,
-            align: hsBlankAlign,
-            styles: window.hsBlankStyle || {},
-            cond: window.hsBlankCond || {},
-        }));
-    } catch (error) {
-        console.warn("Workbench not kept", error);
-    }
+        return { ...sheet, rows: null, rowCount: (sheet.rows || []).length, cells };
+    });
+    await hsIdbRun("bench", "readwrite", store => {
+        store.delete(IDBKeyRange.upperBound(String(Date.now() - 7 * 86400000)));   // left behind by a closed tab
+        store.put({ id, view: window.hsView, lastFile: hsBench.lastFile, active: hsBench.active, sheets });
+    });
+    window.sessionStorage.setItem("hs-bench-id", id);
 }
 
-function hsRestoreBench() {
-    let saved = null;
+async function hsRestoreBench() {
+    const id = window.sessionStorage.getItem("hs-bench-id");
+    if (!id) return;
     try {
-        saved = JSON.parse(window.sessionStorage.getItem("hs-bench") || "null");
-        window.sessionStorage.removeItem("hs-bench");
+        const saved = await hsIdbRun("bench", "readonly", store => store.get(id));
+        if (saved) {
+            hsBench.sheets = saved.sheets.map(({ cells, rowCount, ...sheet }) => {
+                if (!cells.length) return { ...sheet, rows: null };
+                const rows = Array.from({ length: Math.max(EMPTY_ROW_COUNT, rowCount) }, () => ({}));
+                cells.forEach(([i, field, v]) => { rows[i][field] = v; });
+                return { ...sheet, rows };
+            });
+            if (saved.lastFile) hsBench.lastFile = saved.lastFile;
+            hsLoadSheet(saved.active);
+        }
+        window.sessionStorage.removeItem("hs-bench-id");
+        await hsIdbRun("bench", "readwrite", store => { store.delete(id); });
     } catch (error) {
-        saved = null;
+        hsShowMessage(`Could not bring back your Workbench: ${error.message || error}`, true);
     }
-    if (!saved) return {};
-    if (saved.cells && saved.cells.length) {
-        const fields = hsBenchFields();
-        const rows = createEmptyRows(Math.max(EMPTY_ROW_COUNT, saved.rows || 0));
-        saved.cells.forEach(([i, j, v]) => { if (rows[i] && fields[j]) rows[i][fields[j]] = v; });
-        hsBench.rows = rows;
-    }
-    if (saved.lastFile) hsBench.lastFile = saved.lastFile;
-    Object.assign(hsBlankNumber, saved.numbers || {});
-    Object.assign(hsBlankAlign, saved.align || {});
-    if (window.hsBlankStyle) Object.assign(window.hsBlankStyle, saved.styles || {});
-    if (window.hsBlankCond) Object.assign(window.hsBlankCond, saved.cond || {});
-    return saved;
 }
 
 function hsSetupWorkbench() {
     document.querySelector("#benchToModel").addEventListener("click", hsBenchToModel);
+    hsSetupSheetTabs();
     document.querySelectorAll(".main-menu a[data-view]").forEach(link => {
         link.addEventListener("click", event => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
