@@ -601,13 +601,44 @@ def _same_names(i: int, col: _Column, rows, cleaned, changed) -> None:
             changed("answer", r.line, col.name, before, out[i])
 
 
+def tr_number(value: Decimal) -> str:
+    """1234.5 -> 1.234,5"""
+    return format(value, ",f").translate(str.maketrans(",.", ".,"))
+
+
+def _likely_cause(i: int, col: _Column, difference: Decimal, scope, subtotals) -> tuple[str, list[int]]:
+    """Why a total row may differ from its rows: (text, lines). Only a hint; it changes nothing."""
+    amounts = [(r.line, out[i]) for r, out in scope if isinstance(out[i], Decimal) and out[i]]
+    missing = [line for line, v in amounts if v == -difference]
+    twice = [line for line, v in amounts if v == difference]
+    unread = [r.line for r, out in scope if not isinstance(out[i], Decimal) and i < len(r.source) and r.source[i].strip()]
+
+    def lines(numbers, one, many):
+        shown = ", ".join(f"{n}." for n in numbers[:5]) + (" …" if len(numbers) > 5 else "")
+        return f"{shown} {one if len(numbers) == 1 else many}"
+
+    amount = tr_number(abs(difference))
+    if missing:
+        return f"Fark, {lines(missing, 'satırdaki', 'satırlardan birindeki')} tutarla ({tr_number(-difference)}) aynı: dosyadaki toplam bu satırı içermiyor olabilir.", missing
+    if subtotals and sum((v for _, v in subtotals), Decimal(0)) == difference:
+        return "Fark, ara toplamların toplamıyla aynı: dosyadaki toplam ara toplamları da saymış olabilir.", [n for n, _ in subtotals]
+    if twice:
+        return f"Fark, {lines(twice, 'satırdaki', 'satırlardan birindeki')} tutarla ({tr_number(difference)}) aynı: dosyadaki toplam bu satırı iki kez saymış olabilir.", twice
+    if unread:
+        return f"{lines(unread, 'satırda', 'satırlarda')} sayı olarak okunmayan ya da boş bırakılan bir değer var; fark ({amount}) oradan gelebilir.", unread
+    if abs(difference) <= Decimal("0.01") * max(len(amounts), 1):
+        return "Fark çok küçük: yuvarlama farkı olabilir.", []
+    return "Belli bir neden bulunamadı.", []
+
+
 def _compare_total_rows(rows, columns, cleaned, questions: _Questions) -> list[dict]:
     """Confirmed total rows against the sum of their rows. A difference must be accepted by the
     user, but it is asked last: other answers can still change the calculated total."""
     result, data, start, different = [], [], 0, []
+    subtotals: list[tuple[_Row, list]] = []
     for r, out in zip(rows, cleaned):
         if not r.removed:
-            data.append(out)
+            data.append((r, out))
             continue
         scope = data if r.removed == "total" else data[start:]
         start = len(data)
@@ -615,24 +646,34 @@ def _compare_total_rows(rows, columns, cleaned, questions: _Questions) -> list[d
         for i, col in enumerate(columns):
             if col.type != "number" or out[i] is None or r.long:
                 continue
-            calculated = sum((d[i] for d in scope if isinstance(d[i], Decimal)), Decimal(0))
+            calculated = sum((d[i] for _, d in scope if isinstance(d[i], Decimal)), Decimal(0))
             difference = out[i] - calculated if isinstance(out[i], Decimal) else None
+            cause, lines = "", []
+            if difference:
+                before = [(s.line, o[i]) for s, o in subtotals if isinstance(o[i], Decimal)] if r.removed == "total" else []
+                cause, lines = _likely_cause(i, col, difference, scope, before)
             if difference != 0:
-                different.append((r, col, out[i], calculated, difference))
+                different.append((r, col, out[i], calculated, difference, cause, lines))
             compared.append({"column": col.name, "file_total": out[i], "calculated_total": calculated,
-                             "difference": difference})
+                             "difference": difference, "likely_cause": cause})
+        subtotals.append((r, out))
         result.append({"line": r.line, "type": r.removed, "rows": len(scope), "columns": compared})
     others_open = bool(questions.open)
-    for r, col, file_total, calculated, difference in different:
+    for r, col, file_total, calculated, difference, cause, lines in different:
         # the amount is part of the id: accepting one difference never accepts another
         key = (r.line, col.name, difference)
         if others_open and ":".join(["total_difference", *map(str, key)]) not in questions.answers:
             continue
         questions.ask("total_difference", key,
                       f"'{col.name}' sütunu: {r.line}. satırdaki toplam, satırların toplamını tutmuyor. "
-                      "Fark kabul edilsin mi?", [r.line], [str(file_total), str(calculated), str(difference)],
+                      f"{cause} Fark kabul edilsin mi?", [*lines, r.line], [str(file_total), str(calculated), str(difference)],
                       {"accept": "evet, hesaplanan toplam doğru"}, col.name)
     return result
+
+
+def source_rows(path: str | Path, lines: set[int]) -> list[tuple[int, list[str]]]:
+    """Rows as written in the file, to show next to a question."""
+    return [(line, cells) for line, cells in _read(Path(path))[0] if line in lines]
 
 
 # ---------------------------------------------------------------- check against the source

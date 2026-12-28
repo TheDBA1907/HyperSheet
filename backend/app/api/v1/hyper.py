@@ -6,6 +6,9 @@ Uc noktalar (/api/v1/hyper):
   POST /import/sql              SQL Server'dan sorgu sonucu (sonra /import/commit)
   POST /import/xray             Excel rontgeni: dosya ne hesapliyor, kalibi bozan hucreler
   POST /import/xray/commit      Rontgenin buldugu yapiyla .hyper olustur
+  POST /untangle                CSV yukle: Untangle Data (satir sayisi, ilk soru)
+  POST /untangle/{id}           Cevaplarla kaynaktan yeniden temizle; sheet=true: temiz sayfa + rapor
+  DELETE /untangle/{id}         Yuklenen kopyayi sil
   GET  /files                   .hyper dosyalarini listele
   GET  /files/{name}/model      Boyutlar ve elemanlar
   POST /files/{name}/pivot      Pivot sorgusu
@@ -33,7 +36,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import cellstyles, xls_convert, excel_xray, export_service, import_service, market_feed, numformats, sql_source, workbench, xray_import
+from app.services import cellstyles, xls_convert, excel_xray, export_service, import_service, market_feed, numformats, sql_source, untangle_view, workbench, xray_import
 from app.storage import datelevels
 from app.storage.hyperfile import HyperFile, HyperFileError
 
@@ -323,6 +326,53 @@ def _auto_link(target: Path, year: int | None = None) -> list[str]:
             return linked
     except HyperFileError:
         return []
+
+
+# ----------------------------------------------------------------------
+# Untangle Data (app/services/untangle.py): CSV -> questions -> clean Workbench sheet
+# ----------------------------------------------------------------------
+
+def _untangle_step(upload_id: str, **options) -> dict:
+    path = _upload_path(upload_id)
+    if import_service.source_kind(path) != "csv":
+        raise HTTPException(400, "Untangle şimdilik yalnızca CSV dosyalarını temizler (.csv, .txt, .tsv)")
+    try:
+        return {"upload_id": upload_id, **untangle_view.step(path, path.name.split("_", 1)[1], **options)}
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+
+
+@router.post("/untangle")
+async def untangle_start(file: UploadFile = File(...)):
+    name = Path(file.filename or "").name
+    if not name.lower().endswith(import_service.TABLE_SUFFIXES):
+        raise HTTPException(400, "Untangle şimdilik yalnızca CSV dosyalarını temizler (.csv, .txt, .tsv)")
+    UPLOADS_DIR.mkdir(exist_ok=True)
+    upload_id = uuid.uuid4().hex
+    path = UPLOADS_DIR / f"{upload_id}_{name}"
+    path.write_bytes(await file.read())
+    try:
+        return _untangle_step(upload_id)
+    except HTTPException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+class UntangleRequest(BaseModel):
+    answers: dict[str, str | dict] = {}
+    sha256: str | None = None
+    sheet: bool = False
+
+
+@router.post("/untangle/{upload_id}")
+def untangle_step(upload_id: str, req: UntangleRequest):
+    return _untangle_step(upload_id, answers=req.answers, sha256=req.sha256, sheet=req.sheet)
+
+
+@router.delete("/untangle/{upload_id}")
+def untangle_close(upload_id: str):
+    _upload_path(upload_id).unlink(missing_ok=True)
+    return {"closed": True}
 
 
 # ----------------------------------------------------------------------

@@ -280,7 +280,9 @@ def test_example_from_questions_to_ready(ask):
     ]
     assert r.report["total_rows"] == [{"line": 7, "type": "total", "rows": 4, "columns": [
         {"column": "Tutar", "file_total": D("2468.56"), "calculated_total": D("2568.56"),
-         "difference": D("-100.00")}]}]
+         "difference": D("-100.00"),
+         "likely_cause": "Fark, 6. satırdaki tutarla (100,00) aynı: dosyadaki toplam bu satırı içermiyor olabilir."}]}]
+    assert question(r, "total_difference")["lines"] == [6, 7]
     assert ids(r) == ["total_difference:7:Tutar:-100.00"] and not r.report["ready"]
 
     r = answer({**EXAMPLE_ANSWERS, "total_difference:7:Tutar:-100.00": "accept"})
@@ -415,3 +417,22 @@ def test_answers(ask, text, answers, expected):
 def test_corrected_row_is_read_as_numbers(ask):
     r = ask("X,Y\na,1,5\n")({"long_row:2": {"cells": ["a", "1,5"]}})
     assert r.headers == ["X", "Y"] and r.rows == [["a", D("1.5")]]
+
+
+# --- likely cause of a difference: a hint, never a change
+
+@pytest.mark.parametrize("text, kinds_, cause", [
+    ("A;10\nB;20\nToplam;50", {4: "total"}, "iki kez"),                                       # 20 twice
+    ("A;1\nB;2\nAra Toplam;3\nC;5\nGenel Toplam;11", {4: "subtotal", 6: "total"}, "ara toplamları"),
+    ("A;0,33\nB;0,33\nC;0,33\nToplam;1,00", {5: "total"}, "yuvarlama"),
+    ("A;10\nB;20\nToplam;77", {4: "total"}, "bulunamadı"),
+])
+def test_likely_cause(ask, text, kinds_, cause):
+    r = ask("Ad;Tutar\n" + text + "\n")({f"total_row:{line}": a for line, a in kinds_.items()})
+    assert cause in r.report["total_rows"][-1]["columns"][0]["likely_cause"]
+    assert kinds(r) == ["total_difference"]
+
+
+def test_likely_cause_points_to_an_emptied_value(ask):
+    r = ask("Ad;Tutar\nA;10\nB;x\nC;1\nToplam;18\n")({"total_row:5": "total", "not_a_number:Tutar:x": "empty"})
+    assert question(r, "total_difference")["lines"] == [3, 5]
