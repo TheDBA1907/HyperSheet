@@ -32,6 +32,7 @@ document.addEventListener("DOMContentLoaded", function () {
         gridApi.addEventListener("cellValueChanged", () => hsUpdateFormulaBar());
         gridApi.addEventListener("cellFocused", () => hsUpdateFormulaBar());
         gridApi.addEventListener("rowDataUpdated", () => hsUpdateFormulaBar());
+        gridApi.addEventListener("cellEditingStopped", hsRefreshSoon);
     }
     hsSetupFormulaBar();
     hsSetupContextMenuClipboard();
@@ -1090,16 +1091,12 @@ async function hsRunPivot() {
     if (!hsState.file) {
         return;
     }
-    const l = hsState.layout;
     const requestId = ++hsPivotRequestId;
     const started = performance.now();
+    hsRefresh.loading += 1;
     try {
-        const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/pivot`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ rows: l.rows, columns: l.columns, filters: l.filters }),
-        });
-        if (requestId !== hsPivotRequestId) {
+        const result = await hsFetchPivot(requestId);
+        if (!result) {
             return; // a newer request is on its way
         }
         hsRenderPivotGrid(result);
@@ -1115,7 +1112,68 @@ async function hsRunPivot() {
         if (requestId === hsPivotRequestId) {
             hsShowMessage(error.message, true);
         }
+    } finally {
+        hsRefresh.loading -= 1;
+        hsRefreshSoon();
     }
+}
+
+// The pivot for the current layout; null when the answer is no longer wanted
+async function hsFetchPivot(requestId) {
+    const file = hsState.file;
+    const l = hsState.layout;
+    const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(file)}/pivot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows: l.rows, columns: l.columns, filters: l.filters }),
+    });
+    return requestId === hsPivotRequestId && hsState.file === file ? result : null;
+}
+
+// After a write the formulas and subtotals are asked again, without disturbing the user:
+// - one refresh for many writes, only when every write has been answered (an earlier
+//   answer would bring the old value back);
+// - never while a cell or the formula bar is being edited: it waits until the edit ends.
+const hsRefresh = { needed: false, writes: 0, loading: 0, timer: null };
+
+function hsRefreshMustWait() {
+    return hsRefresh.writes > 0 || hsRefresh.loading > 0 || gridApi.getEditingCells().length > 0
+        || document.activeElement === document.querySelector("#formulaInput");
+}
+
+function hsRefreshSoon() {
+    clearTimeout(hsRefresh.timer);
+    hsRefresh.timer = setTimeout(hsRefreshNow, 0);
+}
+
+async function hsRefreshNow() {
+    if (!hsRefresh.needed || !hsState.file || hsRefreshMustWait()) {
+        return; // the end of the write / edit / request calls hsRefreshSoon again
+    }
+    hsRefresh.needed = false;
+    const requestId = ++hsPivotRequestId;
+    try {
+        const result = await hsFetchPivot(requestId);
+        if (!result) {
+            return;
+        }
+        if (hsRefreshMustWait()) {
+            hsRefresh.needed = true;
+            return;
+        }
+        hsUpdatePivotGrid(result);
+    } catch (error) {
+        // "Not saved: ..." is more important than this
+        if (requestId === hsPivotRequestId && !document.querySelector("#hsMessage").classList.contains("error")) {
+            hsShowMessage(`Formulas and totals may be out of date: ${error.message}`, true);
+        }
+    }
+}
+
+function hsWriteFinished() {
+    hsRefresh.writes -= 1;
+    hsRefresh.needed = true;
+    hsRefreshSoon();
 }
 
 function hsSummedDimensions() {
@@ -1250,12 +1308,14 @@ function hsToggleGroup(r) {
     } else {
         hsGroups.open.add(key);
     }
+    gridApi.stopEditing(); // the redraw would throw away a half-typed value
     hsRenderPivotGrid(hsState.rawResult);
 }
 
 function hsExpandAllGroups(open) {
     const raw = hsState.rawResult;
     if (!raw || !raw.row_subtotals) return;
+    gridApi.stopEditing();
     hsGroups.open = new Set();
     if (open) {
         raw.row_headers.forEach(h => {
@@ -1347,7 +1407,7 @@ function hsRenderPivotGrid(rawResult) {
 
     const grouped = !!result.sub;
     const rowData = result.row_headers.map((headers, r) => {
-        const row = { _r: r };
+        const row = { _r: r, _result: result };
         const sub = grouped ? result.sub[r] : 0;
         if (sub) row._sub = sub;
         headers.forEach((label, i) => {
@@ -1374,20 +1434,88 @@ function hsRenderPivotGrid(rawResult) {
     setTimeout(() => gridApi.autoSizeAllColumns(), 0);
 }
 
+// New numbers for the table on screen. Same rows and columns: only the numbers change, so
+// scroll, focus and selection stay as they are. Otherwise (a row lost its last number, ...) the
+// table is drawn again and focus / selection follow their own row, never the row that took its place.
+function hsUpdatePivotGrid(rawResult) {
+    const before = hsState.lastResult;
+    const result = hsGroupedResult(rawResult);
+    const shape = r => JSON.stringify([r.row_headers, r.column_headers, r.sub]);
+    if (shape(before) === shape(result)) {
+        hsState.rawResult = rawResult;
+        hsState.lastResult = result;
+        gridApi.forEachNode(node => {
+            node.data._result = result;
+            result.values[node.data._r].forEach((v, c) => { node.data[`c${c}`] = v; });
+        });
+        gridApi.refreshCells();
+        hsWidenClippedColumns();
+        hsUpdateFormulaBar();
+        return;
+    }
+
+    const rowKey = (r, i) => JSON.stringify([r.row_headers[i], r.sub ? r.sub[i] : 0]);
+    const newRows = new Map(result.row_headers.map((_, i) => [rowKey(result, i), i]));
+    const newColumns = new Map(result.column_headers.map((h, i) => [JSON.stringify(h), `c${i}`]));
+    const moved = (rowIndex, colId) => {
+        const row = newRows.get(rowKey(before, rowIndex));
+        const header = /^c\d+$/.test(colId) ? before.column_headers[Number(colId.slice(1))] : null;
+        const column = header ? newColumns.get(JSON.stringify(header)) : colId;
+        return row === undefined || !column ? null : { rowIndex: row, columnId: column };
+    };
+    const focused = gridApi.getFocusedCell();
+    const focus = focused && moved(focused.rowIndex, focused.column.getColId());
+    const start = selectionStartCell && moved(selectionStartCell.rowIndex, selectionStartCell.columnId);
+    const end = selectionEndCell && moved(selectionEndCell.rowIndex, selectionEndCell.columnId);
+    selectionStartCell = start && end ? start : null;
+    selectionEndCell = start && end ? end : null;
+    const active = document.activeElement;
+    const inGrid = active && active.closest("#hypersheet-grid");
+    // Let go of the old cell before drawing: otherwise AG Grid gives the browser's focus back to
+    // the cell at the same place, and the next key would change another row
+    gridApi.clearFocusedCell();
+    if (inGrid) active.blur();
+
+    gridApi.setGridOption("suppressScrollOnNewData", true);
+    hsRenderPivotGrid(rawResult);
+    gridApi.setGridOption("suppressScrollOnNewData", false);
+    if (focus) {
+        gridApi.setFocusedCell(focus.rowIndex, focus.columnId);
+        if (active && active !== document.body && !inGrid) active.focus(); // a dialog, a search box ...
+    }
+    hsUpdateFormulaBar();
+}
+
+// A new number may be longer than its column. Only those columns grow: widths set by hand stay.
+function hsWidenClippedColumns() {
+    const clipped = new Set();
+    const text = document.createRange(); // scrollWidth misses right-aligned text: it spills to the left
+    document.querySelectorAll('#hypersheet-grid .ag-cell[col-id^="c"]').forEach(cell => {
+        text.selectNodeContents(cell);
+        if (text.getBoundingClientRect().width > cell.clientWidth) clipped.add(cell.getAttribute("col-id"));
+    });
+    if (clipped.size) gridApi.autoSizeColumns([...clipped]);
+}
+
 // ---------------------------------------------------------------------------
 // Data entry (write-back)
 // ---------------------------------------------------------------------------
 
+// Closing / opening a group draws from the last result, so a written value goes there too
+function hsKeepInResult(node, field, value) {
+    node.data._result.values[node.data._r][Number(field.slice(1))] = value;
+}
+
 function hsSetCellSilently(node, field, value) {
     // Update the grid without firing cellValueChanged (which would write again)
     node.data[field] = value;
+    hsKeepInResult(node, field, value);
     gridApi.refreshCells({ rowNodes: [node], columns: [field], force: true });
 }
 
-function hsCellCoords(rowIndex, field) {
+function hsCellCoords(rowIndex, field, result = hsState.lastResult) {
     // Full coordinates of a pivot cell: row headers + column headers + single-item filters
     const l = hsState.layout;
-    const result = hsState.lastResult;
     const coords = {};
     const rowHeaders = result.row_headers[rowIndex] || [];
     l.rows.forEach((dim, i) => { coords[dim] = rowHeaders[i]; });
@@ -1402,20 +1530,40 @@ function hsCellCoords(rowIndex, field) {
     return coords;
 }
 
+const hsLastWrite = new Map(); // cell -> number of its latest write
+let hsWriteCount = 0;
+
 async function hsWriteCell(node, field, rawValue, oldValue) {
-    const coords = hsCellCoords(node.data._r, field);
+    // AG Grid reports an edit a moment later; if the table was redrawn meanwhile, row 5 may be
+    // another row now. The row's own result says which cell was really edited.
+    const coords = hsCellCoords(node.data._r, field, node.data._result);
+    const cell = JSON.stringify([hsState.file, coords]);
+    const writeId = ++hsWriteCount;
+    hsLastWrite.set(cell, writeId);
+    const isLatest = () => hsLastWrite.get(cell) === writeId;
+    hsKeepInResult(node, field, rawValue);
+    hsRefresh.writes += 1;
     try {
         const body = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/cells`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ cells: [{ coords, value: rawValue === undefined ? null : rawValue }] }),
         });
-        hsSetCellSilently(node, field, body.values[0]);
+        if (isLatest()) { // a late answer must not cover a newer value
+            hsSetCellSilently(node, field, body.values[0]);
+        }
         const where = Object.values(coords).join(" / ");
         hsShowMessage(body.values[0] === null ? `Cleared: ${where}` : `Saved: ${where}`, false);
     } catch (error) {
-        hsSetCellSilently(node, field, oldValue);
+        if (isLatest()) {
+            hsSetCellSilently(node, field, oldValue);
+        }
         hsShowMessage(`Not saved: ${error.message}`, true);
+    } finally {
+        if (isLatest()) {
+            hsLastWrite.delete(cell);
+        }
+        hsWriteFinished();
     }
 }
 
@@ -1489,14 +1637,14 @@ window.hsPasteText = async function (text) {
         }
         return;
     }
+    gridApi.setFocusedCell(focused.rowIndex, focused.column.getColId());
+    hsRefresh.writes += 1;
     try {
         await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/cells`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ cells }),
         });
-        await hsRunPivot();
-        gridApi.setFocusedCell(focused.rowIndex, focused.column.getColId());
         let extra = skipped ? ` · ${skipped} values were outside the table and skipped` : "";
         if (formulaSkipped) {
             extra += ` · ${formulaSkipped} formula cells were left unchanged`;
@@ -1504,6 +1652,8 @@ window.hsPasteText = async function (text) {
         hsShowMessage(`Pasted ${cells.length} cells${extra}`, false);
     } catch (error) {
         hsShowMessage(`Nothing pasted: ${error.message}`, true);
+    } finally {
+        hsWriteFinished();
     }
 };
 
@@ -1652,6 +1802,7 @@ function hsSetupFormulaBar() {
             }
         }
     });
+    input.addEventListener("blur", hsRefreshSoon);
     apply.addEventListener("click", () => {
         hsApplyFormulaBar();
         hsUpdateFormulaBar();
