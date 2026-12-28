@@ -324,10 +324,23 @@ def _adds_sheets(text, r, c) -> bool:
 
 def _has_inputs(text, r, c, cells) -> bool:
     """Formül bu sayfada yazılsaydı hesaplayacak bir şey bulur muydu? (kırılım boşsa toplam elle girilir)"""
-    own = [x for x in parse_formula(text, r, c)[1] if not x.sheets]
-    return not own or any(
-        x.a[0] <= rr <= (x.b or x.a)[0] and x.a[1] <= cc <= (x.b or x.a)[1]
-        for x in own for rr, cc in cells)
+    return _any_filled(parse_formula(text, r, c)[1], cells)
+
+
+def _any_filled(refs, cells) -> bool:
+    own = [x for x in refs if not x.sheets]
+    if not own or any(x.a in cells for x in own):
+        return True
+    for x in own:
+        if x.b is None:
+            continue
+        (r1, c1), (r2, c2) = x.a, x.b
+        if (r2 - r1 + 1) * (c2 - c1 + 1) <= len(cells):
+            if any((rr, cc) in cells for rr in range(r1, r2 + 1) for cc in range(c1, c2 + 1)):
+                return True
+        elif any(r1 <= rr <= r2 and c1 <= cc <= c2 for rr, cc in cells):
+            return True
+    return False
 
 
 _QUOTED = r"'(?:[^']|'')+'!"
@@ -704,10 +717,11 @@ def analyze(path):
                               f"{t} · {cnt} hücre"))
 
     _check_siblings(grids, groups, totals, sheet_cells, d, precedents, issues, checked)
-    similar, covered = similar_sheets.compare(scans, sheet_cells)
-    compared = _add_scan_results(scans, sheet_cells, set(grids), {*member_of, *totals}, checked | covered, rules, issues)
+    similar, covered, related = similar_sheets.compare(scans, sheet_cells, _writable(scans, sheet_cells, precedents))
+    compared = _add_scan_results(scans, sheet_cells, set(grids), {*member_of, *totals, *related}, checked | covered,
+                                 rules, issues)
     _add_added_numbers(wb, scans, sheet_cells, issues)
-    _add_similar(similar, sheet_cells, precedents, issues)
+    _add_similar(similar, sheet_cells, issues)
 
     return {
         "unmapped": unmapped, "compared": compared,
@@ -780,21 +794,66 @@ def _add_added_numbers(wb, scans, sheet_cells, issues) -> None:
                                 "rakam ayrı bir hücrede dursun, formül o hücreye baksın"))
 
 
-def _add_similar(deviations, sheet_cells, precedents, issues) -> None:
+def _writable(scans, sheet_cells, precedents):
+    """similar_sheets.compare için: örnek sayfadaki formül öbür sayfanın aynı hücresine de yazılabilir mi?"""
+    index = precedents.index
+    entries = defaultdict(set)                     # sayfa -> başka sayfaların onda baktığı alanlar
+    for name, scan in scans.items():
+        here = index[name.casefold()]
+        for _, refs in scan.parsed.values():
+            for x in refs:
+                if x.sheets:
+                    ends = [index[s.casefold()] for s in x.sheets if s.casefold() in index]
+                    for j in range(min(ends), max(ends) + 1) if ends else ():
+                        if j != here:
+                            entries[j].add((*x.a, *(x.b or x.a)))
+
+    exposed = {}
+
+    def read_from_outside(sheet) -> set:
+        """Başka bir sayfadan, sayfa içindeki formüller üzerinden de olsa, okunan formüller."""
+        if sheet not in exposed:
+            j, out, skip = index[sheet.casefold()], set(), defaultdict(dict)
+            todo = list(entries[j])
+            while todo:
+                for _, r, c in precedents._new_formulas((j, *todo.pop()), skip):
+                    out.add((r, c))
+                    todo += [(*x.a, *(x.b or x.a)) for x in scans[sheet].parsed[(r, c)][1] if not x.sheets]
+            exposed[sheet] = out
+        return exposed[sheet]
+
+    def check(peer, sheet, p, same) -> bool:
+        refs = scans[peer].parsed[p][1]
+        if not _any_filled(refs, sheet_cells[sheet]):
+            return False
+        # aynı formül zaten oradaysa yeni döngü ancak başka sayfa üzerinden geri gelerek oluşur
+        if same and (all(not x.sheets for x in refs) or p not in read_from_outside(sheet)):
+            return True
+        text = formula_scan.formula_text(sheet_cells[peer][p])
+        return not precedents.is_source(text, sheet, *p, (text, peer, *p))
+
+    return check
+
+
+def _add_similar(deviations, sheet_cells, issues) -> None:
     known = {(i.sheet, i.cell) for i in issues}
+    labels = {}
     for x in deviations:
         r, c = x.cell
         cell, cells = f"{get_column_letter(c)}{r}", sheet_cells[x.sheet]
-        text = formula_scan.formula_text(sheet_cells[x.peer][x.cell])
-        if ((x.sheet, cell) in known or not _has_inputs(text, r, c, cells)
-                or precedents.is_source(text, x.sheet, r, c, (text, x.peer, r, c))):
+        if (x.sheet, cell) in known:
             continue
-        labels = formula_scan.Labels(cells)
+        if x.sheet not in labels:
+            labels[x.sheet] = formula_scan.Labels(cells)
         own = formula_scan.formula_text(cells[x.cell])
         found = "farklı formül: " + own[:200] if own else f"elle yazılmış rakam: {_number(cells[x.cell])}"
-        issues.append(Issue(x.sheet, cell, labels.context(r, c) or x.sheet, found,
-                            f"{text.lstrip('=')[:200]} ({x.peer} sayfasındaki gibi; "
-                            f"{x.support} benzer sayfada bu hücre böyle)"))
+        text = formula_scan.formula_text(sheet_cells[x.peer][x.cell]).lstrip("=")[:200]
+        if x.certain:
+            expected = f"{text} ({x.support} benzer sayfada bu hücre böyle)"
+        else:
+            expected = (f"bu hücrede formül olması; {x.support} benzer sayfada öyle. Örnek, {x.peer} sayfasında: {text}. "
+                        "Oradaki adresler bu sayfa için farklı olabilir, kontrol edin")
+        issues.append(Issue(x.sheet, cell, labels[x.sheet].context(r, c) or x.sheet, found, expected))
 
 
 def _number(v) -> str:

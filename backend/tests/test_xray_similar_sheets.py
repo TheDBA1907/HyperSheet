@@ -182,10 +182,10 @@ def one_formula(text, tmp_path, fmt=None, before=None):
 
 
 @pytest.mark.parametrize("text, number", [
-    ("=-(B4+271)", "271"), ("=B4+271", "271"), ("=+B4-4563.25", "4.563,25"), ("=271+B4", "271"),
-    ("=30001000-C7", "30.001.000"), ("=SUM(B1:B7)+500", "500"), ("=SUM(B1:B7,500)", "500"),
+    ("=-(B4+271)", "271"), ("=B4+271", "271"), ("=+B4-3333.25", "3.333,25"), ("=271+B4", "271"),
+    ("=6000500-C7", "6.000.500"), ("=SUM(B1:B7)+500", "500"), ("=SUM(B1:B7,500)", "500"),
     ("=(B4+271)/1000", "271"), ("=(B4+271)*-1", "271"), ("=B4*C4+5000", "5.000"), ("=B4/12+271", "271"),
-    ("=S!B4+-20963", "20.963"), ("=B4+310-10717.1", "310"), ("=ROUND(B4/C4,2)+450", "450"),
+    ("=S!B4+-7654", "7.654"), ("=B4+640-2222.5", "640"), ("=ROUND(B4/C4,2)+450", "450"),
     ("=IF(B4>0,B4,0)+450", "450"),
 ])
 def test_number_added_to_a_formula_is_reported(tmp_path, text, number):
@@ -358,3 +358,116 @@ def test_total_typed_when_its_parts_are_unknown_on_that_sheet(tmp_path):
     ws = wb["Apr"]
     ws["H4"], ws["H5"], ws["H8"] = None, None, 950
     assert cells(analyze(wb, tmp_path)) == set()
+
+
+# --------------------------------------------------------------------------- karşılaştırılan sayısı yakalamayla örtüşmeli
+
+def caught_when_typed(wb, tmp_path):
+    """Her formülün yerine tek tek rakam yazıp uyarı çıkanları sayar."""
+    caught = set()
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    keep, cell.value = cell.value, 987654
+                    if (ws.title, cell.coordinate) in cells(analyze(wb, tmp_path)):
+                        caught.add((ws.title, cell.coordinate))
+                    cell.value = keep
+    return caught
+
+
+def carried_forward_workbook():
+    """Her ay öncekinin kapanışını devralır (=Jan!E10); ilk ayda devir elle yazılır."""
+    wb = daily_workbook()
+    for n, name in enumerate(MONTHS):
+        for i, c in enumerate("HIJK"):
+            wb[name][f"{c}4"] = 300 + i if n == 0 else f"={MONTHS[n - 1]}!{'BCDE'[i]}10"
+    return wb
+
+
+def hand_filled_workbook():
+    wb = daily_workbook()
+    wb["Mar"]["F5"], wb["Mar"]["F6"] = 51, 52                # yanına bir rakam daha yazılsa blok olur
+    wb["Apr"]["H20"] = "=B40*2"                              # girdisi boş, karşılığı yok
+    for name in MONTHS:
+        wb[name]["H8"] = "=SUM(H4:H5)"                       # toplanacak hücreler hep boş
+    return wb
+
+
+@pytest.mark.parametrize("build", [
+    daily_workbook, carried_forward_workbook, hand_filled_workbook,
+    lambda: daily_workbook(["v1", "v2"], products=12), lambda: daily_workbook(["v1", "v2"], products=4),
+])
+def test_compared_equals_what_would_be_caught(tmp_path, build):
+    wb = build()
+    x = analyze(wb, tmp_path)
+    assert x["compared"] == len(caught_when_typed(wb, tmp_path))
+
+
+def test_carried_forward_cells_are_not_counted_as_compared(tmp_path):
+    base, x = analyze(daily_workbook(), tmp_path), analyze(carried_forward_workbook(), tmp_path)
+    assert x["formulas"] == base["formulas"] + 16 and x["compared"] == base["compared"]
+
+
+# --------------------------------------------------------------------------- tek benzer sayfa
+
+@pytest.mark.parametrize("gap, labels", [(25, False), (25, True), (1, True)])
+def test_free_calculation_below_a_shared_table_is_not_compared(tmp_path, gap, labels):
+    """İki sayfanın tablosu aynı; altında her sayfanın kendi serbest hesabı var."""
+    wb = daily_workbook(["v1", "v2"], products=14)
+    a, b = wb["v1"], wb["v2"]
+    top = 22 + gap
+    for i in range(6):
+        r = top + i
+        if labels:
+            a[f"A{r}"], b[f"A{r}"] = f"Freight {i}", f"Penalty {i}"
+        a[f"B{r}"], a[f"C{r}"], a[f"D{r}"] = 30 + i, f"=B{r}*{i + 13}", 4
+        b[f"B{r}"], b[f"C{r}"], b[f"D{r}"] = 8, 90 + 5 * i if i % 3 else 70, f"=C{r}+B{r}*{i + 21}" if i % 2 else 6
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_one_extra_line_with_another_name_is_not_compared(tmp_path):
+    """Ortak tablonun hemen altındaki tek satır iki sayfada başka şeyi anlatıyor."""
+    wb = daily_workbook(["v1", "v2"], products=14)
+    wb["v1"]["A22"], wb["v1"]["C22"] = "Freight", "=E18*0.07"
+    wb["v2"]["A22"], wb["v2"]["C22"] = "Penalty", 640
+    assert cells(analyze(wb, tmp_path)) == set()
+    wb["v2"]["A22"] = "Freight"
+    assert cells(analyze(wb, tmp_path)) == {("v2", "C22")}
+
+
+@pytest.mark.parametrize("cell", ["E4", "E9", "F15", "B16", "F16", "C18", "C20"])
+def test_typed_number_is_still_found_with_a_single_similar_sheet(tmp_path, cell):
+    wb = daily_workbook(["v1", "v2"], products=12)
+    wb["v2"][cell] = 1234
+    assert cells(analyze(wb, tmp_path)) == {("v2", cell)}
+
+
+# --------------------------------------------------------------------------- beklenen metni
+
+def test_expected_text_does_not_claim_another_sheets_address(tmp_path):
+    """Her sayfa Data'nın başka satırını okur: öbür sayfanın adresi bu sayfa için doğru değildir."""
+    wb = daily_workbook()
+    for n, name in enumerate(MONTHS):
+        wb[name]["H4"] = f"=Data!A{30 + n}*B4"
+    wb["Apr"]["H4"] = 77
+    text = issue(analyze(wb, tmp_path), "Apr", "H4")["expected"]
+    assert text.startswith("bu hücrede formül olması") and "Jan sayfasında: Data!A30*B4" in text
+    assert "adres" in text and "kontrol edin" in text and "4 benzer sayfada" in text
+
+
+def test_expected_text_is_definite_when_witnesses_read_the_same_cells(tmp_path):
+    wb = daily_workbook()
+    for name in MONTHS:
+        wb[name]["H4"] = "=Data!A30*B4"
+    wb["Apr"]["H4"], wb["Feb"]["C12"] = 77, 9
+    x = analyze(wb, tmp_path)
+    assert issue(x, "Apr", "H4")["expected"].startswith("Data!A30*B4 (")
+    assert issue(x, "Feb", "C12")["expected"].startswith("E10/B10 (")
+
+
+def test_expected_text_with_a_single_witness_is_not_definite(tmp_path):
+    wb = daily_workbook(["v1", "v2"], products=12)
+    wb["v2"]["C18"] = 7
+    text = issue(analyze(wb, tmp_path), "v2", "C18")["expected"]
+    assert "v1 sayfasında: E16/B16" in text and "kontrol edin" in text

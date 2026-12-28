@@ -28,6 +28,7 @@ class Deviation:
     cell: tuple[int, int]
     peer: str                       # beklenen formülün örnek alındığı sayfa
     support: int                    # aynı formülü taşıyan benzer sayfa sayısı
+    certain: bool                   # örnekteki adresler bu sayfa için de geçerli mi
 
 
 def _keys(scan) -> dict:
@@ -43,28 +44,39 @@ def _keys(scan) -> dict:
 def _peers(keys) -> dict:
     """Sayfa -> {benzer sayfa: tek başına kanıt sayılacak kadar benzer mi}"""
     names = [n for n in keys if len(keys[n]) >= MIN_COMMON]
+    numbers, kinds = {}, []                        # (konum, formül) -> sıra no; sıra no -> formül
+    formulas = {}
+    for n in names:
+        formulas[n] = ids = set()
+        for item in keys[n].items():
+            if item not in numbers:
+                numbers[item] = len(kinds)
+                kinds.append(item[1])
+            ids.add(numbers[item])
     peers = defaultdict(dict)
     for i, a in enumerate(names):
         for b in names[i + 1:]:
-            small, big = sorted((keys[a], keys[b]), key=len)
-            if len(small) < SIMILAR * len(big):
+            small, big = sorted((len(formulas[a]), len(formulas[b])))
+            if small < SIMILAR * big:
                 continue
-            both = small.keys() & big.keys()
-            total = len(small) + len(big) - len(both)
-            if len(both) < max(MIN_COMMON, SIMILAR * total):
+            common = formulas[a] & formulas[b]
+            if len(common) < max(MIN_COMMON, SIMILAR * big):
                 continue
-            common = [small[p] for p in both if small[p] == big[p]]
-            if len(common) < max(MIN_COMMON, SIMILAR * total) or len(set(common)) < MIN_KINDS:
+            total = small + big - len(keys[a].keys() & keys[b].keys())
+            if len(common) < SIMILAR * total or not _varied(common, kinds):
                 continue
             strong = len(common) >= ONLY_ONE[0] * total and len(common) >= ONLY_ONE[1]
             peers[a][b] = peers[b][a] = strong
     return peers
 
 
-def _chained(sheet, p, agreeing, scans, family) -> bool:
-    """Formül benzer sayfaların birine bakıyor ve her sayfada başkasına (Şubat -> Ocak): devir zinciri."""
-    targets = {tuple(x.sheets for x in scans[o].parsed[p][1] if x.sheets) for o in agreeing}
-    return len(targets) > 1 and any(s in family for t in targets for names in t for s in names)
+def _varied(common, kinds) -> bool:
+    seen = set()
+    for i in common:
+        seen.add(kinds[i])
+        if len(seen) >= MIN_KINDS:
+            return True
+    return False
 
 
 def _in_block(p, differs) -> bool:
@@ -103,72 +115,185 @@ def _other_length(p, scan, cells, peer_cells) -> bool:
             or _beside(p, scan, scan.keys[p]))
 
 
-def _by_place(peers, keys, sheet_cells):
-    """(konum, formül) -> onu taşıyan sayfalar; konum -> formül ya da 0 olmayan rakam taşıyan sayfalar"""
-    holders, filled = defaultdict(set), defaultdict(set)
-    for name in peers:
-        for p, key in keys[name].items():
-            holders[(p, key)].add(name)
-            filled[p].add(name)
-    for name in peers:
-        for p, v in sheet_cells[name].items():
-            if p in filled and v != 0 and formula_scan._num(v):
-                filled[p].add(name)
-    return holders, filled
+def _continues(p, key, own, scan, peer) -> bool:
+    """Örnek sayfadaki formül bu sayfada da bitişik bir hücrede sürüyor mu? (başka sayfaya giden adres serbest)"""
+    def relative(s, q):
+        return [x.sheets is None and x.key for x in s.parsed[q][1]]
+
+    near = [q for q in _around(p) if q in own and own[q][0] == key[0]]
+    if not near:
+        return False
+    wanted = relative(peer, p)
+    return any(relative(scan, q) == wanted for q in near)
 
 
-def compare(scans, sheet_cells):
-    """(sapmalar, bir beklentiyle karşılaştırılan (sayfa, satır, sütun) formülleri)"""
+def _same_surroundings(p, own, peer) -> bool:
+    """İki adım ötesine kadar bütün formüller iki sayfada aynı mı (en az biri var ve hiçbiri farklı değil)?"""
+    r, c = p
+    found = False
+    for q in ((rr, cc) for rr in range(r - 2, r + 3) for cc in range(c - 2, c + 3)):
+        a, b = own.get(q), peer.get(q)
+        if q == p or a is b is None:
+            continue
+        if a != b:
+            return False
+        found = True
+    return found
+
+
+def _row_label(cells, p):
+    """Hücrenin solundaki en yakın metin."""
+    for c in range(p[1] - 1, 0, -1):
+        v = cells.get((p[0], c))
+        if isinstance(v, str) and formula_scan.formula_text(v) is None and any(ch.isalpha() for ch in v):
+            return " ".join(v.split()).casefold()
+    return None
+
+
+class _Family:
+    """Birbirine benzeyen sayfalar kümesi: her konumda hangi sayfada ne var (küme başına bir kez sayılır)."""
+
+    def __init__(self, sheets, scans, keys, sheet_cells):
+        self.sheets, self.scans, self.keys, self.cells = sheets, scans, keys, sheet_cells
+        self.names = [n for n in keys if n in sheets]              # dosyadaki sıra
+        self.votes = defaultdict(lambda: defaultdict(list))        # konum -> {formül / None (rakam): sayfalar}
+        self.zeros = defaultdict(set)                              # konum -> 0 yazılı sayfalar (oy vermez)
+        for n in self.names:
+            for p, key in keys[n].items():
+                self.votes[p][key].append(n)
+        for n in self.names:
+            for p, v in sheet_cells[n].items():
+                if p in self.votes and formula_scan._num(v):
+                    if v == 0:
+                        self.zeros[p].add(n)
+                    else:
+                        self.votes[p][None].append(n)
+        self.targets = {}
+        self.linked = any(s in sheets for n in self.names for _, refs in scans[n].parsed.values()
+                          for x in refs if x.sheets for s in x.sheets)     # üyeler birbirine bakıyor mu
+
+    def formula_elsewhere(self, p, sheet) -> bool:
+        return any(k is not None and (len(ns) > 1 or ns[0] != sheet) for k, ns in self.votes.get(p, {}).items())
+
+    def expected(self, p, sheet, single):
+        """(formül, onu taşıyan öbür sayfa sayısı) ya da None. single: tek tanık olarak yeten sayfalar."""
+        own = self.keys[sheet].get(p)
+        if own is None and formula_scan._num(self.cells[sheet].get(p)) and self.cells[sheet][p] != 0:
+            mine = {None}
+        else:
+            mine = {own} if own is not None else set()
+        total = sum(map(len, self.votes[p].values())) - len(mine)
+        best = None
+        for k, ns in self.votes[p].items():
+            n = len(ns) - (k in mine)
+            if n and (best is None or n > best[1] or n == best[1] and self._before(p, k, best[0], sheet)):
+                best = k, n
+        if best is None or best[0] is None or not best[0][1]:
+            return None                                            # girdi ya da hücreye bakmayan formül
+        key, n = best
+        if n < total:                                              # formülün baktığı kaynak sayfa oy vermez
+            sources = {s for x in self.scans[self.first(p, key, sheet)].parsed[p][1] for s in x.sheets or ()}
+            voters = n + sum(o != sheet and o not in sources
+                             for k, ns in self.votes[p].items() if k != key for o in ns)
+            if n < AGREE * voters:
+                return None
+        if n == 1 and (total > 1 or self.first(p, key, sheet) not in single or self.zeros[p] - {sheet}):
+            return None
+        return key, n
+
+    def _before(self, p, a, b, sheet) -> bool:
+        return self.names.index(self.first(p, a, sheet)) < self.names.index(self.first(p, b, sheet))
+
+    def first(self, p, key, sheet) -> str:
+        return next(o for o in self.votes[p][key] if o != sheet)
+
+    def _others(self, p, key, sheet, what):
+        """Aynı formülü taşıyan öbür sayfaların what(başvurular) değerleri, yinelenmeden."""
+        if (p, key, what) not in self.targets:
+            self.targets[(p, key, what)] = Counter(what(self.scans[o].parsed[p][1]) for o in self.votes[p][key])
+        counts = self.targets[(p, key, what)]
+        if self.keys[sheet].get(p) != key:
+            return counts.keys()
+        mine = what(self.scans[sheet].parsed[p][1])
+        return counts.keys() - {mine} if counts[mine] == 1 else counts.keys()
+
+    def chained(self, p, key, sheet) -> bool:
+        """Formül benzer sayfaların birine bakıyor ve her sayfada başkasına (Şubat -> Ocak): devir zinciri."""
+        if not self.linked or _CROSS not in key[1]:
+            return False
+        targets = self._others(p, key, sheet, _sheets_read)
+        return len(targets) > 1 and any(s in self.sheets for t in targets for names in t for s in names)
+
+    def same_addresses(self, p, key, sheet) -> bool:
+        return _CROSS not in key[1] or len(self._others(p, key, sheet, _cross_addresses)) == 1
+
+
+def _sheets_read(refs):
+    return tuple(x.sheets for x in refs if x.sheets)
+
+
+def _cross_addresses(refs):
+    return tuple((x.sheets, x.a, x.b) for x in refs if x.sheets)
+
+
+def compare(scans, sheet_cells, writable):
+    """(sapmalar, denetlenen (sayfa, satır, sütun) formülleri, benzeri olan sayfalar)
+
+    writable(örnek sayfa, sayfa, hücre, aynı mı): örnek sayfadaki formül o sayfaya da yazılabilir mi (girdisi var,
+    döngü yok). aynı mı: sayfada zaten bu formül var.
+    Denetlenen: yerine rakam yazılsaydı bu karşılaştırmanın bildireceği formül; susulacak hücre sayılmaz.
+    """
     keys = {name: _keys(s) for name, s in scans.items() if s.formulas >= MIN_COMMON}
     peers = _peers(keys)
-    holders, filled = _by_place(peers, keys, sheet_cells)
+    families = {}
     deviations, checked = [], set()
-    for name, near in peers.items():
-        cells, own = sheet_cells[name], keys[name]
-        deviating = {}
-        formula_places = set().union(*(keys[o] for o in near))
-        for p in formula_places:
-            if p in own:                                        # sık durum: benzer sayfaların hepsi aynı
-                same = holders[(p, own[p])] & near.keys()
-                if len(same) > 1 and own[p][1] and len(same) == len(filled[p] & near.keys()):
-                    checked.add((name, *p))
-                    continue
-            value = cells.get(p)
-            number = formula_scan._num(value)
-            if not number and p not in own:
-                continue                                        # boş ya da metin
-            seen = {o: keys[o].get(p) for o in near             # 0 boş yer tutucudur, oy vermez
-                    if p in keys[o] or formula_scan._num(sheet_cells[o].get(p)) and sheet_cells[o][p] != 0}
-            key, n = Counter(seen.values()).most_common(1)[0] if seen else (None, 0)
-            if key is None or not key[1]:
-                continue                                        # girdi ya da hücreye bakmayan formül
-            if n < len(seen):                                   # formülün baktığı kaynak sayfa oy vermez
-                first = next(o for o, k in seen.items() if k == key)
-                sources = {s for x in scans[first].parsed[p][1] for s in x.sheets or ()}
-                if n < AGREE * sum(k == key or o not in sources for o, k in seen.items()):
-                    continue
-            if n == 1:
-                only = next(iter(seen))
-                if len(seen) > 1 or not near[only] or any(sheet_cells[o].get(p) == 0 for o in near):
-                    continue
-                # iki formülden hangisinin yanlış olduğu ancak sayfadaki komşusu da tanıksa bilinir
-                if not number and own[p] != key and not _beside(p, scans[name], scans[only].keys[p]):
-                    continue
-            if own.get(p) == key:
-                checked.add((name, *p))
-                continue
-            deviating[p] = [o for o, k in seen.items() if k == key]
-        family = {name, *near}
+    for name in keys:
+        near = peers.get(name)
+        if not near:
+            continue
+        members = frozenset((name, *near))
+        if members not in families:
+            families[members] = _Family(members, scans, keys, sheet_cells)
+        family = families[members]
+        cells, own, scan = sheet_cells[name], keys[name], scans[name]
+        single = {o for o, strong in near.items() if strong}
+        same, deviating = {}, {}
+        for p in own.keys() | {p for p, v in cells.items() if formula_scan._num(v) and family.formula_elsewhere(p, name)}:
+            if expected := family.expected(p, name, single):
+                (same if own.get(p) == expected[0] else deviating)[p] = expected
 
         def differs(q):
-            return q in deviating or q in formula_places and formula_scan._num(cells.get(q))
+            return q in deviating or formula_scan._num(cells.get(q)) and family.formula_elsewhere(q, name)
 
-        for p, agreeing in sorted(deviating.items()):
-            if cells[p] == 0 or _in_block(p, differs) or _chained(name, p, agreeing, scans, family):
+        def number_is_reported(p, key, n) -> bool:
+            """Bu hücrede elle yazılmış bir rakam olsa (ya da varsa) bildirilir mi?"""
+            first = family.first(p, key, name)
+            peer = scans[first]
+            if n == 1 and not _continues(p, key, own, scan, peer) and not (
+                    _same_surroundings(p, own, keys[first]) and _row_label(cells, p) == _row_label(sheet_cells[first], p)):
+                return False
+            return not (_in_block(p, differs) or family.chained(p, key, name) or _filled_by_hand(p, scan, peer)
+                        or not writable(first, name, p, p in same))
+
+        def formula_is_reported(p, key, n) -> bool:
+            first = family.first(p, key, name)
+            # iki formülden hangisinin yanlış olduğu ancak sayfadaki komşusu da tanıksa bilinir
+            if n == 1 and not _beside(p, scan, scans[first].keys[p]):
+                return False
+            return not (_in_block(p, differs) or family.chained(p, key, name)
+                        or _other_length(p, scan, cells, sheet_cells[first])
+                        or not writable(first, name, p, False))
+
+        for p, (key, n) in same.items():
+            if number_is_reported(p, key, n):
+                checked.add((name, *p))
+        for p, (key, n) in sorted(deviating.items()):
+            if p in own:
+                if not formula_is_reported(p, key, n):
+                    continue
+                checked.add((name, *p))
+            elif cells[p] == 0 or not number_is_reported(p, key, n):
                 continue
-            if p not in own and _filled_by_hand(p, scans[name], scans[agreeing[0]]):
-                continue
-            if p in own and _other_length(p, scans[name], cells, sheet_cells[agreeing[0]]):
-                continue
-            deviations.append(Deviation(name, p, agreeing[0], len(agreeing)))
-    return deviations, checked
+            deviations.append(Deviation(name, p, family.first(p, key, name), n,
+                                        n > 1 and family.same_addresses(p, key, name)))
+    return deviations, checked, set(peers)
