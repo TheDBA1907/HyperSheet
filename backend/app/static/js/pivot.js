@@ -3507,6 +3507,9 @@ async function hsOpenXray() {
             body: JSON.stringify({ upload_id: session.upload_id }),
         });
         body.innerHTML = hsRenderXray(x);
+        body.querySelectorAll(".xray-group").forEach(box => {
+            box.addEventListener("toggle", () => hsFillXrayGroup(box, x), { once: true });
+        });
         body.querySelectorAll(".xray-import").forEach(box => {
             const input = box.querySelector(".xray-coldim");
             box.querySelector(".xray-import-btn").addEventListener("click", () => hsCommitXray(box, false));
@@ -3577,6 +3580,29 @@ async function hsCommitXray(box, overwrite) {
     }
 }
 
+// A summarised group: its cells are drawn when it is first opened, 200 at a time, so thousands do not freeze the page
+function hsFillXrayGroup(box, x) {
+    const e = hsEscape;
+    const members = x.issue_groups[Number(box.dataset.group)].issues;
+    const list = box.querySelector("ul");
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "link-button";
+    let shown = 0;
+    const draw = () => {
+        const first = shown;
+        list.insertAdjacentHTML("beforeend", members.slice(shown, shown + 200).map(n => x.issues[n]).map(i =>
+            `<li tabindex="-1"><b>${e(i.cell)}</b> <span class="hint">(${e(i.context)})</span> ${e(i.found)}</li>`).join(""));
+        shown = Math.min(shown + 200, members.length);
+        more.textContent = `Show more (${(members.length - shown).toLocaleString("tr-TR")})`;
+        more.hidden = shown === members.length;
+        if (first && more.hidden) list.children[first].focus();      // the button is gone: keep the keyboard place
+    };
+    more.addEventListener("click", draw);
+    box.append(more);
+    draw();
+}
+
 function hsRenderXray(x) {
     const e = hsEscape;
     const list = items => items.map(e).join(", ");
@@ -3590,8 +3616,18 @@ function hsRenderXray(x) {
 
     parts.push("<h3>Kalıbı bozan hücreler</h3>");
     if (x.issues.length) {
-        parts.push(`<ul class="xray-issues">${x.issues.map(i =>
-            `<li><b>${e(i.sheet)}!${e(i.cell)}</b> <span class="hint">(${e(i.context)})</span><br>${e(i.found)}.<br><span class="hint">Beklenen: ${e(i.expected)}.</span></li>`).join("")}</ul>`);
+        // yan yana "elle eklenmiş rakam" uyarıları tek satır; hücreler açılınca çizilir (hsFillXrayGroup)
+        const groups = x.issue_groups || [];
+        const summary = new Map(groups.map((g, n) => [g.issues[0], n]));
+        const grouped = new Set(groups.flatMap(g => g.issues));
+        parts.push(`<ul class="xray-issues">${x.issues.map((i, n) => {
+            const g = groups[summary.get(n)];
+            if (g) {
+                return `<li><details class="xray-group" data-group="${summary.get(n)}"><summary><b>${e(g.sheet)}!${e(g.range)}</b>: ${e(g.title)}</summary><ul></ul></details><span class="hint">Beklenen: ${e(i.expected)}.</span></li>`;
+            }
+            return grouped.has(n) ? "" :
+                `<li><b>${e(i.sheet)}!${e(i.cell)}</b> <span class="hint">(${e(i.context)})</span><br>${e(i.found)}.<br><span class="hint">Beklenen: ${e(i.expected)}.</span></li>`;
+        }).join("")}</ul>`);
     } else {
         parts.push(x.compared
             ? '<p class="xray-good">Karşılaştırılabilen formüllerde kalıbı bozan hücre bulunamadı.</p>'

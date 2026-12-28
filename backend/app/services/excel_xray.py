@@ -292,6 +292,7 @@ class Issue:
     context: str
     found: str
     expected: str
+    at: tuple[int, int] | None = None      # yalnız "elle eklenmiş rakam": yan yana olanlar özetlenir
 
 
 def _dim_name(names):
@@ -791,7 +792,41 @@ def _add_added_numbers(wb, scans, sheet_cells, issues) -> None:
             text = formula_scan.formula_text(cells[(r, c)]).lstrip("=")[:200]
             issues.append(Issue(name, cell, labels.context(r, c) or name,
                                 f"formülün içine elle eklenmiş rakam: {' ve '.join(map(_number, numbers))} ({text})",
-                                "rakam ayrı bir hücrede dursun, formül o hücreye baksın"))
+                                "rakam ayrı bir hücrede dursun, formül o hücreye baksın", (r, c)))
+
+
+MIN_GROUP = 3              # özet satır + açma, iki uyarıyı tek tek okumaktan kısa değildir
+MAX_STEP = 2               # araya tek hücre girebilir (ara toplam, boş satır); boş satır + başlık iki ayrı tablodur
+
+
+def _group_issues(issues) -> list[dict]:
+    """Aynı sayfada aynı satır ya da sütunda yan yana duran "elle eklenmiş rakam" uyarılarını özetler.
+
+    Hücre kayıtlarına dokunmaz; her grup, issues içindeki sıra numaralarını taşır.
+    """
+    left = {(i.sheet, *i.at): n for n, i in enumerate(issues) if i.at}
+    groups = []
+    for start in list(left):
+        if start not in left:
+            continue
+        todo, members = [start], [left.pop(start)]
+        while todo:
+            sheet, r, c = todo.pop()
+            for step in range(-MAX_STEP, MAX_STEP + 1):
+                for q in ((sheet, r + step, c), (sheet, r, c + step)):
+                    if q in left:
+                        members.append(left.pop(q))
+                        todo.append(q)
+        if len(members) < MIN_GROUP:
+            continue
+        rows, cols = zip(*(issues[n].at for n in members))
+        groups.append({
+            "sheet": start[0],
+            "range": f"{get_column_letter(min(cols))}{min(rows)}:{get_column_letter(max(cols))}{max(rows)}",
+            "title": f"{len(members)} formülün içine elle rakam eklenmiş",
+            "issues": sorted(members),
+        })
+    return groups
 
 
 def _writable(scans, sheet_cells, precedents):
@@ -905,6 +940,7 @@ def to_dict(a) -> dict:
         "rules": [{"name": r.name, "expr": r.expr, "count": r.count, "where": r.where} for r in a["rules"]],
         "issues": [{"sheet": i.sheet, "cell": i.cell, "context": i.context,
                     "found": i.found, "expected": i.expected} for i in a["issues"]],
+        "issue_groups": _group_issues(a["issues"]),
     }
 
 
@@ -966,8 +1002,18 @@ def report(a) -> str:
     w("## Kalıbı bozan hücreler\n")
     if not a["issues"]:
         w("Karşılaştırılabilen formüllerde bulunamadı.")
-    for i in a["issues"]:
-        w(f"- **{i.sheet}!{i.cell}** ({i.context}): {i.found}. Beklenen: {i.expected}.")
+    groups = _group_issues(a["issues"])
+    summary = {g["issues"][0]: g for g in groups}          # özet, ilk hücresinin yerinde durur
+    grouped = {n for g in groups for n in g["issues"]}
+    for n, i in enumerate(a["issues"]):
+        if n in summary:
+            g = summary[n]
+            w(f"- **{g['sheet']}!{g['range']}**: {g['title']}. Beklenen: {i.expected}.")
+            for m in g["issues"]:
+                x = a["issues"][m]
+                w(f"  - **{x.sheet}!{x.cell}** ({x.context}): {x.found}.")
+        elif n not in grouped:
+            w(f"- **{i.sheet}!{i.cell}** ({i.context}): {i.found}. Beklenen: {i.expected}.")
     return "\n".join(L)
 
 

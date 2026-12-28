@@ -856,6 +856,17 @@ th {
     color: #fbbf24;
 }
 
+.xray-group summary {
+    cursor: pointer;
+}
+
+.xray-issues .xray-group li {
+    margin: 0;
+    padding: 2px 0;
+    background: none;
+    box-shadow: none;
+}
+
 .btn.primary {
     background: #0f766e;
     border-color: #14b8a6;
