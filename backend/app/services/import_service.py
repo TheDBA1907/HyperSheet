@@ -325,6 +325,9 @@ def suggest_role(header: str, values: list) -> str:
         return ROLE_DIMENSION
     if DIMENSION_NAME_HINTS.search(header):
         return ROLE_DIMENSION
+    # Written as text with leading zeros or 16+ digits: a code; adding it up would lose digits
+    if any(isinstance(v, str) and re.fullmatch(r"0\d+|\d{16,}", v.strip()) for v in filled):
+        return ROLE_DIMENSION
     # Yil gibi gorunen tam sayilar (1900-2100, az sayida farkli deger)
     if all(n.is_integer() and 1900 <= n <= 2100 for n in numeric_ok) and len(set(numeric_ok)) <= 50:
         return ROLE_DIMENSION

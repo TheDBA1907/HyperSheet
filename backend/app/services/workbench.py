@@ -7,16 +7,28 @@ Excel file read it too. Nothing new to learn: the sheet goes the same way as a f
 
 from __future__ import annotations
 
+import datetime as dt
 import re
+from decimal import Decimal
 from pathlib import Path
 
 from openpyxl import Workbook
+from openpyxl.utils import get_column_letter
+from openpyxl.utils.exceptions import IllegalCharacterError
 
 from app.services import cellstyles, numformats
 from app.services.import_service import to_number
 
-MAX_ROWS = 5000
-MAX_COLUMNS = 200
+# What an Excel sheet can hold. A bigger table is refused: rows are never cut off silently.
+MAX_ROWS = 1_048_576
+MAX_COLUMNS = 16_384
+MAX_TEXT = 32_767
+# Cell formats that also say what the cell IS (number formats only say how it is shown):
+TEXT = "text"      # exactly these characters: 120.001, 00123, a text that starts with =
+DATE = "date"      # 03.04.2026 / 03.04.2026 14:30, day first
+_LEADING_ZERO = re.compile(r"0[0-9]+")
+_NUMBER_TEXT = re.compile(r"-?(?:0|[1-9][0-9]*)(?:,[0-9]+)?")
+_DATE_FORMATS = {"%d.%m.%Y": "dd.mm.yyyy", "%d.%m.%Y %H:%M": "dd.mm.yyyy hh:mm", "%d.%m.%Y %H:%M:%S": "dd.mm.yyyy hh:mm:ss"}
 # a number as Excel copies it: 4.265,37 / 4,265.37 / 4 265,37 / ₺4.265,37 / 4.265,37 TL / (1.234,00)
 _NUMBERISH = re.compile(r"^\s*\(?[-+]?\s*(%|₺|\$|€)?\s*\d[\d.,]*(?:[ \u00a0\u202f]\d{3}[\d.,]*)*\s*(%|TL|₺|\$|€)?\s*\)?\s*$")
 
@@ -47,8 +59,29 @@ def excel_formula(text: str) -> str:
     return "".join(out)
 
 
-def cell_value(text):
-    """Text typed in a cell -> what Excel would keep: formula, number or text."""
+def _digits_kept(text: str, number: float) -> bool:
+    """Does the number still have every digit that was typed? (a float keeps about 15)"""
+    def digits(s):
+        return re.sub(r"[^0-9]", "", s).strip("0")
+    return digits(text) == digits(format(Decimal(repr(number)), "f"))
+
+
+def _read_date(text: str) -> tuple[dt.date, str] | None:
+    """(date or datetime, Excel format) of a DATE cell; None: not a date Excel can hold."""
+    for pattern, excel in _DATE_FORMATS.items():
+        try:
+            value = dt.datetime.strptime(text, pattern)
+        except ValueError:
+            continue
+        if value.year < 1900 or (value.year == 1900 and value.month < 3):    # Excel's calendar starts here
+            return None
+        return (value if "%H" in pattern else value.date()), excel
+    return None
+
+
+def cell_value(text, kind: str | None = None):
+    """Text typed in a cell -> what Excel would keep: formula, number or text.
+    kind: the cell's format (TEXT and DATE matter here). ValueError: digits would be lost."""
     if text is None:
         return None
     if isinstance(text, (int, float)) and not isinstance(text, bool):
@@ -56,29 +89,110 @@ def cell_value(text):
     s = str(text).strip()
     if not s:
         return None
+    if kind == TEXT or _LEADING_ZERO.fullmatch(s):      # 00123 is a code, not 123
+        return s
+    if kind == DATE and (date := _read_date(s)):
+        return date[0]
     if s.startswith("=") and len(s) > 1:
         return excel_formula(s)
     if _NUMBERISH.match(s):
         number = to_number(s)
         if number is not None:
+            if not _digits_kept(s, number):
+                if re.fullmatch(r"[0-9]+", s):          # a long account number
+                    return s
+                raise ValueError(f"'{s}' has more digits than a number can keep exactly. Nothing was changed; round it first.")
             if "%" in s:
                 return number / 100
             return int(number) if number.is_integer() and "," not in s and "." not in s else number
     return s
 
 
+def _blank(value) -> bool:
+    return value is None or str(value).strip() == ""
+
+
 def trim(rows: list[list]) -> list[list]:
     """Drop empty rows / columns at the end (the sheet always has 1000 x 100 cells)."""
-    rows = [list(r or [])[:MAX_COLUMNS] for r in rows[:MAX_ROWS]]
-    while rows and not any(cell_value(v) is not None for v in rows[-1]):
+    rows = [list(r or []) for r in rows]
+    while rows and all(_blank(v) for v in rows[-1]):
         rows.pop()
     width = 0
     for r in rows:
-        for i in range(len(r) - 1, -1, -1):
-            if cell_value(r[i]) is not None:
-                width = max(width, i + 1)
+        for i in range(len(r) - 1, width - 1, -1):
+            if not _blank(r[i]):
+                width = i + 1
                 break
-    return [r[:width] + [None] * (width - len(r[:width])) for r in rows]
+    if len(rows) > MAX_ROWS or width > MAX_COLUMNS:
+        raise ValueError(f"The table has {len(rows)} rows and {width} columns; "
+                         f"a sheet can hold {MAX_ROWS} rows and {MAX_COLUMNS} columns. Nothing was cut off.")
+    return [r[:width] + [None] * (width - len(r)) for r in rows]
+
+
+def cells_from_table(headers: list[str], rows: list[list]) -> tuple[list[list[str]], dict[str, str]]:
+    """Clean table (text, Decimal, date, None) -> (cells as typed in the Workbench, formats).
+    Read back before it is returned: a cell that would say something else -> ValueError."""
+    table = [list(headers), *rows]
+    cells, formats = [], {}
+    two_decimals = [_shows_two_decimals([row[c] for row in rows]) for c in range(len(headers))]
+    for r, row in enumerate(table):
+        out = []
+        for c, value in enumerate(row):
+            text, kind = _typed(value)
+            if isinstance(value, Decimal) and two_decimals[c]:
+                kind = "dec2"
+            if kind:
+                formats[f"{r},{c}"] = kind
+            out.append(text)
+        cells.append(out)
+    back = table_from_cells(cells, formats)
+    for r, (row, again) in enumerate(zip(table, back, strict=True), start=1):
+        for c, (value, value_again) in enumerate(zip(row, again, strict=True), start=1):
+            if type(value) is not type(value_again) or value != value_again:
+                raise ValueError(f"{get_column_letter(c)}{r}: '{value}' could not be kept exactly. Nothing was opened.")
+    return cells, formats
+
+
+def table_from_cells(cells: list[list[str]], formats: dict[str, str]) -> list[list]:
+    """The exact values the cells say (numbers as Decimal)."""
+    return [[_exact(text, formats.get(f"{r},{c}")) for c, text in enumerate(row)] for r, row in enumerate(cells)]
+
+
+def _exact(text: str, kind: str | None):
+    if text == "":
+        return None
+    if kind == TEXT:
+        return text
+    if kind == DATE:
+        for pattern in _DATE_FORMATS:
+            try:
+                value = dt.datetime.strptime(text, pattern)
+                return value if "%H" in pattern else value.date()
+            except ValueError:
+                continue
+    return Decimal(text.replace(",", ".")) if _NUMBER_TEXT.fullmatch(text) else text
+
+
+def _typed(value) -> tuple[str, str | None]:
+    if value is None:
+        return "", None
+    if isinstance(value, Decimal):
+        return format(value, "f").replace(".", ","), None
+    if isinstance(value, dt.date):
+        text = f"{value.day:02}.{value.month:02}.{value.year:04}"
+        if isinstance(value, dt.datetime):
+            text += f" {value.hour:02}:{value.minute:02}" + (f":{value.second:02}" if value.second else "")
+        return text, DATE
+    try:
+        same = cell_value(value) == value and _exact(value, None) == value
+    except ValueError:
+        same = False
+    return value, None if same else TEXT
+
+
+def _shows_two_decimals(values: list) -> bool:
+    places = [-v.as_tuple().exponent for v in values if isinstance(v, Decimal)]
+    return bool(places) and 0 < max(places) <= 2
 
 
 def _rc(key: str):
@@ -101,12 +215,27 @@ def write_xlsx(rows: list[list], path: str | Path, sheet_name: str = "Workbench"
     ws.title = (re.sub(r"[\[\]:*?/\\]", " ", sheet_name).strip() or "Workbench")[:31]
     for r, row in enumerate(rows, start=1):
         for c, text in enumerate(row, start=1):
-            value = cell_value(text)
-            if value is not None:
+            code = (formats or {}).get(f"{r - 1},{c - 1}")
+            where = f"{get_column_letter(c)}{r}"
+            try:
+                value = cell_value(text, code)
+            except ValueError as error:
+                raise ValueError(f"{where}: {error}")
+            if value is None:
+                continue
+            if isinstance(value, str) and len(value) > MAX_TEXT:
+                raise ValueError(f"{where}: the text is longer than a cell can hold ({MAX_TEXT} characters).")
+            try:
                 cell = ws.cell(row=r, column=c, value=value)
-                code = (formats or {}).get(f"{r - 1},{c - 1}")
-                if code in numformats.TO_EXCEL:
-                    cell.number_format = numformats.TO_EXCEL[code]
+            except IllegalCharacterError:
+                raise ValueError(f"{where}: the text has a character that cannot be saved.")
+            if code == TEXT:
+                cell.data_type = "s"            # also when it starts with =
+                cell.number_format = "@"
+            elif code == DATE and isinstance(value, dt.date):
+                cell.number_format = _read_date(str(text).strip())[1]
+            elif code in numformats.TO_EXCEL:
+                cell.number_format = numformats.TO_EXCEL[code]
     # bold / italic / colors / borders and conditional rules, also on empty cells
     for key, style in (styles or {}).items():
         r, c = _rc(key)
