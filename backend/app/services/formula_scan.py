@@ -18,6 +18,7 @@ from openpyxl.utils import get_column_letter
 
 MIN_SIDE = 2          # sapmanın her iki yanında en az bu kadar aynı formül
 MIN_TOTAL = 4         # iki yanda toplam
+MAX_COUNTER = 12      # formüle eklenen bu kadar küçük tam sayı sayaç, ay ya da gündür
 STRUCTURAL = 3        # yan yana bu kadar hücre aynı biçimde sapıyorsa bilinçli düzendir
 
 
@@ -39,6 +40,8 @@ class SheetScan:
     verified: set[tuple[int, int]] = field(default_factory=set)   # sapsaydı uyarı verilecek (ya da verilen) formüller
     findings: list[Finding] = field(default_factory=list)
     groups: list[tuple[str, list[tuple[int, int]]]] = field(default_factory=list)
+    keys: dict[tuple[int, int], str] = field(default_factory=dict)         # hücre -> göreli formül anahtarı
+    parsed: dict[tuple[int, int], tuple] = field(default_factory=dict)     # hücre -> (şablon, başvurular)
 
 
 def formula_text(v):
@@ -80,7 +83,8 @@ def scan(name: str, cells: dict, parse) -> SheetScan:
         absolute[(r, c)] = _norm(re.sub(r"\x00(\d+)\x00", lambda m: "{%s%s%s}" % (
             refs[int(m.group(1))].sheets, refs[int(m.group(1))].a, refs[int(m.group(1))].b), tpl))
         refs_of[(r, c)] = refs
-    out.formulas = len(keys)
+        out.parsed[(r, c)] = (tpl, refs)
+    out.formulas, out.keys = len(keys), keys
     if not keys:
         return out
 
@@ -192,6 +196,157 @@ def _expected_abs(parse, value, at, here):
     _, refs, tpl = parse(text, *here)
     return _norm(re.sub(r"\x00(\d+)\x00", lambda m: "{%s%s%s}" % (
         refs[int(m.group(1))].sheets, refs[int(m.group(1))].a, refs[int(m.group(1))].b), tpl))
+
+
+# --------------------------------------------------------------------------- formüle eklenmiş rakam
+
+_TOKEN = re.compile(r"""\s*(?:(?P<text>"(?:[^"]|"")*")|(?P<ref>\x00\d+\x00)|(?P<num>(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d+)?%?)
+                        |(?P<func>[^\W\d][\w.]*)\(|(?P<name>[^\W\d][\w.]*)|(?P<op><=|>=|<>|[-+*/^(),;<>=&]))""", re.X | re.I)
+# sonucu adet, sıra ya da tarih olan işlevler: bunlara eklenen sayı hesabın parçasıdır
+_COUNTING = {"ROW", "ROWS", "COLUMN", "COLUMNS", "MATCH", "COUNT", "COUNTA", "COUNTIF", "COUNTIFS", "LEN", "FIND",
+             "SEARCH", "DATE", "YEAR", "MONTH", "DAY", "TODAY", "NOW", "WEEKDAY", "EOMONTH", "EDATE", "HOUR", "MINUTE"}
+_WHOLES = {24, 30, 31, 60, 360, 365, 366}       # 24-B4, 30-B4: bir bütünün kalanı
+
+
+def _is_scale(x: float) -> bool:
+    """1, 12 ve 10'un kuvvetleri: birim ya da yüzde çevirir."""
+    return x == 12 or (x > 0 and f"{x:e}".startswith("1.000000e"))
+
+
+class _Unclear(Exception):
+    pass
+
+
+def _terms(tokens):
+    """[(işaret, çarpanlar)]; çarpan: ("num", x) | ("ref",) | ("group", terimler) | ("func", ad, bağımsız değişkenler)"""
+    out, sign, factors, dangling = [], 1, [], True
+    while tokens:
+        kind, value = tokens[-1]
+        if kind == "op" and value in (")", ",", ";"):
+            break
+        tokens.pop()
+        if kind == "op" and value in ("+", "-"):
+            if dangling:                                # baştaki ya da ardışık işaret: =-(..., +-5, *-1
+                sign = -sign if value == "-" else sign
+            else:
+                out.append((sign, factors))
+                sign, factors, dangling = (-1 if value == "-" else 1), [], True
+        elif kind == "op" and value not in ("(", "*", "/", "^"):
+            if dangling:
+                raise _Unclear
+            out += [(sign, factors), (1, [("compare",)])]
+            sign, factors, dangling = 1, [], True
+        elif kind == "op" and value != "(":
+            if dangling:
+                raise _Unclear
+            dangling = True
+        else:
+            if not dangling:
+                raise _Unclear
+            if kind == "op":                            # "("
+                factors.append(("group", _terms(tokens)))
+                if not tokens or tokens.pop()[1] != ")":
+                    raise _Unclear
+            elif kind == "func":
+                args = [_terms(tokens)]
+                while tokens and tokens[-1][1] in (",", ";"):
+                    tokens.pop()
+                    args.append(_terms(tokens))
+                if not tokens or tokens.pop()[1] != ")":
+                    raise _Unclear
+                factors.append(("func", value, args))
+            elif kind == "num":
+                factors.append(("num", float(value[:-1]) / 100 if value.endswith("%") else float(value)))
+            else:
+                factors.append((kind,))
+            dangling = False
+    if factors:
+        out.append((sign, factors))
+    return out
+
+
+def _collect(terms, sign, found, scales):
+    """Toplama giren sayıları found'a, hücreye bakan terimlerin işaretlerini scales["signs"]'a yazar."""
+    for s, factors in terms:
+        s *= sign
+        if factors[0][0] == "compare":
+            raise _Unclear                              # sonuç toplam değil: karşılaştırma ya da metin
+        numbers = [f[1] for f in factors if f[0] == "num"]
+        rest = [f for f in factors if f[0] != "num"]
+        if not rest:
+            if len(factors) == 1:
+                found.append((s, numbers[0]))
+            continue
+        scales["numbers"] += numbers
+        scales["divided"] |= len(rest) > 1 or bool(numbers)
+        only = rest[0]
+        if len(rest) == 1 and only[0] == "group" and all(_is_scale(x) for x in numbers):
+            _collect(only[1], s, found, scales)
+        elif len(factors) == 1 and only[0] == "func" and only[1].upper() == "SUM":
+            for arg in only[2]:
+                _collect(arg, s, found, scales)
+        else:
+            scales["signs"].add(s)
+
+
+def added_numbers(template: str) -> list[float]:
+    """Hücreye bakan formüle toplama/çıkarmayla eklenmiş, olağan sayılmayan rakamlar (belirsizse boş liste).
+
+    Olağan sayılanlar: işlev bağımsız değişkeni (SUM dışında), 12'ye kadar tam sayı (sayaç), 1'den küçük
+    (oran), yıl, bir bütünün kalanı (100-B4, 24-B4), yüzde farkı (B4/C4*100-100), 1/12/10'un kuvveti
+    dışında bir çarpanı da olan formül (B4*9/5+32: birim çevirme, tarife), adet/sıra/tarih hesabı.
+    """
+    body = template.lstrip("=")
+    if "\x00" not in body or not re.search(r"\d", re.sub(r"\x00\d+\x00", "", body)):
+        return []
+    tokens, at = [], 0
+    while at < len(body.rstrip()):
+        m = _TOKEN.match(body, at)
+        if not m:
+            return []                                   # dizi sabiti, hata değeri...
+        tokens.append((m.lastgroup, m.group(m.lastgroup)))
+        at = m.end()
+    if any(k == "func" and v.upper() in _COUNTING for k, v in tokens):
+        return []
+    tokens.reverse()
+    found, scales = [], {"numbers": [], "signs": set(), "divided": False}
+    try:
+        terms = _terms(tokens)
+        if tokens:
+            return []
+        _collect(terms, 1, found, scales)
+    except _Unclear:
+        return []
+    if not scales["signs"] or not all(_is_scale(x) for x in scales["numbers"]):
+        return []
+
+    def ordinary(s, x):
+        whole = x.is_integer()
+        return (x < 1 or whole and x <= MAX_COUNTER or whole and 1900 <= x <= 2100
+                or s > 0 and scales["signs"] == {-1} and (x in _WHOLES or _is_scale(x))
+                or x == 100 and scales["divided"])
+    return [x for s, x in found if not ordinary(s, x)]
+
+
+def find_added_numbers(scan: SheetScan, is_date) -> list[tuple[tuple[int, int], list[float]]]:
+    """Sayfadaki eklenmiş rakamlar. Aynı biçim STRUCTURAL kez tekrarlanıyorsa kuraldır; tarihe gün eklemek olağandır."""
+    by_template = defaultdict(list)
+    for p, (tpl, refs) in scan.parsed.items():
+        if refs:
+            by_template[tpl].append(p)
+    shapes = defaultdict(list)
+    for tpl, ps in by_template.items():
+        shapes[_norm(re.sub(r"\x00\d+\x00", "\x00", tpl))] += ps
+    out = []
+    for ps in shapes.values():
+        if len(ps) >= STRUCTURAL:
+            continue
+        for p in ps:
+            tpl, refs = scan.parsed[p]
+            numbers = added_numbers(tpl)
+            if numbers and not is_date(p) and not any(is_date(x.a) for x in refs if not x.sheets):
+                out.append((p, numbers))
+    return sorted(out)
 
 
 # --------------------------------------------------------------------------- etiketler

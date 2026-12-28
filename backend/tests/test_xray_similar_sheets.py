@@ -1,0 +1,360 @@
+"""Gerçek dosyalardaki düzenler: yalnız başka sayfaya bakan raporlar, neredeyse aynı sayfalar, formüle eklenmiş rakam."""
+from datetime import date, datetime
+
+import pytest
+from openpyxl import Workbook
+
+from app.services import excel_xray
+
+
+def analyze(wb, tmp_path):
+    path = tmp_path / "x.xlsx"
+    wb.save(path)
+    return excel_xray.to_dict(excel_xray.analyze(str(path)))
+
+
+def cells(x):
+    return {(i["sheet"], i["cell"]) for i in x["issues"]}
+
+
+def issue(x, sheet, cell):
+    return next(i for i in x["issues"] if (i["sheet"], i["cell"]) == (sheet, cell))
+
+
+# --------------------------------------------------------------------------- 1. çökme
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_report_sheets_that_only_read_other_sheets_do_not_crash(tmp_path, count):
+    wb = Workbook()
+    wb.active.title = "Veri"
+    wb.active["A1"] = "x"
+    for n in range(count):
+        ws = wb.create_sheet(f"Rapor {n + 1}")
+        ws["A3"], ws["B3"], ws["C3"] = "Kalem", "Kuzey", "Güney"
+        for r in (4, 5):
+            ws[f"A{r}"], ws[f"B{r}"], ws[f"C{r}"] = f"Satır {r}", "=Veri!B1", "=Veri!C1"
+    x = analyze(wb, tmp_path)
+    assert x["issues"] == []
+    assert [m["kind"] for m in x["models"]] == ["report"] * count
+
+
+def test_same_layout_without_data_in_the_table_area_does_not_crash(tmp_path):
+    """Rakamların kiminde satır, kiminde sütun başlığı yok: iki sayfanın da tablo alanı boş kalır."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    for name in ("Bir", "İki"):
+        ws = wb.create_sheet(name)
+        ws["A2"], ws["D1"] = "Satır", "Sütun"
+        ws["C2"], ws["D3"] = 5, 6
+    assert analyze(wb, tmp_path)["issues"] == []
+
+
+# --------------------------------------------------------------------------- 2. benzer sayfalar
+
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May"]
+
+
+def daily_workbook(names=MONTHS, products=6, heading=lambda n, name: f"Report {name} 2001"):
+    """Solda sayı (ürün kodu), başlıkta ay: tablo modeli çıkmaz. Toplam sütunu ve satırı formül."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    source = wb.create_sheet("Data")
+    for r in range(1, 200):
+        source.cell(r, 1, r * 3)
+    last = 4 + products
+    for n, name in enumerate(names):
+        ws = wb.create_sheet(name)
+        ws["A1"] = heading(n, name)
+        ws["A3"] = 7
+        for c, text in zip("BCDEF", ("Open", "In", "Out", "Close", "Value")):
+            ws[f"{c}3"] = text
+        for r in range(4, last):
+            ws[f"A{r}"] = 1000 + r
+            ws[f"B{r}"], ws[f"C{r}"], ws[f"D{r}"] = 10 * r + n, 5 + n, 3 + r
+            ws[f"E{r}"] = f"=B{r}+C{r}-D{r}"
+            ws[f"F{r}"] = f"=E{r}*Data!A{r + 20 * n}"
+        for c in "BCDEF":
+            ws[f"{c}{last}"] = f"=SUM({c}4:{c}{last - 1})"
+        ws[f"C{last + 2}"] = f"=E{last}/B{last}"
+        ws[f"C{last + 4}"] = f"=F{last}-E{last}"
+    return wb
+
+
+@pytest.mark.parametrize("names", [MONTHS, ["3-1", "3-2", "3-3", "3-4"], ["Ocak", "Şubat", "Mart"]])
+@pytest.mark.parametrize("cell", ["E4", "F9", "B10", "F10", "C12", "C14"])
+def test_typed_number_is_found_from_similar_sheets(tmp_path, names, cell):
+    wb = daily_workbook(names)
+    assert cells(analyze(wb, tmp_path)) == set()
+    wb[names[1]][cell] = 1234
+    x = analyze(wb, tmp_path)
+    assert cells(x) == {(names[1], cell)}
+    i = issue(x, names[1], cell)
+    assert "elle yazılmış rakam: 1.234" in i["found"] and "benzer" in i["expected"]
+
+
+def test_dates_in_heading_and_extra_rows_do_not_hide_similarity(tmp_path):
+    wb = daily_workbook(heading=lambda n, name: datetime(2001, n + 1, 1))
+    wb["Apr"]["H4"], wb["Apr"]["H5"] = "note", "=B4*2"
+    wb["Feb"]["C12"] = 9.5
+    assert cells(analyze(wb, tmp_path)) == {("Feb", "C12")}
+
+
+def test_different_formula_is_found_from_similar_sheets(tmp_path):
+    wb = daily_workbook()
+    wb["Mar"]["C12"] = "=E10/B9"
+    x = analyze(wb, tmp_path)
+    assert cells(x) == {("Mar", "C12")}
+    assert "farklı formül" in issue(x, "Mar", "C12")["found"]
+
+
+def test_two_sheets_need_many_common_formulas(tmp_path):
+    big = daily_workbook(["v1", "v2"], products=12)
+    big["v2"]["C18"] = 7
+    assert cells(analyze(big, tmp_path)) == {("v2", "C18")}
+    big["v2"]["C18"] = "=E16/B15"           # iki sayfada hangisinin doğru olduğu bilinemez
+    assert cells(analyze(big, tmp_path)) == set()
+    small = daily_workbook(["v1", "v2"], products=4)
+    small["v2"]["C10"] = 7
+    assert cells(analyze(small, tmp_path)) == set()
+
+
+def test_compared_counts_only_what_similar_sheets_cover(tmp_path):
+    x = analyze(daily_workbook(), tmp_path)
+    assert x["compared"] == x["formulas"]
+    wb = daily_workbook()
+    wb["Feb"]["K30"] = "=B4*Data!A1"        # başka hiçbir sayfada karşılığı yok
+    y = analyze(wb, tmp_path)
+    assert (y["formulas"], y["compared"]) == (x["formulas"] + 1, x["compared"])
+
+
+def test_opening_balance_and_running_total_chain(tmp_path):
+    """Her ay öncekine bakar; ilk ayda devir elle yazılır, birikimli toplam da başka türlüdür."""
+    wb = daily_workbook()
+    for n, name in enumerate(MONTHS):
+        ws, prev = wb[name], MONTHS[n - 1]
+        ws["H4"] = 400 if n == 0 else f"={prev}!H6"
+        ws["H6"] = "=H4+E10"
+        ws["H8"] = "=F10" if n == 0 else f"=F10+{prev}!H8"
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_deliberate_differences_on_similar_sheets(tmp_path):
+    wb = daily_workbook()
+    ws = wb["Mar"]
+    for r in range(4, 8):                    # bir blok elle: bilinçli düzen
+        ws[f"F{r}"] = 50 + r
+    ws["C14"] = 0                            # boş yer tutucu
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_source_cell_on_similar_sheets_is_an_input(tmp_path):
+    wb = daily_workbook()
+    for n, name in enumerate(MONTHS):
+        wb[name]["H4"] = 32.5 if n == 0 else "=Jan!H4"
+    assert cells(analyze(wb, tmp_path)) == set()
+    wb["Apr"]["H4"] = 31
+    assert cells(analyze(wb, tmp_path)) == {("Apr", "H4")}
+
+
+def test_sheets_with_unrelated_formulas_are_not_siblings(tmp_path):
+    wb = daily_workbook(["Jan", "Feb", "Mar"])
+    ws = wb.create_sheet("Other")
+    for r in range(4, 16):
+        ws[f"E{r}"], ws[f"F{r}"] = r, f"=E{r}*2"
+    ws["B10"] = 3
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+# --------------------------------------------------------------------------- 3. formüle eklenmiş rakam
+
+def one_formula(text, tmp_path, fmt=None, before=None):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "S"
+    for r in range(1, 8):
+        ws[f"B{r}"], ws[f"C{r}"] = 40 + r, 900 + r
+    if before:
+        before(ws)
+    ws["F9"] = text
+    if fmt:
+        ws["F9"].number_format = fmt
+    return analyze(wb, tmp_path)
+
+
+@pytest.mark.parametrize("text, number", [
+    ("=-(B4+271)", "271"), ("=B4+271", "271"), ("=+B4-4563.25", "4.563,25"), ("=271+B4", "271"),
+    ("=30001000-C7", "30.001.000"), ("=SUM(B1:B7)+500", "500"), ("=SUM(B1:B7,500)", "500"),
+    ("=(B4+271)/1000", "271"), ("=(B4+271)*-1", "271"), ("=B4*C4+5000", "5.000"), ("=B4/12+271", "271"),
+    ("=S!B4+-20963", "20.963"), ("=B4+310-10717.1", "310"), ("=ROUND(B4/C4,2)+450", "450"),
+    ("=IF(B4>0,B4,0)+450", "450"),
+])
+def test_number_added_to_a_formula_is_reported(tmp_path, text, number):
+    x = one_formula(text, tmp_path)
+    assert cells(x) == {("S", "F9")}
+    i = x["issues"][0]
+    assert "formülün içine elle eklenmiş rakam" in i["found"] and number in i["found"]
+    assert text.lstrip("=") in i["found"] and "ayrı bir hücre" in i["expected"]
+
+
+@pytest.mark.parametrize("text", [
+    "=4125+79", "=B4*12", "=B4/12", "=B4*1", "=B4/C4*100", "=B4*1.18", "=1-B4", "=B4+1", "=B4-1", "=B4*(1+C4)",
+    "=100-B4", "=24-B4", "=B4/C4*100-100", "=B4*9/5+32", "=(B4-32)*5/9", "=B4+0.05", "=B4+5%", "=C4+2000",
+    "=ROUND(B4,2)", "=VLOOKUP(B4,B1:C7,2,0)", "=IF(B4>271,B4,C4)", "=IF(B4>500,B4+300,C4)", '="No "&B4+271',
+    "=B4+271>C4", "=COUNT(B1:B7)+15", "=DATE(YEAR(B4),MONTH(B4)+1,15)", "=ROW(B4)+15", "=INDEX(B1:B7,B4-40)",
+    '=IF(B4="a+271",C4,B4)',
+])
+def test_ordinary_constants_are_not_reported(tmp_path, text):
+    assert cells(one_formula(text, tmp_path)) == set()
+
+
+def test_adding_days_to_a_date_is_not_reported(tmp_path):
+    assert cells(one_formula("=B4+45", tmp_path, fmt="dd.mm.yyyy")) == set()
+
+    def dated(ws):
+        ws["B4"] = date(2001, 3, 1)
+    assert cells(one_formula("=B4+45", tmp_path, before=dated)) == set()
+
+
+def test_constant_repeated_in_a_column_is_a_rule(tmp_path):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "S"
+    for r in (2, 3, 5, 8, 9):
+        ws[f"B{r}"], ws[f"C{r}"] = 100 * r, f"=B{r}+250"
+    ws["A12"], ws["A13"] = 100, "=A12+50"
+    ws["A14"], ws["A15"] = "=A13+50", "=A14+50"
+    assert cells(analyze(wb, tmp_path)) == set()
+    ws["C3"] = "=B3+275"
+    assert cells(analyze(wb, tmp_path)) == {("S", "C3")}
+
+
+def test_one_cell_gives_one_warning(tmp_path):
+    """Hem benzer sayfalardan farklı hem rakam eklenmiş: tek ve daha açık uyarı."""
+    wb = daily_workbook()
+    wb["Mar"]["C12"] = "=E10/B10+450"
+    x = analyze(wb, tmp_path)
+    assert [(i["sheet"], i["cell"]) for i in x["issues"]] == [("Mar", "C12")]
+    assert "elle eklenmiş rakam: 450" in x["issues"][0]["found"]
+
+
+def test_last_row_of_a_shorter_table_is_not_an_error(tmp_path):
+    """Ödeme tablosu bir sayfada daha kısa: son satırın formülü bilerek farklıdır."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    for name, last in (("Loan A", 30), ("Loan B", 27), ("Loan C", 30)):
+        ws = wb.create_sheet(name)
+        ws["A2"], ws["B2"], ws["C2"] = "Open", "Interest", "Paid"
+        for r in range(3, last + 1):
+            ws[f"A{r}"] = 5000 if r == 3 else f"=A{r - 1}+B{r - 1}-C{r - 1}"
+            ws[f"B{r}"], ws[f"C{r}"] = f"=A{r}*0.01", f"=B{r}" if r < last else f"=B{r}+A{r}"
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_two_versions_and_the_neighbour_together_show_the_wrong_formula(tmp_path):
+    """Tek benzer sayfa yetmez; kendi sayfasındaki komşusu da aynı şeyi söylüyorsa hangisinin yanlış olduğu bellidir."""
+    wb = daily_workbook(["v1", "v2"], products=12)
+    wb["v2"]["E4"] = "=B4+C4-D5"
+    x = analyze(wb, tmp_path)
+    assert cells(x) == {("v2", "E4")} and "farklı formül" in issue(x, "v2", "E4")["found"]
+
+
+def test_two_versions_that_differ_in_a_block(tmp_path):
+    """İkinci sürümde bir bölüm değişmiş olsa da kalan formüller tanıklık eder."""
+    wb = daily_workbook(["v1", "v2"], products=12)
+    for r in range(5, 11):
+        wb["v2"][f"F{r}"] = f"=E{r}*2"
+    assert cells(analyze(wb, tmp_path)) == set()
+    wb["v2"]["C18"] = 7
+    assert cells(analyze(wb, tmp_path)) == {("v2", "C18")}
+
+
+def test_zero_placeholder_on_another_sheet_does_not_vote(tmp_path):
+    wb = daily_workbook()
+    wb["Jan"]["C14"], wb["Apr"]["C14"] = 0, 77
+    assert cells(analyze(wb, tmp_path)) == {("Apr", "C14")}
+
+
+def test_block_that_is_filled_by_hand_on_one_sheet(tmp_path):
+    """Kardeşlerde formül olan blok bu sayfada boş, birkaç yerine rakam girilmiş: o blok burada girdi alanıdır."""
+    wb = daily_workbook(products=14)
+    for name in MONTHS:
+        for r in range(30, 34):
+            for c in "HIJK":
+                wb[name][f"{c}{r}"] = f"={c}{r + 10}*2"
+                wb[name][f"{c}{r + 10}"] = r
+    for r in range(30, 34):
+        for c in "HIJK":
+            wb["Mar"][f"{c}{r}"] = 300 + r if (c, r) in {("H", 31), ("J", 31), ("I", 33)} else None
+    assert cells(analyze(wb, tmp_path)) == set()
+    wb["Feb"]["I31"] = 5
+    assert cells(analyze(wb, tmp_path)) == {("Feb", "I31")}
+
+
+def test_single_witness_is_not_enough_when_other_sheets_have_numbers(tmp_path):
+    wb = daily_workbook(products=16)
+    for name in MONTHS:
+        wb[name]["H4"] = 0
+    wb["Jan"]["H4"], wb["Feb"]["H4"] = "=E4+E5", 88
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_prior_month_value_typed_on_the_first_sheet(tmp_path):
+    """Şubat Ocak'a, Mart Şubat'a bakar; ilk ayın önceki ay değeri elle yazılır. Hücre hiçbir şeyin kaynağı değildir."""
+    wb = daily_workbook()
+    for n, name in enumerate(MONTHS):
+        wb[name]["H4"] = 380 if n == 0 else f"={MONTHS[n - 1]}!E10"
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_part_of_a_row_filled_by_hand_with_zeros_elsewhere(tmp_path):
+    """Yan yana rakamların bir kısmında öbür sayfalar anlaşmasa da parça bilerek elle doldurulmuştur."""
+    wb = daily_workbook(products=14)
+    for n, name in enumerate(MONTHS):
+        for i, c in enumerate("HIJKLM"):
+            wb[name][f"{c}30"] = f"={c}31*2"
+            wb[name][f"{c}31"] = i
+    for c in "IJKL":
+        wb["Mar"][f"{c}30"] = 700
+    wb["Jan"]["J30"], wb["Feb"]["J30"], wb["Jan"]["K30"], wb["Feb"]["K30"] = 1, 1, 1, 1
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_sheets_that_share_only_a_part_are_not_siblings(tmp_path):
+    wb = daily_workbook(["Jan", "Feb", "Mar"], products=16)
+    ws = wb.create_sheet("Other")
+    for r in range(4, 16):                   # E sütunu aynı, gerisi başka bir sayfa
+        ws[f"B{r}"], ws[f"C{r}"], ws[f"D{r}"], ws[f"E{r}"] = r, 2, 1, f"=B{r}+C{r}-D{r}"
+    ws["B20"], ws["E20"], ws["C22"] = 7, 8, 5
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_lists_of_links_are_not_siblings(tmp_path):
+    """Her hücresi =Veri!A7 olan iki sayfanın biçimi zorunlu olarak aynıdır; bu benzerlik kanıtı değildir."""
+    wb = Workbook()
+    wb.active.title = "Veri"
+    for r in range(1, 200):
+        wb.active.cell(r, 1, r)
+    for n in range(4):
+        ws = wb.create_sheet(f"Liste {n}")
+        for r in range(2, 30, 2):
+            ws[f"B{r}"] = f"=Veri!A{(r * 7 + n * 31) % 190 + 1}"
+    wb["Liste 2"]["B14"] = 55
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_formula_without_cells_is_an_input_on_similar_sheets(tmp_path):
+    wb = daily_workbook()
+    for name in MONTHS:
+        wb[name]["H4"] = "=4125+79"
+    wb["Mar"]["H4"] = 4300
+    assert cells(analyze(wb, tmp_path)) == set()
+
+
+def test_total_typed_when_its_parts_are_unknown_on_that_sheet(tmp_path):
+    wb = daily_workbook()
+    for name in MONTHS:
+        ws = wb[name]
+        ws["H4"], ws["H5"], ws["H8"] = 3, 4, "=SUM(H4:H5)"
+    ws = wb["Apr"]
+    ws["H4"], ws["H5"], ws["H8"] = None, None, 950
+    assert cells(analyze(wb, tmp_path)) == set()

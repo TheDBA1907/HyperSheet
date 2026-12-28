@@ -15,12 +15,14 @@ import sys
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from datetime import date, time
 
 from openpyxl import load_workbook
 from openpyxl.formula.translate import Translator
+from openpyxl.styles.numbers import is_date_format
 from openpyxl.utils import column_index_from_string, get_column_letter
 
-from app.services import formula_scan
+from app.services import formula_scan, similar_sheets
 
 AYLAR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz",
          "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
@@ -532,6 +534,10 @@ def analyze(path):
             g = grids[n]
             cross = sum(1 for v in g.data.values() if _is_formula(v) and "!" in v)
             (totals.__setitem__(n, None) if cross >= 0.3 * len(g.data) else members.append(n))
+        if not members:                # hepsi başka sayfaları okuyor: özetlenecek üye yok, ayrı raporlardır
+            for n in names:
+                del totals[n]
+            continue
         gname = members[0]
         groups[gname] = members
         for n in names:
@@ -698,7 +704,10 @@ def analyze(path):
                               f"{t} · {cnt} hücre"))
 
     _check_siblings(grids, groups, totals, sheet_cells, d, precedents, issues, checked)
-    compared = _add_scan_results(scans, sheet_cells, set(grids), {*member_of, *totals}, checked, rules, issues)
+    similar, covered = similar_sheets.compare(scans, sheet_cells)
+    compared = _add_scan_results(scans, sheet_cells, set(grids), {*member_of, *totals}, checked | covered, rules, issues)
+    _add_added_numbers(wb, scans, sheet_cells, issues)
+    _add_similar(similar, sheet_cells, precedents, issues)
 
     return {
         "unmapped": unmapped, "compared": compared,
@@ -749,6 +758,43 @@ def _add_scan_results(scans, sheet_cells, grid_names, in_group, checked, rules, 
             rules.append(Rule(label, _readable(formula_scan.formula_text(sheet_cells[name][(r, c)]), r, c, labels)[:200],
                               len(ps), f"{name} · {len(rows)} satır × {len(cols)} sütun"))
     return compared
+
+
+def _add_added_numbers(wb, scans, sheet_cells, issues) -> None:
+    known = {(i.sheet, i.cell) for i in issues}
+    for name, s in scans.items():
+        ws, cells = wb[name], sheet_cells[name]
+
+        def is_date(p):
+            return isinstance(cells.get(p), (date, time)) or p in cells and is_date_format(ws.cell(*p).number_format)
+
+        labels = None
+        for (r, c), numbers in formula_scan.find_added_numbers(s, is_date):
+            cell = f"{get_column_letter(c)}{r}"
+            if (name, cell) in known:
+                continue
+            labels = labels or formula_scan.Labels(cells)
+            text = formula_scan.formula_text(cells[(r, c)]).lstrip("=")[:200]
+            issues.append(Issue(name, cell, labels.context(r, c) or name,
+                                f"formülün içine elle eklenmiş rakam: {' ve '.join(map(_number, numbers))} ({text})",
+                                "rakam ayrı bir hücrede dursun, formül o hücreye baksın"))
+
+
+def _add_similar(deviations, sheet_cells, precedents, issues) -> None:
+    known = {(i.sheet, i.cell) for i in issues}
+    for x in deviations:
+        r, c = x.cell
+        cell, cells = f"{get_column_letter(c)}{r}", sheet_cells[x.sheet]
+        text = formula_scan.formula_text(sheet_cells[x.peer][x.cell])
+        if ((x.sheet, cell) in known or not _has_inputs(text, r, c, cells)
+                or precedents.is_source(text, x.sheet, r, c, (text, x.peer, r, c))):
+            continue
+        labels = formula_scan.Labels(cells)
+        own = formula_scan.formula_text(cells[x.cell])
+        found = "farklı formül: " + own[:200] if own else f"elle yazılmış rakam: {_number(cells[x.cell])}"
+        issues.append(Issue(x.sheet, cell, labels.context(r, c) or x.sheet, found,
+                            f"{text.lstrip('=')[:200]} ({x.peer} sayfasındaki gibi; "
+                            f"{x.support} benzer sayfada bu hücre böyle)"))
 
 
 def _number(v) -> str:
