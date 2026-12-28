@@ -44,6 +44,7 @@ def test_cells_say_exactly_what_the_table_says():
     assert all(isinstance(v, str) for row in cells for v in row)
     assert workbench.table_from_cells(cells, formats) == [HEADERS, *ROWS]
     assert cells[1][:5] == [LONG, "00123", "120.001", "03.04.2026", "1234,56"]
+    assert formats["1,6"] == "text"         # =A1+1 in a CSV is a text, never a formula
     assert formats["1,2"] == "text" and formats["1,3"] == "date" and formats["1,4"] == "dec2"
 
 
@@ -53,6 +54,7 @@ def test_saved_file_equals_the_table(tmp_path):
     expected = [HEADERS, *[list(r) for r in ROWS]]
     expected[4][3] = "02.01.1850"       # Excel has no dates before 1900: kept as text
     assert excel_values(tmp_path / "t.xlsx") == expected
+    assert load_workbook(tmp_path / "t.xlsx")["T"]["G2"].data_type == "s"       # not "f" (formula)
 
 
 def test_more_than_5000_rows_and_200_columns(tmp_path):

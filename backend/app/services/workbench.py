@@ -184,7 +184,7 @@ def _typed(value) -> tuple[str, str | None]:
             text += f" {value.hour:02}:{value.minute:02}" + (f":{value.second:02}" if value.second else "")
         return text, DATE
     try:
-        same = cell_value(value) == value and _exact(value, None) == value
+        same = not value.startswith("=") and cell_value(value) == value and _exact(value, None) == value
     except ValueError:
         same = False
     return value, None if same else TEXT
