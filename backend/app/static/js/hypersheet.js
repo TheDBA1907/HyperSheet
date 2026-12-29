@@ -114,11 +114,15 @@ function navigateToNextCell(params) {
     };
 }
 
+// While a cell is edited, AG Grid keeps asking from the cell given back here until it finds one
+// that can be edited: giving back the same read-only cell every time froze the page.
 function tabToNextCell(params) {
     const nextCell = params.nextCellPosition;
 
     if (!nextCell) {
-        return params.previousCellPosition;
+        // the edge of the table: stay in the cell that was being edited
+        return (params.editing && params.api.getFocusedCell()) ||
+            params.previousCellPosition;
     }
 
     if (nextCell.column.getColId() === "rowNumber") {
@@ -129,6 +133,15 @@ function tabToNextCell(params) {
 
         if (!firstDataColumn) {
             return params.previousCellPosition;
+        }
+
+        if (
+            params.editing &&
+            !firstDataColumn.isCellEditable(
+                params.api.getDisplayedRowAtIndex(nextCell.rowIndex)
+            )
+        ) {
+            return nextCell; // a row label: go on looking past the row number
         }
 
         return {

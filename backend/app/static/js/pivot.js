@@ -904,13 +904,21 @@ function hsRenderMeasureList() {
     }));
 }
 
-async function hsReloadModel() {
+async function hsReloadModel(onlyNumbers = false) {
     // Reload dimensions/formulas but keep the user's layout
+    const before = hsLayoutKey();
     const model = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/model`);
     hsState.model = model;
     hsState.layout = hsSanitizeLayout(hsState.layout, model) || hsDefaultLayout(model);
     hsScheduleLayoutSave();
     hsRenderPanels();
+    if (onlyNumbers && hsLayoutKey() === before) {
+        // Same rows and columns: drawing the table again would throw away a number that is being
+        // typed. The refresh waits until the edit ends.
+        hsRefresh.needed = true;
+        hsRefreshSoon();
+        return;
+    }
     await hsRunPivot();
 }
 
@@ -918,6 +926,7 @@ async function hsSaveFormula(dim, name, expression, previousName) {
     if (previousName && previousName.toLowerCase() !== name.toLowerCase()) {
         throw new Error("Renaming a formula is not supported yet; delete it and create a new one.");
     }
+    const wasFormula = hsFormulaText(dim, name) !== null;
     await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/formulas`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -927,8 +936,10 @@ async function hsSaveFormula(dim, name, expression, previousName) {
     const filtered = hsState.layout.filters[dim];
     if (filtered && !filtered.some(m => m.toLowerCase() === name.toLowerCase())) {
         filtered.push(name);
+        await hsReloadModel();
+    } else {
+        await hsReloadModel(wasFormula);
     }
-    await hsReloadModel();
     hsShowMessage(`Formula saved: ${name} = ${hsFormulaText(dim, name) ?? expression}`, false);
 }
 
@@ -1118,10 +1129,15 @@ async function hsRunPivot() {
     }
 }
 
+function hsLayoutKey() {
+    const l = hsState.layout;
+    return JSON.stringify([l.rows, l.columns, l.filters]);
+}
+
 // The pivot for the current layout; null when the answer is no longer wanted
 async function hsFetchPivot(requestId) {
     const l = hsState.layout;
-    const layoutKey = JSON.stringify([l.rows, l.columns, l.filters]);
+    const layoutKey = hsLayoutKey();
     const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/pivot`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
