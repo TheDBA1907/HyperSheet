@@ -2377,3 +2377,12 @@ body {
 .rightbar.has-report > :not(.untangle-report) {
     display: none;      /* Measures belong to a workbook; the report takes their place */
 }
+
+/* version, next to the logo */
+.app-version {
+    font-size: 11px;
+    white-space: nowrap;
+    opacity: 0.75;
+}
+
+:root[data-theme="mor"] .app-version { color: #ffffff; }

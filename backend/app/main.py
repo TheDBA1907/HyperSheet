@@ -12,6 +12,7 @@ from fastapi.encoders import jsonable_encoder
 from app.api.v1.system import router as system_router
 from app.api.v1.market import router as market_router
 from app import access
+from app.version import LABEL
 
 
 app = FastAPI(title="HyperSheet")
@@ -44,6 +45,7 @@ def asset(path: str) -> str:
 
 
 templates.env.globals["asset"] = asset
+templates.env.globals["app_version"] = LABEL
 
 # API routers. User data never comes to the server (kararlar/veri-kullanicida-kalir.md):
 # the workbook / import / export endpoints (app/local_app.py) run only in the user's browser.
