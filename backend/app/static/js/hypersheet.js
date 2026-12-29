@@ -316,6 +316,33 @@ function escapeHtml(value) {
         .replaceAll('"', "&quot;")
         .replaceAll("'", "&#039;");
 }
+// Is there a cell that can be edited after (backwards: before) this one, in Tab order?
+function hasEditableCellAfter(cell, backwards) {
+    if (!cell) {
+        return true; // not known: leave Tab to the grid
+    }
+
+    const columns = gridApi.getAllDisplayedColumns();
+    const step = backwards ? -1 : 1;
+    let columnIndex = columns.indexOf(cell.column) + step;
+
+    for (
+        let row = cell.rowIndex;
+        row >= 0 && row < gridApi.getDisplayedRowCount();
+        row += step
+    ) {
+        const node = gridApi.getDisplayedRowAtIndex(row);
+        for (; columnIndex >= 0 && columnIndex < columns.length; columnIndex += step) {
+            if (columns[columnIndex].isCellEditable(node)) {
+                return true;
+            }
+        }
+        columnIndex = backwards ? columns.length - 1 : 0;
+    }
+
+    return false;
+}
+
 function handleGridNavigationKey(event) {
     if (!gridApi) {
         return;
@@ -330,6 +357,26 @@ function handleGridNavigationKey(event) {
         gridApi.stopEditing(true);
         if (cell) {
             gridApi.setFocusedCell(cell.rowIndex, cell.column.getColId());
+        }
+        return;
+    }
+
+    if (
+        event.key === "Tab" &&
+        window.hsPivotMode &&
+        gridApi.getEditingCells().length > 0 &&
+        !hasEditableCellAfter(gridApi.getFocusedCell(), event.shiftKey)
+    ) {
+        // The last (or first) number of the table: save it and move on as Tab does when nothing is
+        // edited. Opening the same cell again would let the next digit replace the saved number.
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        gridApi.stopEditing();
+        if (event.shiftKey) {
+            gridApi.tabToPreviousCell();
+        } else {
+            gridApi.tabToNextCell();
         }
         return;
     }

@@ -73,26 +73,72 @@ def test_tab_elsewhere_is_unchanged():
         "1:col_1", "2:col_2", "2:col_1", "1:col_1"]
 
 
-def save_formula(name, filters="{}"):
+KEYS = GRID % ('["rowNumber", "r0", "c0", "c1", "c2"]', '(id, row) => row > 0 && (id === "c0" || id === "c1")') + """
+let log = [], cell;
+const window = { hsPivotMode: true }, event = shiftKey => ({ key: "Tab", shiftKey,
+    preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+const gridApi = { getEditingCells: () => [cell], getFocusedCell: () => cell, getAllDisplayedColumns: () => columns,
+    getDisplayedRowCount: () => rows, getDisplayedRowAtIndex: r => ({ row: r }), stopEditing: c => log.push(c ? "cancel" : "save"),
+    tabToNextCell: () => log.push("next"), tabToPreviousCell: () => log.push("previous") };
+const press = (row, id, back) => { log = []; cell = { rowIndex: row, column: columns[names.indexOf(id)] };
+    handleGridNavigationKey(event(back)); return log.join(" "); };
+"""
+
+
+def test_tab_on_the_last_number_saves_and_leaves_the_cell():
+    """Uçta aynı hücre yeniden açılırsa sonraki rakam kaydedilenin yerine geçer."""
+    code = "".join(function("hypersheet.js", n) for n in ("tabToNextCell", "hasEditableCellAfter", "handleGridNavigationKey"))
+    calls = 'press(2, "c1", false), press(1, "c0", true), press(2, "c0", false), press(1, "c1", false), press(2, "c0", true)'
+    assert run(code + KEYS + f"console.log(JSON.stringify([{calls}]));") == ["save next", "save previous", "", "", ""]
+
+
+def pivot_js(*names):
+    return "".join(function("pivot.js", n) for n in names)
+
+
+def after_formula(call, typing):
+    """hsSaveFormula / hsDeleteFormula sonrası: çizim isteği ve mesaj."""
     code = """
 let log = [];
-const HS_API = "", hsRefresh = { needed: false };
-const hsState = { file: "T", model: { formulas: { M: { V: "A - B" } } },
-                  layout: { rows: ["R"], columns: ["M"], filterDims: [], filters: %s } };
+const HS_API = "", hsRefresh = { needed: false, whileTyping: false };
+const hsState = { file: "T", lastResult: {}, model: { formulas: { M: { V: "A - B" } } },
+                  layout: { rows: ["R"], columns: [], filterDims: ["M"], filters: { M: ["A"] } } };
 const hsFetchJson = async url => url.endsWith("/model") ? { formulas: { M: { V: "A - B", W: "A" } } } : {};
-const hsSanitizeLayout = l => ({ filters: l.filters, filterDims: [], columns: l.columns, rows: l.rows });
-const hsDefaultLayout = () => null, hsScheduleLayoutSave = () => {}, hsRenderPanels = () => {}, hsShowMessage = () => {};
-const hsRunPivot = async () => log.push("redraw"), hsRefreshSoon = () => log.push("refresh " + hsRefresh.needed);
-""" % filters
-    code += "".join(function("pivot.js", n) for n in ("hsLayoutKey", "hsFormulaText", "hsReloadModel", "hsSaveFormula"))
-    return run(code + f'hsSaveFormula("M", "{name}", "A").then(() => console.log(JSON.stringify(log)));')
+const hsSanitizeLayout = l => l, hsDefaultLayout = () => null, hsScheduleLayoutSave = () => {}, hsRenderPanels = () => {};
+const hsCloneLayout = l => JSON.parse(JSON.stringify(l)), hsShowMessage = text => log.push(text);
+const hsRunPivot = async () => log.push("redraw"), hsIsTyping = () => %s;
+const hsRefreshSoon = () => log.push(`refresh ${hsRefresh.needed} ${hsRefresh.whileTyping}`);
+""" % json.dumps(typing)
+    code += pivot_js("hsFormulaText", "hsReloadModel", "hsSaveFormula", "hsColumnsWaitText", "hsDeleteFormula")
+    return run(code + call + ".then(() => console.log(JSON.stringify([...log, hsState.lastResult.filters || null])));")
 
 
-def test_changed_formula_waits_for_an_open_edit():
-    """Tablo baştan çizilirse yazılmakta olan rakam kaybolur; yenileme düzenleme bitene kadar bekler."""
-    assert save_formula("V") == ["refresh true"]
+def test_formula_change_never_draws_over_an_open_edit():
+    wait = " · the table follows when you finish typing"
+    assert after_formula('hsSaveFormula("M", "W", "A")', True)[:2] == ["refresh true true", "Formula saved: W = A" + wait]
+    assert after_formula('hsSaveFormula("M", "W", "A")', False)[1] == "Formula saved: W = A"
+    assert after_formula('hsSaveFormula("M", "V", "A - B")', True)[1] == "Formula saved: V = A - B"
+    assert after_formula('hsDeleteFormula("M", "V")', True)[:2] == ["refresh true true", "Formula deleted: V" + wait]
+    # the number being typed still belongs to the one measure that was picked in Filters
+    assert after_formula('hsSaveFormula("M", "W", "A")', True)[2] == {"M": ["A"]}
 
 
-def test_new_or_newly_shown_formula_still_draws_its_column():
-    assert save_formula("W") == ["redraw"]
-    assert save_formula("V", '{ M: ["A"] }') == ["redraw"]
+def test_only_the_same_table_is_renewed_while_typing():
+    code = """
+const table = (columns, key) => ({ row_headers: [["x"]], column_headers: columns, values: [columns.map(() => 1)], layoutKey: key });
+const hsState = { lastResult: table([["A"]], "k") }, hsGroupedResult = r => r, hsIsTyping = () => true;
+const gridApi = { forEachNode() {}, refreshCells() {} }, hsWidenClippedColumns = () => {}, hsUpdateFormulaBar = () => {};
+"""
+    calls = 'table([["A"]], "k"), table([["A"], ["W"]], "k"), table([["A"]], "k2")'
+    assert run(code + pivot_js("hsUpdatePivotGrid")
+               + f"console.log(JSON.stringify([{calls}].map(hsUpdatePivotGrid)));") == [True, False, False]
+
+
+def test_deleted_formula_column_goes_but_emptied_row_stays():
+    code = """
+const hsState = { layout: { rows: ["R"], columns: ["M"] }, model: { dimensions: [{ name: "R", members: ["x", "y"] }, { name: "M", members: ["A"] }] } };
+const before = { layoutKey: "k", row_headers: [["x"], ["y"]], column_headers: [["A"], ["V"]] };
+const now = { layoutKey: "k", row_headers: [["y"]], column_headers: [["A"]], values: [[5]] };
+"""
+    out = run(code + pivot_js("hsKeepEmptied") + "console.log(JSON.stringify(hsKeepEmptied(now, before)));")
+    assert (out["row_headers"], out["column_headers"], out["values"]) == ([["x"], ["y"]], [["A"]], [[None], [5]])
