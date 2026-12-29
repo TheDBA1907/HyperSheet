@@ -30,8 +30,9 @@ document.addEventListener("DOMContentLoaded", function () {
     if (typeof gridApi !== "undefined" && gridApi) {
         gridApi.addEventListener("cellValueChanged", hsOnCellValueChanged);
         gridApi.addEventListener("cellValueChanged", () => hsUpdateFormulaBar());
-        gridApi.addEventListener("cellFocused", () => hsUpdateFormulaBar());
-        gridApi.addEventListener("rowDataUpdated", () => hsUpdateFormulaBar());
+        gridApi.addEventListener("cellFocused", () => hsUpdateFormulaBar(true));
+        gridApi.addEventListener("rowDataUpdated", () => hsUpdateFormulaBar(true));
+        gridApi.addEventListener("cellEditingStopped", hsRefreshSoon);
     }
     hsSetupFormulaBar();
     hsSetupContextMenuClipboard();
@@ -1090,16 +1091,12 @@ async function hsRunPivot() {
     if (!hsState.file) {
         return;
     }
-    const l = hsState.layout;
     const requestId = ++hsPivotRequestId;
     const started = performance.now();
+    hsRefresh.loading += 1;
     try {
-        const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/pivot`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ rows: l.rows, columns: l.columns, filters: l.filters }),
-        });
-        if (requestId !== hsPivotRequestId) {
+        const result = await hsFetchPivot(requestId);
+        if (!result) {
             return; // a newer request is on its way
         }
         hsRenderPivotGrid(result);
@@ -1115,7 +1112,110 @@ async function hsRunPivot() {
         if (requestId === hsPivotRequestId) {
             hsShowMessage(error.message, true);
         }
+    } finally {
+        hsRefresh.loading -= 1;
+        hsRefreshSoon();
     }
+}
+
+// The pivot for the current layout; null when the answer is no longer wanted
+async function hsFetchPivot(requestId) {
+    const l = hsState.layout;
+    const layoutKey = JSON.stringify([l.rows, l.columns, l.filters]);
+    const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/pivot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows: l.rows, columns: l.columns, filters: l.filters }),
+    });
+    result.layoutKey = layoutKey;
+    return requestId === hsPivotRequestId ? result : null;
+}
+
+// After a write the formulas and subtotals are asked again, without disturbing the user:
+// - one refresh for many writes, only when every write has been answered (an earlier
+//   answer would bring the old value back);
+// - never while a cell or the formula bar is being edited: it waits until the edit ends;
+// - a row or column that lost its last number stays, empty, so a new number can be typed there.
+const hsRefresh = { needed: false, writes: 0, loading: 0, timer: null };
+let hsBarEdited = false; // the formula bar holds text that is not applied yet, focused or not
+
+function hsRefreshMustWait() {
+    return hsRefresh.writes > 0 || hsRefresh.loading > 0 || gridApi.getEditingCells().length > 0
+        || hsBarEdited || document.activeElement === document.querySelector("#formulaInput");
+}
+
+function hsRefreshSoon() {
+    clearTimeout(hsRefresh.timer);
+    hsRefresh.timer = setTimeout(hsRefreshNow, 0);
+}
+
+async function hsRefreshNow() {
+    if (!hsRefresh.needed || !hsState.file || hsRefreshMustWait()) {
+        return; // the end of the write / edit / request calls hsRefreshSoon again
+    }
+    hsRefresh.needed = false;
+    const file = hsState.file;
+    const requestId = ++hsPivotRequestId;
+    try {
+        const result = await hsFetchPivot(requestId);
+        if (!result) {
+            return;
+        }
+        if (hsRefreshMustWait()) {
+            hsRefresh.needed = true;
+            return;
+        }
+        hsUpdatePivotGrid(hsKeepEmptied(result, hsState.rawResult));
+    } catch (error) {
+        if (requestId === hsPivotRequestId && hsState.file !== file) {
+            hsRefresh.needed = true; // Save gave the workbook another name meanwhile: ask again
+            hsRefreshSoon();
+            return;
+        }
+        // "Not saved: ..." is more important than this
+        if (requestId === hsPivotRequestId && !document.querySelector("#hsMessage").classList.contains("error")) {
+            hsShowMessage(`Formulas and totals may be out of date: ${error.message}`, true);
+        }
+    }
+}
+
+// The server leaves out rows / columns without any number. Those on screen keep their place, empty,
+// until the layout, the filters or the workbook change (hsRunPivot draws only what the server sends).
+function hsKeepEmptied(result, before) {
+    if (!before || before.layoutKey !== result.layoutKey) {
+        return result;
+    }
+    const merge = (old, now) => { // both are in the same order; at: place in `now`, -1 = emptied
+        const place = new Map(now.map((h, i) => [JSON.stringify(h), i]));
+        const out = [];
+        let next = 0;
+        const addUpTo = end => { while (next < end) out.push({ header: now[next], at: next++ }); };
+        old.forEach(header => {
+            const at = place.get(JSON.stringify(header));
+            if (at === undefined) out.push({ header, at: -1 });
+            else addUpTo(at + 1);
+        });
+        addUpTo(now.length);
+        return out;
+    };
+    const rows = merge(before.row_headers, result.row_headers);
+    const columns = merge(before.column_headers, result.column_headers);
+    const line = values => columns.map(c => (values && c.at >= 0 ? values[c.at] : null));
+    return {
+        ...result,
+        row_headers: rows.map(r => r.header),
+        column_headers: columns.map(c => c.header),
+        values: rows.map(r => line(result.values[r.at])),
+        row_subtotals: result.row_subtotals && result.row_subtotals.map(level => ({
+            ...level, values: level.values.map(line),
+        })),
+    };
+}
+
+function hsWriteFinished() {
+    hsRefresh.writes -= 1;
+    hsRefresh.needed = true;
+    hsRefreshSoon();
 }
 
 function hsSummedDimensions() {
@@ -1156,6 +1256,9 @@ function hsFormatValue(params) {
     const v = params.value;
     if (v === null || v === undefined || v === "") {
         return ""; // no data (not zero)
+    }
+    if (typeof v === "string") {
+        return v; // as typed, until the server answers with the number ("1.500" is not 1,5)
     }
     if (params.node && params.node.rowIndex != null && params.colDef && window.hsFormatCode) {
         const code = hsNumberFormatOf(params.node.rowIndex, params.colDef.field);
@@ -1250,12 +1353,14 @@ function hsToggleGroup(r) {
     } else {
         hsGroups.open.add(key);
     }
+    gridApi.stopEditing(); // the redraw would throw away a half-typed value
     hsRenderPivotGrid(hsState.rawResult);
 }
 
 function hsExpandAllGroups(open) {
     const raw = hsState.rawResult;
     if (!raw || !raw.row_subtotals) return;
+    gridApi.stopEditing();
     hsGroups.open = new Set();
     if (open) {
         raw.row_headers.forEach(h => {
@@ -1347,7 +1452,7 @@ function hsRenderPivotGrid(rawResult) {
 
     const grouped = !!result.sub;
     const rowData = result.row_headers.map((headers, r) => {
-        const row = { _r: r };
+        const row = { _r: r, _result: result };
         const sub = grouped ? result.sub[r] : 0;
         if (sub) row._sub = sub;
         headers.forEach((label, i) => {
@@ -1374,20 +1479,88 @@ function hsRenderPivotGrid(rawResult) {
     setTimeout(() => gridApi.autoSizeAllColumns(), 0);
 }
 
+// New numbers for the table on screen. Same rows and columns: only the numbers change, so
+// scroll, focus and selection stay as they are. Otherwise (a new row came in, ...) the
+// table is drawn again and focus / selection follow their own row, never the row that took its place.
+function hsUpdatePivotGrid(rawResult) {
+    const before = hsState.lastResult;
+    const result = hsGroupedResult(rawResult);
+    const shape = r => JSON.stringify([r.row_headers, r.column_headers, r.sub]);
+    if (shape(before) === shape(result)) {
+        hsState.rawResult = rawResult;
+        hsState.lastResult = result;
+        gridApi.forEachNode(node => {
+            node.data._result = result;
+            result.values[node.data._r].forEach((v, c) => { node.data[`c${c}`] = v; });
+        });
+        gridApi.refreshCells();
+        hsWidenClippedColumns();
+        hsUpdateFormulaBar();
+        return;
+    }
+
+    const rowKey = (r, i) => JSON.stringify([r.row_headers[i], r.sub ? r.sub[i] : 0]);
+    const newRows = new Map(result.row_headers.map((_, i) => [rowKey(result, i), i]));
+    const newColumns = new Map(result.column_headers.map((h, i) => [JSON.stringify(h), `c${i}`]));
+    const moved = (rowIndex, colId) => {
+        const row = newRows.get(rowKey(before, rowIndex));
+        const header = /^c\d+$/.test(colId) ? before.column_headers[Number(colId.slice(1))] : null;
+        const column = header ? newColumns.get(JSON.stringify(header)) : colId;
+        return row === undefined || !column ? null : { rowIndex: row, columnId: column };
+    };
+    const focused = gridApi.getFocusedCell();
+    const focus = focused && moved(focused.rowIndex, focused.column.getColId());
+    const start = selectionStartCell && moved(selectionStartCell.rowIndex, selectionStartCell.columnId);
+    const end = selectionEndCell && moved(selectionEndCell.rowIndex, selectionEndCell.columnId);
+    selectionStartCell = start && end ? start : null;
+    selectionEndCell = start && end ? end : null;
+    const active = document.activeElement;
+    const inGrid = active && active.closest("#hypersheet-grid");
+    // Let go of the old cell before drawing: otherwise AG Grid gives the browser's focus back to
+    // the cell at the same place, and the next key would change another row
+    gridApi.clearFocusedCell();
+    if (inGrid) active.blur();
+
+    gridApi.setGridOption("suppressScrollOnNewData", true);
+    hsRenderPivotGrid(rawResult);
+    gridApi.setGridOption("suppressScrollOnNewData", false);
+    if (focus) {
+        gridApi.setFocusedCell(focus.rowIndex, focus.columnId);
+        if (active && active !== document.body && !inGrid) active.focus(); // a dialog, a search box ...
+    }
+    hsUpdateFormulaBar();
+}
+
+// A new number may be longer than its column. Only those columns grow: widths set by hand stay.
+function hsWidenClippedColumns() {
+    const clipped = new Set();
+    const text = document.createRange(); // scrollWidth misses right-aligned text: it spills to the left
+    document.querySelectorAll('#hypersheet-grid .ag-cell[col-id^="c"]').forEach(cell => {
+        text.selectNodeContents(cell);
+        if (text.getBoundingClientRect().width > cell.clientWidth) clipped.add(cell.getAttribute("col-id"));
+    });
+    if (clipped.size) gridApi.autoSizeColumns([...clipped]);
+}
+
 // ---------------------------------------------------------------------------
 // Data entry (write-back)
 // ---------------------------------------------------------------------------
 
+// Closing / opening a group draws from the last result, so a written value goes there too
+function hsKeepInResult(node, field, value) {
+    node.data._result.values[node.data._r][Number(field.slice(1))] = value;
+}
+
 function hsSetCellSilently(node, field, value) {
     // Update the grid without firing cellValueChanged (which would write again)
     node.data[field] = value;
+    hsKeepInResult(node, field, value);
     gridApi.refreshCells({ rowNodes: [node], columns: [field], force: true });
 }
 
-function hsCellCoords(rowIndex, field) {
+function hsCellCoords(rowIndex, field, result = hsState.lastResult) {
     // Full coordinates of a pivot cell: row headers + column headers + single-item filters
     const l = hsState.layout;
-    const result = hsState.lastResult;
     const coords = {};
     const rowHeaders = result.row_headers[rowIndex] || [];
     l.rows.forEach((dim, i) => { coords[dim] = rowHeaders[i]; });
@@ -1402,20 +1575,40 @@ function hsCellCoords(rowIndex, field) {
     return coords;
 }
 
+const hsLastWrite = new Map(); // cell -> number of its latest write
+let hsWriteCount = 0;
+
 async function hsWriteCell(node, field, rawValue, oldValue) {
-    const coords = hsCellCoords(node.data._r, field);
+    // AG Grid reports an edit a moment later; if the table was redrawn meanwhile, row 5 may be
+    // another row now. The row's own result says which cell was really edited.
+    const coords = hsCellCoords(node.data._r, field, node.data._result);
+    const cell = JSON.stringify([hsState.file, coords]);
+    const writeId = ++hsWriteCount;
+    hsLastWrite.set(cell, writeId);
+    const isLatest = () => hsLastWrite.get(cell) === writeId;
+    hsKeepInResult(node, field, rawValue);
+    hsRefresh.writes += 1;
     try {
         const body = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/cells`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ cells: [{ coords, value: rawValue === undefined ? null : rawValue }] }),
         });
-        hsSetCellSilently(node, field, body.values[0]);
+        if (isLatest()) { // a late answer must not cover a newer value
+            hsSetCellSilently(node, field, body.values[0]);
+        }
         const where = Object.values(coords).join(" / ");
         hsShowMessage(body.values[0] === null ? `Cleared: ${where}` : `Saved: ${where}`, false);
     } catch (error) {
-        hsSetCellSilently(node, field, oldValue);
+        if (isLatest()) {
+            hsSetCellSilently(node, field, oldValue);
+        }
         hsShowMessage(`Not saved: ${error.message}`, true);
+    } finally {
+        if (isLatest()) {
+            hsLastWrite.delete(cell);
+        }
+        hsWriteFinished();
     }
 }
 
@@ -1489,14 +1682,14 @@ window.hsPasteText = async function (text) {
         }
         return;
     }
+    gridApi.setFocusedCell(focused.rowIndex, focused.column.getColId());
+    hsRefresh.writes += 1;
     try {
         await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/cells`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ cells }),
         });
-        await hsRunPivot();
-        gridApi.setFocusedCell(focused.rowIndex, focused.column.getColId());
         let extra = skipped ? ` · ${skipped} values were outside the table and skipped` : "";
         if (formulaSkipped) {
             extra += ` · ${formulaSkipped} formula cells were left unchanged`;
@@ -1504,6 +1697,8 @@ window.hsPasteText = async function (text) {
         hsShowMessage(`Pasted ${cells.length} cells${extra}`, false);
     } catch (error) {
         hsShowMessage(`Nothing pasted: ${error.message}`, true);
+    } finally {
+        hsWriteFinished();
     }
 };
 
@@ -1579,11 +1774,17 @@ function hsFocusedInfo() {
     };
 }
 
-function hsUpdateFormulaBar() {
+// Text that is not applied yet is only replaced with discard = true (another cell was chosen,
+// applied, Esc, table redrawn), never by a write that ends meanwhile
+function hsUpdateFormulaBar(discard = false) {
     const address = document.querySelector("#cellAddress");
     const input = document.querySelector("#formulaInput");
-    if (!address || !input || document.activeElement === input) {
+    if (!address || !input || document.activeElement === input || (hsBarEdited && !discard)) {
         return;
+    }
+    if (hsBarEdited) {
+        hsBarEdited = false;
+        hsRefreshSoon();
     }
     const info = hsFocusedInfo();
     if (!info) {
@@ -1616,14 +1817,21 @@ function hsApplyFormulaBar() {
         hsSaveFormula(f.dim, f.member, input.value, f.member)
             .catch(error => hsShowMessage(`Formula not saved: ${error.message}`, true))
             .finally(() => {
-                gridApi.setFocusedCell(info.rowIndex, info.colId);
+                // the user may be somewhere else by now: do not pull the next keys back here
+                const now = gridApi.getFocusedCell();
+                const here = !now || (now.rowIndex === info.rowIndex && now.column.getColId() === info.colId);
+                const active = document.activeElement;
+                if (here && (active === document.body || active.closest("#hypersheet-grid"))) {
+                    gridApi.setFocusedCell(info.rowIndex, info.colId);
+                }
                 hsUpdateFormulaBar();
             });
+        gridApi.setFocusedCell(info.rowIndex, info.colId);
         return;
     }
     if (info.isPivotValue) {
         hsSetCellSilently(info.node, info.field, input.value);
-        hsWriteCell(info.node, info.field, input.value, oldValue).then(hsUpdateFormulaBar);
+        hsWriteCell(info.node, info.field, input.value, oldValue).then(() => hsUpdateFormulaBar());
     } else {
         info.node.setDataValue(info.colId, input.value);
     }
@@ -1641,20 +1849,25 @@ function hsSetupFormulaBar() {
             event.preventDefault();
             hsApplyFormulaBar();
             input.blur();
-            hsUpdateFormulaBar();
+            hsUpdateFormulaBar(true);
         } else if (event.key === "Escape") {
             event.preventDefault();
             input.blur();
-            hsUpdateFormulaBar();
+            hsUpdateFormulaBar(true);
             const info = hsFocusedInfo();
             if (info) {
                 gridApi.setFocusedCell(info.rowIndex, info.colId);
             }
         }
     });
+    input.addEventListener("input", () => { hsBarEdited = true; });
+    input.addEventListener("blur", hsRefreshSoon);
+    // the bar stays in edit mode while the button is held down (or let go outside it)
+    apply.addEventListener("mousedown", event => event.preventDefault());
     apply.addEventListener("click", () => {
         hsApplyFormulaBar();
-        hsUpdateFormulaBar();
+        input.blur();
+        hsUpdateFormulaBar(true);
     });
 }
 
@@ -2347,6 +2560,8 @@ async function hsSaveToDisk(asNew) {
                 name = await window.hsBackend.renameWorkbook(name, wanted);
                 hsDisk.dirty.delete(hsState.file);
                 delete hsDisk.handles[hsState.file];
+                // same workbook, new name: the open groups stay open
+                hsGroups.key = hsGroups.key.replace(hsState.file + HS_SEP, () => name + HS_SEP);
                 hsState.file = name;
                 await hsRefreshFileList(name);
                 if (typeof setPageTitle === "function") setPageTitle(name);
@@ -2717,6 +2932,7 @@ function hsSetView(view) {
 // Blank Excel-like sheet (Workbench, or Workbook with nothing open)
 function hsShowBlankGrid(rows, hint) {
     window.hsPivotMode = false;
+    hsPivotRequestId += 1; // a table still on its way must not cover this sheet
     hsState.file = null;
     hsState.model = null;
     hsState.lastResult = null;
@@ -3625,6 +3841,9 @@ async function hsOpenXray() {
             body: JSON.stringify({ upload_id: session.upload_id }),
         });
         body.innerHTML = hsRenderXray(x);
+        body.querySelectorAll(".xray-group").forEach(box => {
+            box.addEventListener("toggle", () => hsFillXrayGroup(box, x), { once: true });
+        });
         body.querySelectorAll(".xray-import").forEach(box => {
             const input = box.querySelector(".xray-coldim");
             box.querySelector(".xray-import-btn").addEventListener("click", () => hsCommitXray(box, false));
@@ -3695,6 +3914,29 @@ async function hsCommitXray(box, overwrite) {
     }
 }
 
+// A summarised group: its cells are drawn when it is first opened, 200 at a time, so thousands do not freeze the page
+function hsFillXrayGroup(box, x) {
+    const e = hsEscape;
+    const members = x.issue_groups[Number(box.dataset.group)].issues;
+    const list = box.querySelector("ul");
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "link-button";
+    let shown = 0;
+    const draw = () => {
+        const first = shown;
+        list.insertAdjacentHTML("beforeend", members.slice(shown, shown + 200).map(n => x.issues[n]).map(i =>
+            `<li tabindex="-1"><b>${e(i.cell)}</b> <span class="hint">(${e(i.context)})</span> ${e(i.found)}</li>`).join(""));
+        shown = Math.min(shown + 200, members.length);
+        more.textContent = `Show more (${(members.length - shown).toLocaleString("tr-TR")})`;
+        more.hidden = shown === members.length;
+        if (first && more.hidden) list.children[first].focus();      // the button is gone: keep the keyboard place
+    };
+    more.addEventListener("click", draw);
+    box.append(more);
+    draw();
+}
+
 function hsRenderXray(x) {
     const e = hsEscape;
     const list = items => items.map(e).join(", ");
@@ -3708,10 +3950,27 @@ function hsRenderXray(x) {
 
     parts.push("<h3>Kalıbı bozan hücreler</h3>");
     if (x.issues.length) {
-        parts.push(`<ul class="xray-issues">${x.issues.map(i =>
-            `<li><b>${e(i.sheet)}!${e(i.cell)}</b> <span class="hint">(${e(i.context)})</span><br>${e(i.found)}.<br><span class="hint">Beklenen: ${e(i.expected)}.</span></li>`).join("")}</ul>`);
+        // yan yana "elle eklenmiş rakam" uyarıları tek satır; hücreler açılınca çizilir (hsFillXrayGroup)
+        const groups = x.issue_groups || [];
+        const summary = new Map(groups.map((g, n) => [g.issues[0], n]));
+        const grouped = new Set(groups.flatMap(g => g.issues));
+        parts.push(`<ul class="xray-issues">${x.issues.map((i, n) => {
+            const g = groups[summary.get(n)];
+            if (g) {
+                return `<li><details class="xray-group" data-group="${summary.get(n)}"><summary><b>${e(g.sheet)}!${e(g.range)}</b>: ${e(g.title)}</summary><ul></ul></details><span class="hint">Beklenen: ${e(i.expected)}.</span></li>`;
+            }
+            return grouped.has(n) ? "" :
+                `<li><b>${e(i.sheet)}!${e(i.cell)}</b> <span class="hint">(${e(i.context)})</span><br>${e(i.found)}.<br><span class="hint">Beklenen: ${e(i.expected)}.</span></li>`;
+        }).join("")}</ul>`);
     } else {
-        parts.push('<p class="xray-good">Bulunamadı. Formüller tutarlı görünüyor.</p>');
+        parts.push(x.compared
+            ? '<p class="xray-good">Karşılaştırılabilen formüllerde kalıbı bozan hücre bulunamadı.</p>'
+            : '<p class="hint">Karşılaştırılabilecek formül yok; bu dosya için "hatasız" denemez.</p>');
+    }
+    if (x.formulas) {
+        const alone = x.formulas - x.compared;
+        parts.push(`<p class="hint">${x.formulas} formülün ${x.compared} tanesi benzerleriyle karşılaştırıldı.${
+            alone ? ` ${alone} formülün benzeri yok; bunları gözle kontrol edin.` : ""}</p>`);
     }
     parts.push("<h3>Bu dosya aslında ne?</h3>");
     for (const m of x.models) {
@@ -3740,6 +3999,9 @@ function hsRenderXray(x) {
         } else {
             parts.push(`<p><b>${e(m.name)}</b> bir rapor: elle girilmiş rakam yok, her şey ${list(m.sources)} sayfalarından hesaplanıyor.</p>`);
         }
+    }
+    if ((x.unmapped_sheets || []).length) {
+        parts.push(`<p class="hint">Tablo yapısı çıkarılamayan sayfalar (formülleri yine de incelendi): ${list(x.unmapped_sheets)}.</p>`);
     }
     if (x.text_sheets.length) {
         parts.push(`<p class="hint">Hesap içermeyen sayfalar: ${list(x.text_sheets)}.</p>`);

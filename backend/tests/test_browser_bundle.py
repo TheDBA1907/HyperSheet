@@ -8,7 +8,7 @@ from app.main import BROWSER_CODE, app
 
 
 def test_browser_code_zip():
-    r = TestClient(app).get("/browser/app.zip")
+    r = TestClient(app, client=("127.0.0.1", 50000)).get("/browser/app.zip")
     assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
     names = set(zipfile.ZipFile(io.BytesIO(r.content)).namelist())
     assert set(BROWSER_CODE) <= names
@@ -25,7 +25,7 @@ def test_runtime_imports_without_pyodide():
 
 def test_server_never_takes_user_data():
     """Veri sunucuya hic gelmez: sunucuda kitap / ice aktarma / disa aktarma kapisi yok."""
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))
     assert client.get("/api/v1/hyper/files").status_code == 404
     assert client.post("/api/v1/hyper/import/preview", files={"file": ("a.csv", b"x;y\n1;2\n")}).status_code == 404
     assert client.post("/api/v1/hyper/import/commit", json={}).status_code == 404
