@@ -1,5 +1,16 @@
 # HyperSheet sürümleri
 
+## v0.3 (30 Aralık 2026)
+
+- Workbook: hücreye yazarken filtre ya da kitap değiştirince rakam kaybolmaz, yazıldığı hücreye kaydedilir.
+- Workbook'ta Enter'a basmadan Workbench'e geçince rakam kaydedilir. Workbench'ten çıkarken de öyle.
+- Workbench: Tab ile dolu bir hücreye geçip yazınca yeni rakam eskisinin yerine geçer.
+
+Bilinen eksikler (v0.4'e kaldı):
+
+- Workbook'ta hücreye yazarken Tab'a basmak sayfayı dondurabilir.
+- Formül eklenirken yazılmakta olan rakam kaybolabilir ya da yarım kaydedilebilir.
+
 ## v0.2 (29 Aralık 2026)
 
 - Workbook: bir rakam yazınca formüller ve toplamlar kendiliğinden güncellenir.

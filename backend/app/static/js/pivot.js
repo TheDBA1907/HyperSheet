@@ -134,10 +134,10 @@ function hsIsWrite(url, options) {
         && !url.includes("/import/xray") && !url.includes("/import/sql") && !url.includes("/import/workbench") && !url.includes("/untangle");
 }
 
-async function hsFetchJson(url, options) {
+async function hsFetchJson(url, options, file = hsState.file) {
     const isWrite = hsIsWrite(url, options);
     if (isWrite) {
-        hsSaveStarted();
+        hsSaveStarted(file);
     }
     let response;
     try {
@@ -224,6 +224,7 @@ async function hsOpenFile(name) {
     if (window.hsView === "workbench") {
         hsLeaveWorkbench();
     }
+    gridApi.stopEditing(); // the number being typed belongs to the workbook on screen
     try {
         const model = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(name)}/model`);
         hsState.file = name;
@@ -1061,6 +1062,7 @@ function hsChangeLayout(mutator) {
     if (JSON.stringify(before) === JSON.stringify(next)) {
         return;
     }
+    gridApi.stopEditing(); // save the number being typed before the table changes
     hsState.history.push(before);
     if (hsState.history.length > 50) {
         hsState.history.shift();
@@ -1075,6 +1077,7 @@ function hsUndoLayout() {
     if (hsState.history.length === 0) {
         return;
     }
+    gridApi.stopEditing();
     hsState.layout = hsState.history.pop();
     hsRenderPanels();
     hsRunPivot();
@@ -1121,13 +1124,16 @@ async function hsRunPivot() {
 // The pivot for the current layout; null when the answer is no longer wanted
 async function hsFetchPivot(requestId) {
     const l = hsState.layout;
+    const file = hsState.file;
     const layoutKey = JSON.stringify([l.rows, l.columns, l.filters]);
-    const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/pivot`, {
+    const layout = hsCloneLayout(l);
+    const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(file)}/pivot`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ rows: l.rows, columns: l.columns, filters: l.filters }),
     });
-    result.layoutKey = layoutKey;
+    // A number typed in this table belongs to this workbook and these filters, whatever is picked meanwhile
+    Object.assign(result, { layoutKey, layout, file });
     return requestId === hsPivotRequestId ? result : null;
 }
 
@@ -1353,14 +1359,12 @@ function hsToggleGroup(r) {
     } else {
         hsGroups.open.add(key);
     }
-    gridApi.stopEditing(); // the redraw would throw away a half-typed value
     hsRenderPivotGrid(hsState.rawResult);
 }
 
 function hsExpandAllGroups(open) {
     const raw = hsState.rawResult;
     if (!raw || !raw.row_subtotals) return;
-    gridApi.stopEditing();
     hsGroups.open = new Set();
     if (open) {
         raw.row_headers.forEach(h => {
@@ -1373,6 +1377,7 @@ window.hsExpandAllGroups = hsExpandAllGroups;
 window.hsHasGroups = () => !!(window.hsPivotMode && hsState.rawResult && hsState.rawResult.row_subtotals);
 
 function hsRenderPivotGrid(rawResult) {
+    gridApi.stopEditing(); // the redraw would throw away a half-typed value
     const l = hsState.layout;
     const rowDims = l.rows;
     hsState.rawResult = rawResult;
@@ -1449,6 +1454,7 @@ function hsRenderPivotGrid(rawResult) {
 
     hsState.lastResult = result;
     hsState.writable = hsSummedDimensions().length === 0 && !hsUsesDateLevel();
+    result.writable = hsState.writable;
 
     const grouped = !!result.sub;
     const rowData = result.row_headers.map((headers, r) => {
@@ -1487,6 +1493,7 @@ function hsUpdatePivotGrid(rawResult) {
     const result = hsGroupedResult(rawResult);
     const shape = r => JSON.stringify([r.row_headers, r.column_headers, r.sub]);
     if (shape(before) === shape(result)) {
+        result.writable = hsState.writable;
         hsState.rawResult = rawResult;
         hsState.lastResult = result;
         gridApi.forEachNode(node => {
@@ -1560,7 +1567,7 @@ function hsSetCellSilently(node, field, value) {
 
 function hsCellCoords(rowIndex, field, result = hsState.lastResult) {
     // Full coordinates of a pivot cell: row headers + column headers + single-item filters
-    const l = hsState.layout;
+    const l = result.layout;
     const coords = {};
     const rowHeaders = result.row_headers[rowIndex] || [];
     l.rows.forEach((dim, i) => { coords[dim] = rowHeaders[i]; });
@@ -1581,19 +1588,20 @@ let hsWriteCount = 0;
 async function hsWriteCell(node, field, rawValue, oldValue) {
     // AG Grid reports an edit a moment later; if the table was redrawn meanwhile, row 5 may be
     // another row now. The row's own result says which cell was really edited.
+    const { file } = node.data._result;
     const coords = hsCellCoords(node.data._r, field, node.data._result);
-    const cell = JSON.stringify([hsState.file, coords]);
+    const cell = JSON.stringify([file, coords]);
     const writeId = ++hsWriteCount;
     hsLastWrite.set(cell, writeId);
     const isLatest = () => hsLastWrite.get(cell) === writeId;
     hsKeepInResult(node, field, rawValue);
     hsRefresh.writes += 1;
     try {
-        const body = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/cells`, {
+        const body = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(file)}/cells`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ cells: [{ coords, value: rawValue === undefined ? null : rawValue }] }),
-        });
+        }, file);
         if (isLatest()) { // a late answer must not cover a newer value
             hsSetCellSilently(node, field, body.values[0]);
         }
@@ -1613,7 +1621,9 @@ async function hsWriteCell(node, field, rawValue, oldValue) {
 }
 
 function hsOnCellValueChanged(event) {
-    if (!window.hsPivotMode || !hsState.writable || event.source === "api") {
+    // Asked from the row's own table: the Workbench or another workbook may be on screen by now
+    const table = event.node.data._result;
+    if (!table || !table.writable || event.source === "api") {
         return;
     }
     const field = event.colDef.field;
@@ -2383,10 +2393,10 @@ function hsShowSaveStatus() {
     }
 }
 
-function hsSaveStarted() {
+function hsSaveStarted(file) {
     hsSave.pending += 1;
-    if (hsState.file) {
-        hsDisk.dirty.add(hsState.file);
+    if (file) {
+        hsDisk.dirty.add(file);
     }
     hsShowSaveStatus();
 }
@@ -2563,6 +2573,7 @@ async function hsSaveToDisk(asNew) {
                 // same workbook, new name: the open groups stay open
                 hsGroups.key = hsGroups.key.replace(hsState.file + HS_SEP, () => name + HS_SEP);
                 hsState.file = name;
+                [hsState.lastResult, hsState.rawResult].forEach(r => { if (r) r.file = name; });
                 await hsRefreshFileList(name);
                 if (typeof setPageTitle === "function") setPageTitle(name);
             }
@@ -2788,6 +2799,7 @@ function hsRowsHaveData(rows) {
 
 function hsCaptureBench() {
     if (window.hsView !== "workbench" || window.hsPivotMode || !gridApi) return;
+    gridApi.stopEditing(); // what is being typed is part of the sheet too
     const rows = [];
     gridApi.forEachNode(node => rows.push({ ...node.data }));
     hsBench.rows = rows;
@@ -2931,6 +2943,7 @@ function hsSetView(view) {
 
 // Blank Excel-like sheet (Workbench, or Workbook with nothing open)
 function hsShowBlankGrid(rows, hint) {
+    gridApi.stopEditing(); // a number still being typed is saved in the table it was typed in
     window.hsPivotMode = false;
     hsPivotRequestId += 1; // a table still on its way must not cover this sheet
     hsState.file = null;
