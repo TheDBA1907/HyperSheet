@@ -79,7 +79,8 @@ document.addEventListener(
 
 document.addEventListener(
     "mouseup",
-    handleDocumentMouseUp
+    handleDocumentMouseUp,
+    true   // before anything that stops the event, such as the ▸ / ▾ arrows
 );
 // Excel import is handled by pivot.js (HyperSheet files)
 });
@@ -560,6 +561,12 @@ function handleCellMouseDown(params) {
 
 function handleCellMouseOver(params) {
     if (!isSelectingCells) {
+        return;
+    }
+
+    if (params.event && !(params.event.buttons & 1)) {
+        // The button is up, but its mouseup never came (let go outside the window, for example)
+        isSelectingCells = false;
         return;
     }
 
