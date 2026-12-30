@@ -276,6 +276,8 @@ def import_xray_commit(req: XrayCommitRequest):
 class ColumnRole(BaseModel):
     name: str
     role: str
+    type: str | None = None      # text | number | currency | percent | date
+    total: str | None = None     # measures: sum | average | none
 
 
 class CommitRequest(BaseModel):
@@ -302,7 +304,9 @@ def _commit_locked(req: "CommitRequest", source: Path, target: Path):
         target.unlink()
     try:
         stats = import_service.import_to_hyper(
-            source, target, {c.name: c.role for c in req.columns}, req.sheet
+            source, target, {c.name: c.role for c in req.columns}, req.sheet,
+            types={c.name: c.type for c in req.columns if c.type and c.role != import_service.ROLE_IGNORE},
+            totals={c.name: c.total for c in req.columns if c.total and c.role == import_service.ROLE_MEASURE},
         )
     except HyperFileError as error:
         raise HTTPException(400, str(error))
@@ -399,6 +403,7 @@ def file_model(name: str):
             "calendar_candidates": f.calendar_candidates(),
             "measure_dimension": f.get_meta("measure_dimension"),
             "formulas": f.formulas(),
+            "totals": f.totals(),
             "formats": json.loads(f.get_meta("formats") or "{}"),
             "layout": json.loads(f.get_meta("layout") or "null"),
             "source_file": f.get_meta("source_file"),

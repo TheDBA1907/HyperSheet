@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
 
 import json
+import math
 import sys
 
 import duckdb
@@ -41,6 +42,13 @@ STORAGE_COMPATIBILITY = "v1.5.0"
 def connect_new(path: str):
     """Yeni bir DuckDB dosyasi: tarayici surumuyle uyumlu depolama."""
     return duckdb.connect(path, config={"storage_compatibility_version": STORAGE_COMPATIBILITY})
+
+
+# How a member (a measure) totals. Not stored = sum, so files made before this choice stay as they are.
+TOTALS = ("sum", "average", "none")
+# A No total measure over several cells. NaN, not None: a formula that uses it is blank too
+# (None counts as 0 in + and -). It leaves pivot() as None.
+NO_TOTAL = float("nan")
 
 
 class HyperFileError(Exception):
@@ -177,6 +185,38 @@ class HyperFile:
             self._con.execute("DELETE FROM hs_meta WHERE key = ?", [key])
             if value is not None:
                 self._con.execute("INSERT INTO hs_meta VALUES (?, ?)", [key, value])
+
+    # ------------------------------------------------------------------
+    # How a measure totals: sum / average / none (No total)
+    # ------------------------------------------------------------------
+
+    def set_totals(self, dimension: str, how: Mapping[str, str]) -> None:
+        """{measure: "sum" | "average" | "none"}. Kept by member id: a rename does not lose it."""
+        dim_id = self._dim_id(dimension)
+        if any(h not in TOTALS for h in how.values()):
+            raise HyperFileError("Toplama yalnızca sum, average ya da none olabilir")
+        ids = {str(self._member_id(dim_id, m)): h for m, h in how.items() if h != "sum"}
+        self.set_meta("totals", json.dumps({"dimension": dim_id, "members": ids}) if ids else None)
+
+    def _totals(self) -> tuple[int | None, dict[int, str]]:
+        """(dimension id, {member id: "average" | "none"})"""
+        saved = json.loads(self.get_meta("totals") or "null")
+        if not saved:
+            return None, {}
+        alive = {r[0] for r in self._con.execute(
+            "SELECT id FROM hs_members WHERE dimension_id = ?", [saved["dimension"]]).fetchall()}
+        members = {int(m): h for m, h in saved["members"].items() if int(m) in alive}
+        return (saved["dimension"], members) if members else (None, {})
+
+    def totals(self) -> dict[str, str]:
+        """{measure: "average" | "none"}; a measure that is not here is summed."""
+        return {self._member_name(m): h for m, h in self._totals()[1].items()}
+
+    def _has_row_counts(self) -> bool:
+        """hs_cells.n: how many source rows an averaged cell stands for (empty = 1)."""
+        return self._con.execute(
+            "SELECT 1 FROM information_schema.columns WHERE table_name = 'hs_cells' AND column_name = 'n'"
+        ).fetchone() is not None
 
     # ------------------------------------------------------------------
     # Boyutlar
@@ -339,7 +379,7 @@ class HyperFile:
         """Silmeden once: kac hucre gider, formul mu, hangi formuller kullaniyor, son eleman mi."""
         dim_id = self._dim_id(dimension)
         mid = self._member_id(dim_id, name)
-        cells = self._con.execute(f"SELECT count(*) FROM hs_cells WHERE d_{dim_id} = ?", [mid]).fetchone()[0]
+        cells = self._con.execute(f"SELECT count(value) FROM hs_cells WHERE d_{dim_id} = ?", [mid]).fetchone()[0]
         count = self._con.execute("SELECT count(*) FROM hs_members WHERE dimension_id = ?", [dim_id]).fetchone()[0]
         return {
             "cells": cells,
@@ -466,11 +506,13 @@ class HyperFile:
         """Hucreye deger yazar. value=None hucreyi bosaltir (0 yazmaz)."""
         self.set_cells([(coords, value)])
 
-    def set_cells(self, cells: Iterable[tuple[Mapping[str, str], float | None]]) -> int:
+    def set_cells(self, cells: Iterable[tuple[Mapping[str, str], float | None]],
+                  row_counts: Sequence[int] | None = None) -> int:
         """Toplu yazma (Excel aktarimi, yapistirma). Yazilan hucre sayisini dondurur.
 
         Ayni hucre girdide birden fazla kez varsa sonuncusu gecerlidir.
         value=None olan hucreler bosaltilir.
+        row_counts: hucrenin kac kaynak satirin ortalamasi oldugu (Average olculer).
         """
         dims = self._con.execute("SELECT id, name FROM hs_dimensions ORDER BY sort_order").fetchall()
         if not dims:
@@ -511,21 +553,37 @@ class HyperFile:
 
         cols = [f"d_{did}" for did in dim_ids]
         col_list = ", ".join(cols)
+        given = row_counts is not None and any(n > 1 for n in row_counts)
+        counted = self._has_row_counts()
+        if given:
+            incoming["n"] = np.array(row_counts, dtype=np.int32)
+            if not counted:
+                self._con.execute("ALTER TABLE hs_cells ADD COLUMN n INTEGER")
+                counted = True
         with self._transaction():
             self._con.register("hs_incoming_raw", incoming)
             try:
                 # NaN = bosalt (None). Ayni hucre birden fazla kez geldiyse sonuncusu kalir.
                 self._con.execute(
                     f"CREATE TEMP TABLE hs_incoming AS"
-                    f" SELECT {col_list}, CASE WHEN isnan(value) THEN NULL ELSE value END AS value"
+                    f" SELECT {col_list}, CASE WHEN isnan(value) THEN NULL ELSE value END AS value,"
+                    f" {'nullif(n, 1)' if given else 'NULL::INTEGER'} AS n"
                     f" FROM hs_incoming_raw"
                     f" QUALIFY row_number() OVER (PARTITION BY {col_list} ORDER BY seq DESC) = 1"
                 )
                 match = " AND ".join(f"hs_cells.{c} = i.{c}" for c in cols)
+                if counted and not given:
+                    # typing over an averaged cell keeps its weight; an emptied one is remembered
+                    # (value NULL), so Ctrl+Z brings the same average back
+                    self._con.execute(
+                        "UPDATE hs_incoming SET n = hs_cells.n FROM hs_cells WHERE "
+                        + " AND ".join(f"hs_cells.{c} = hs_incoming.{c}" for c in cols))
                 self._con.execute(f"DELETE FROM hs_cells USING hs_incoming i WHERE {match}")
+                extra = ", n" if counted else ""
                 self._con.execute(
-                    f"INSERT INTO hs_cells ({col_list}, value)"
-                    f" SELECT {col_list}, value FROM hs_incoming WHERE value IS NOT NULL"
+                    f"INSERT INTO hs_cells ({col_list}, value{extra})"
+                    f" SELECT {col_list}, value{extra} FROM hs_incoming"
+                    f" WHERE value IS NOT NULL{' OR n IS NOT NULL' if counted else ''}"
                 )
             finally:
                 self._con.unregister("hs_incoming_raw")
@@ -681,6 +739,8 @@ class HyperFile:
         rows, columns: boyut adlari ya da tarih seviyeleri ("Tarih › Month").
         Kullanilmayan boyutlar toplanir, filters ile belli elemanlara daraltilabilir.
         Veri olmayan hucreler None'dur (0 degil).
+        Average olcu: kaynak satirlarin ortalamasi. No total olcu: birden cok hucreyi kapsayan
+        yerde bos (None).
 
         Donus:
           {"row_headers": [[...], ...], "column_headers": [[...], ...],
@@ -727,6 +787,22 @@ class HyperFile:
                     if d in plain_axis_dims or (filter_ids.get(d, set()) & formula_dims[d])]
         extra = [d for d in relevant if d not in plain_axis_dims]
 
+        # Measures that are not summed: group by the measure dimension, so each keeps its own rule
+        total_dim, how = self._totals()
+        extra_members = filter_ids
+        if total_dim is not None and total_dim not in plain_axis_dims:
+            shown = filter_ids.get(total_dim)
+            if shown is None:
+                shown = {r[0] for r in self._con.execute(
+                    "SELECT id FROM hs_members WHERE dimension_id = ?", [total_dim]).fetchall()} - set(formulas)
+            if total_dim in extra:
+                pass                    # a picked formula may use a measure that is not summed
+            elif shown & set(how):
+                extra.append(total_dim)
+                extra_members = {**filter_ids, total_dim: shown}
+            else:
+                how = {}
+
         # SQL: group by each axis item (+ formula dims not on the axes)
         joins, exprs, params = [], [], []
         for n, it in enumerate(axis_items):
@@ -746,13 +822,36 @@ class HyperFile:
                 continue
             where.append(f"c.d_{d} IN ({', '.join('?' * len(mids))})" if mids else "FALSE")
             params += list(mids)
+        counted = bool(how) and self._has_row_counts()
+        if counted:
+            where.append("c.value IS NOT NULL")
         where_sql = f"WHERE {' AND '.join(where)}" if where else ""
         select = ", ".join(exprs + ["sum(c.value)"])
+        if how:
+            weight = "coalesce(c.n, 1)" if counted else "1"
+            select += f", max(c.value), count(c.value), sum(c.value * {weight}), sum({weight})"
         group = f"GROUP BY {', '.join(exprs)}" if exprs else ""
         result = self._con.execute(
             f"SELECT {select} FROM hs_cells c {' '.join(joins)} {where_sql} {group}", params
         ).fetchall()
-        lookup = {tuple(r[:-1]): r[-1] for r in result}
+        if how:
+            at = (next(i for i, it in enumerate(axis_items) if it[0] == "dim" and it[1] == total_dim)
+                  if total_dim in plain_axis_dims else len(axis_items) + extra.index(total_dim))
+            lookup = {}
+            for r in result:
+                key = tuple(r[:-5])
+                total, only, count, weighted, weights = r[-5:]
+                rule = how.get(key[at])
+                if rule is None:
+                    lookup[key] = total
+                elif count == 1:
+                    lookup[key] = only
+                elif rule == "average":
+                    lookup[key] = weighted / weights
+                else:
+                    lookup[key] = NO_TOTAL
+        else:
+            lookup = {tuple(r[:-1]): r[-1] for r in result}
 
         def members_of(it) -> list[tuple]:
             if it[0] == "dim":
@@ -831,13 +930,15 @@ class HyperFile:
                 f"Tablo çok büyük ({len(row_axis) * max(len(col_axis), 1):,} hücre). "
                 "Bir boyutu filtreye taşıyın ya da eleman seçin.".replace(",", "."))
 
-        if not relevant:
+        if not extra and not relevant:
             values = [
                 [lookup.get(tuple(m[0] for m in ra) + tuple(m[0] for m in ca)) for ca in col_axis]
                 for ra in row_axis
             ]
         else:
-            values = self._pivot_with_formulas(lookup, row_axis, col_axis, extra, filter_ids, formulas)
+            values = self._pivot_with_formulas(lookup, row_axis, col_axis, extra, extra_members, formulas)
+        if how:
+            values = [[None if v is not None and math.isnan(v) else v for v in line] for line in values]
         out = {
             "row_headers": [[m[1] for m in ra] for ra in row_axis],
             "column_headers": [[m[1] for m in ca] for ca in col_axis],

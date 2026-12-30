@@ -840,6 +840,7 @@ function hsRenderMeasureList() {
                 <input type="checkbox" value="${hsEscape(m)}" ${!selected || selected.includes(m) ? "checked" : ""}>
                 ${formula !== null ? '<span class="fx-badge" aria-label="formula">ƒ</span>' : ""}
                 <span>${hsEscape(m)}</span>
+                ${(hsState.model.totals || {})[m] ? `<span class="total-badge">${HS_TOTALS[hsState.model.totals[m]]}</span>` : ""}
             </label>
             ${formula !== null ? `
             <div class="formula-line">
@@ -3816,6 +3817,39 @@ async function hsPreview({ file, uploadId, sheet }) {
     }
 }
 
+const HS_COLUMN_TYPES = { text: "Text", number: "Number", currency: "Currency", percent: "Percent", date: "Date" };
+const HS_TOTALS = { sum: "Sum", average: "Average", none: "No total" };
+const HS_ROLE_TYPES = { dimension: ["text", "number", "date"], measure: ["number", "currency", "percent"] };
+
+// Dimension / Measure, type and total of one column fit each other; the samples show what comes in
+function hsSetupColumnType(row, column) {
+    const type = row.querySelector(".col-type-box");
+    const total = row.querySelector(".col-total-box");
+    const samples = row.querySelector(".col-samples");
+    const role = () => row.querySelector('input[type="radio"]:checked').value;
+    let totalPicked = false;
+    const show = () => {
+        const list = column.samples_by_type[type.value] || column.samples;
+        samples.textContent = list.join(", ");
+        samples.title = samples.textContent;
+        total.hidden = role() !== "measure";
+        if (!totalPicked) total.value = type.value === "percent" ? "average" : "sum";
+    };
+    total.addEventListener("change", () => { totalPicked = true; });
+    type.addEventListener("change", () => {
+        if (!HS_ROLE_TYPES[role()].includes(type.value)) {
+            const other = role() === "measure" ? "dimension" : "measure";
+            row.querySelector(`input[type="radio"][value="${other}"]`).checked = true;
+        }
+        show();
+    });
+    row.querySelectorAll('input[type="radio"]').forEach(radio => radio.addEventListener("change", () => {
+        if (!HS_ROLE_TYPES[role()].includes(type.value)) type.value = column.types[role()];
+        show();
+    }));
+    show();
+}
+
 function hsRenderImportDialog(preview, keepName) {
     const modal = document.querySelector("#importModal");
     const fileLabel = document.querySelector("#importFileLabel");
@@ -3830,7 +3864,8 @@ function hsRenderImportDialog(preview, keepName) {
         .map(s => `<option ${s === preview.sheet ? "selected" : ""}>${hsEscape(s)}</option>`).join("");
     document.querySelector("#importName").value = keepName || preview.suggested_name;
 
-    // One row per column: tick to import it, then mark it as Dimension or Measure
+    // One row per column: tick to import it, mark it as Dimension or Measure, and correct
+    // the guessed type / total when it is wrong
     document.querySelector("#importColumns").innerHTML = preview.columns.map((c, i) => {
         const use = c.role !== "ignore";
         const kind = c.role === "measure" ? "measure" : "dimension";
@@ -3839,21 +3874,26 @@ function hsRenderImportDialog(preview, keepName) {
                 <input type="radio" name="role-${i}" value="${value}" ${kind === value ? "checked" : ""} ${use ? "" : "disabled"}>
                 <span>${label}</span>
             </label>`;
+        const options = (names, picked) => Object.entries(names)
+            .map(([value, label]) => `<option value="${value}" ${value === picked ? "selected" : ""}>${label}</option>`).join("");
         return `
         <tr class="${use ? "" : "col-skipped"}" data-col="${i}">
             <td class="col-use"><input type="checkbox" class="col-use-box" ${use ? "checked" : ""} aria-label="Import ${hsEscape(c.name)}"></td>
             <td class="col-name" title="${hsEscape(c.name)}">${hsEscape(c.name)}</td>
-            <td class="col-samples" title="${hsEscape(c.samples.join(", "))}">${c.samples.map(hsEscape).join(", ")}</td>
+            <td class="col-samples"></td>
             <td class="col-role"><div class="role-toggle">${radio("dimension", "Dimension")}${radio("measure", "Measure")}</div></td>
+            <td class="col-type"><select class="col-type-box" aria-label="Type of ${hsEscape(c.name)}" ${use ? "" : "disabled"}>${options(HS_COLUMN_TYPES, c.type)}</select></td>
+            <td class="col-total"><select class="col-total-box" aria-label="Total of ${hsEscape(c.name)}" ${use ? "" : "disabled"}>${options(HS_TOTALS, c.total)}</select></td>
         </tr>`;
     }).join("");
     document.querySelectorAll("#importColumns .col-use-box").forEach(box => {
         box.addEventListener("change", () => {
             const row = box.closest("tr");
             row.classList.toggle("col-skipped", !box.checked);
-            row.querySelectorAll('input[type="radio"]').forEach(r => { r.disabled = !box.checked; });
+            row.querySelectorAll('input[type="radio"], select').forEach(r => { r.disabled = !box.checked; });
         });
     });
+    document.querySelectorAll("#importColumns tr").forEach(row => hsSetupColumnType(row, preview.columns[row.dataset.col]));
 
     const warnings = document.querySelector("#importWarnings");
     warnings.innerHTML = preview.warnings.map(w => `<li>${hsEscape(w)}</li>`).join("");
@@ -4164,6 +4204,8 @@ async function hsCommitImport(event, overwrite) {
     const columns = session.columns.map((c, i) => ({
         name: c.name,
         role: hsImportRole(i),
+        type: document.querySelector(`#importColumns tr[data-col="${i}"] .col-type-box`).value,
+        total: document.querySelector(`#importColumns tr[data-col="${i}"] .col-total-box`).value,
     }));
     if (!name) {
         errorBox.textContent = "Please enter a file name.";
@@ -4206,8 +4248,14 @@ async function hsCommitImport(event, overwrite) {
         const skipped = body.skipped_text_values
             ? ` · ${body.skipped_text_values} non-numeric values in measure columns were skipped`
             : "";
+        const undated = body.unread_dates
+            ? ` · ${body.unread_dates} values in Date columns are not full dates and were kept as text`
+            : "";
+        const differing = body.no_total_conflicts
+            ? ` · ${body.no_total_conflicts} No total cells were left empty: the file has different values for them`
+            : "";
         const linked = (body.calendar_linked || []).length ? ` · on the calendar: ${body.calendar_linked.join(", ")}` : "";
-        hsShowMessage(`Imported ${body.source_rows} rows into ${body.cells} cells${skipped}${linked}`, false);
+        hsShowMessage(`Imported ${body.source_rows} rows into ${body.cells} cells${skipped}${undated}${differing}${linked}`, false);
     } catch (error) {
         errorBox.textContent = error.message;
     } finally {

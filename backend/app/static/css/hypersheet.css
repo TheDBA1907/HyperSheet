@@ -1448,8 +1448,25 @@ body {
 }
 
 .import-table .c-use { width: 34px; }
-.import-table .c-name { width: 30%; }
-.import-table .c-role { width: 196px; }
+.import-table .c-name { width: 23%; }
+.import-table .c-role { width: 188px; }
+.import-table .c-type { width: 112px; }
+.import-table .c-total { width: 112px; }
+
+.import-table .col-type select,
+.import-table .col-total select {
+    width: 100%;
+}
+
+.import-table .col-total select[hidden] {
+    display: none;
+}
+
+.total-badge {
+    margin-left: auto;
+    font-size: 11px;
+    opacity: 0.7;
+}
 
 .import-table .col-use {
     text-align: center;

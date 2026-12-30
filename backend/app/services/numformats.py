@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import re
 
-CODES = ("general", "int", "dec2", "pct0", "pct1", "pct2", "try", "usd", "eur", "acc", "k", "m")
+CODES = ("general", "int", "dec2", "pct0", "pct1", "pct2", "try", "usd", "eur", "acc", "k", "m",
+         "try2", "usd2", "eur2", "pctv")
 
 TO_EXCEL = {
     "int": "#,##0",
@@ -25,6 +26,20 @@ TO_EXCEL = {
     "k": '#,##0.0,"B"',
     "m": '#,##0.0,,"Mn"',
 }
+
+
+# Given by the import (column type Currency / Percent), not in the format menu.
+# pctv: the file holds 7.92 for 7.92%; only the sign is added, the value is not multiplied.
+IMPORT_TO_EXCEL = {
+    "try2": '"₺"#,##0.00',
+    "usd2": '"$"#,##0.00',
+    "eur2": '"€"#,##0.00',
+    "pctv": '0.00"%"',
+}
+
+
+def to_excel(code: str | None) -> str | None:
+    return TO_EXCEL.get(code) or IMPORT_TO_EXCEL.get(code)
 
 
 def from_excel(fmt: str | None) -> str | None:

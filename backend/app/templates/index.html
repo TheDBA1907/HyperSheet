@@ -371,18 +371,18 @@
 </div>
 
 <div id="importModal" class="modal-backdrop" hidden>
-    <div class="modal">
+    <div class="modal modal-wide">
         <h2>Import Data File</h2>
         <p class="modal-file" id="importFileLabel"></p>
         <div class="modal-fields">
             <label>Sheet <select id="importSheet"></select></label>
             <label>Save as <input id="importName" type="text" maxlength="100"></label>
         </div>
-        <p class="hint">Tick the columns to import and mark each one. <b>Dimension</b> describes the data (region, product, month); <b>Measure</b> is a number to add up (revenue, cost, quantity).</p>
+        <p class="hint">Tick the columns to import and mark each one. <b>Dimension</b> describes the data (region, product, month); <b>Measure</b> is a number to calculate with (revenue, cost, quantity). <b>Type</b> is our guess: change it if it is wrong.</p>
         <div class="modal-table-wrap">
             <table class="import-table">
-                <colgroup><col class="c-use"><col class="c-name"><col class="c-samples"><col class="c-role"></colgroup>
-                <thead><tr><th></th><th>Column</th><th>Sample values</th><th>Type</th></tr></thead>
+                <colgroup><col class="c-use"><col class="c-name"><col class="c-samples"><col class="c-role"><col class="c-type"><col class="c-total"></colgroup>
+                <thead><tr><th></th><th>Column</th><th>Sample values</th><th>Use as</th><th>Type</th><th>Total</th></tr></thead>
                 <tbody id="importColumns"></tbody>
             </table>
         </div>
