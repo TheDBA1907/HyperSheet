@@ -428,8 +428,8 @@ th {
     right: 0;
     bottom: 0;
     z-index: 2;
-    width: 6px;
-    height: 6px;
+    width: 5px;
+    height: 5px;
     border: solid #ffffff;
     border-width: 1px 0 0 1px;
     background-color: var(--hs-accent, #217346);

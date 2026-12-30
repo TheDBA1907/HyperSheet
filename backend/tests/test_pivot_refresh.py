@@ -12,7 +12,8 @@ def function(name):
 
 def test_every_write_asks_for_a_refresh():
     paste = re.search(r"window\.hsPasteText = .*?\n};\n", SRC, re.S).group(0)
-    for body in (function("hsWriteCell"), paste):
+    assert "await hsWriteBlock(" in paste   # paste and fill share the write
+    for body in (function("hsWriteCell"), function("hsWriteBlock")):
         assert "hsRefresh.writes += 1;" in body
         assert re.search(r"finally \{.*hsWriteFinished\(\);", body, re.S)
     assert "hsRefresh.needed = true;" in function("hsWriteFinished")

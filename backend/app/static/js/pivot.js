@@ -678,7 +678,7 @@ function hsRenderCalendar() {
     const sel = document.querySelector("#calSelection");
     const picked = hsCalSorted();
     sel.innerHTML = picked.length
-        ? `Picked (${hsCal.level}, ${picked.length}): <b>${hsEscape(hsCalText(picked[0]))}${picked.length > 1 ? " … " + hsEscape(hsCalText(picked[picked.length - 1])) : ""}</b>`
+        ? `Picked (${hsCal.level}, ${picked.length}): <b>${hsEscape(hsCalText(picked[0]))}${picked.length > 1 ? " … " + hsEscape(hsCalText(picked[picked.length - 1])) : ""}</b>` + (fill ? hsCalFillHint() : "")
         : fill ? "Pick periods (any year), then fill the selected cell." : "Click periods with data (bold). Click again to unselect.";
     document.querySelectorAll("[data-cal-to]").forEach(b => { b.hidden = fill; b.disabled = !picked.length; });
     document.querySelectorAll("[data-cal-fill]").forEach(b => { b.hidden = !fill; b.disabled = !picked.length; });
@@ -705,6 +705,9 @@ function hsCalText(label) {
 function hsOpenCalendarFill() {
     hsCal.mode = "fill";
     hsCal.anchor = gridApi.getFocusedCell();
+    const area = getPasteFillBounds("");   // more than one cell selected: start at its corner, fill all of it
+    hsCal.selected = area && { right: area.lastColumn - area.firstColumn + 1, down: area.lastRow - area.firstRow + 1 };
+    if (area) hsCal.anchor = { rowIndex: area.firstRow, column: area.displayedColumns[area.firstColumn] };
     hsCal.dim = null;
     hsCal.grain = "Date";
     hsCal.data = new Set();
@@ -721,8 +724,30 @@ function hsOpenCalendarFill() {
     document.querySelector("#calModal").hidden = false;
 }
 
+// What Fill right / Fill down writes. Picks that follow each other go on over the selected cells;
+// one pick with one selected cell goes on to the end of its year (a day: of its month; a year: 5 years).
+function hsCalFillValues(direction) {
+    const picked = hsCalSorted().map(hsCalText);
+    const next = picked.length ? hsTextSeries(picked) : null;
+    if (!next) return picked;
+    const selected = hsCal.selected ? hsCal.selected[direction] : 1;
+    let count = Math.max(picked.length, selected);
+    if (count === 1) {
+        const label = hsCalSorted()[0], year = /\d{4}/.exec(label)[0];
+        const same = hsCal.level === "Date" ? text => text.slice(3) === picked[0].slice(3) : text => text.includes(year);
+        if (hsCal.level === "Year") count = 5;
+        else while (same(next(count))) count += 1;
+    }
+    return Array.from({ length: count }, (_, i) => picked[i] ?? next(i));
+}
+
+function hsCalFillHint() {
+    const [right, down] = ["right", "down"].map(d => { const v = hsCalFillValues(d); return `${v.length} cells, to ${hsEscape(v[v.length - 1])}`; });
+    return right === down ? ` · fills ${down}` : ` · Fill right: ${right} · Fill down: ${down}`;
+}
+
 function hsCalendarFill(direction) {
-    const values = hsCalSorted().map(hsCalText);
+    const values = hsCalFillValues(direction);
     if (!values.length) return;
     const fields = hsBenchFields();
     const anchor = hsCal.anchor;
@@ -1781,7 +1806,7 @@ async function hsWriteBlock(cells, undoCells, verb, extra) {
             body: JSON.stringify({ cells }),
         });
         hsShowWritten(file, undoCells, body.values);
-        hsShowMessage(`${verb[0].toUpperCase()}${verb.slice(1)} ${cells.length} cells${extra}`, false);
+        hsShowMessage(`${verb[0].toUpperCase()}${verb.slice(1)} ${cells.length} cell${cells.length > 1 ? "s" : ""}${extra}`, false);
     } catch (error) {
         hsUndoRemove(file, undoStep);
         hsShowMessage(`Nothing ${verb}: ${error.message}`, true);
@@ -2158,7 +2183,7 @@ const HS_NUMFMT_NAMES = {
 async function hsApplyNumberFormat(code) {
     const cells = hsSelectedCells().filter(c => c.field !== "rowNumber");
     if (cells.length === 0) {
-        hsShowMessage("Select cells first, then choose a number format.", true);
+        hsShowMessage("Select cells first, then choose a format.", true);
         return;
     }
     if (!window.hsPivotMode) {
@@ -2180,7 +2205,7 @@ async function hsApplyNumberFormat(code) {
         names.add(t.member);
     });
     if (names.size === 0) {
-        hsShowMessage("Select number cells (not the labels), then choose a number format.", true);
+        hsShowMessage("Select number cells (not the labels), then choose a format.", true);
         return;
     }
     try {
@@ -2193,7 +2218,7 @@ async function hsApplyNumberFormat(code) {
         gridApi.refreshCells({ force: true });
         hsShowMessage(`${HS_NUMFMT_NAMES[code]}: ${[...names].join(", ")} (follows the item wherever it appears)`, false);
     } catch (error) {
-        hsShowMessage(`Number format not saved: ${error.message}`, true);
+        hsShowMessage(`Format not saved: ${error.message}`, true);
     }
 }
 

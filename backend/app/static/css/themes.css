@@ -1069,42 +1069,6 @@ input[type="radio"] {
     text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
-/* the three dots */
-.theme-picker {
-    display: flex;
-    gap: 2px;
-}
-
-.theme-dot {
-    display: grid;
-    place-items: center;
-    width: 28px;
-    height: 32px;
-    padding: 0;
-    border: 0;
-    background: none;
-    cursor: pointer;
-}
-
-.theme-dot::before {
-    content: "";
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: var(--dot);
-    border: 2px solid #ffffff;
-    box-shadow: 0 0 0 1px rgba(var(--hs-shadow-rgb), 0.4);
-}
-
-.theme-dot[aria-checked="true"]::before {
-    box-shadow: 0 0 0 2px var(--hs-ink);
-}
-
-:root[data-theme="mor"] .theme-dot[aria-checked="true"]::before {
-    background: #a7a1ff;
-    box-shadow: 0 0 0 2px #4338ca, 0 0 0 4px #ffffff;
-}
-
 /* calendar: the picked period is pressed in, and readable */
 .cal-tile.has.sel {
     background: var(--hs-accent-dark);

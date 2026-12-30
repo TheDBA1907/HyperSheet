@@ -258,7 +258,7 @@ function hsFillCells(bounds, target, other) {
     }
     hsUndoGroup(() => lines.forEach(c => c.node.setDataValue(c.column, c.value ?? "")));
     gridApi.refreshCells({ force: true });
-    hsShowMessage(`Filled ${lines.length} cells`, false);
+    hsShowMessage(`Filled ${lines.length} cell${lines.length > 1 ? "s" : ""}`, false);
 }
 
 // ---------------------------------------------------------------------- the mouse

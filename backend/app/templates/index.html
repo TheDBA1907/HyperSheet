@@ -26,9 +26,9 @@
     <span class="app-version" title="HyperSheet version">{{ app_version }}</span>
 
     <nav class="main-menu">
-        <a href="/#workbench" data-view="workbench" title="Prepare your data: type or paste a table">Workbench</a>
-        <a href="/" class="active" data-view="workbook">Workbook</a>
-        <a href="/market-network">Market Data</a>
+        <a href="/#workbench" data-view="workbench" title="Workbench: a blank sheet to prepare your data. Type or paste a table, then Make a Model turns it into a workbook">Workbench</a>
+        <a href="/" class="active" data-view="workbook" title="Workbook: your data as rows, columns and filters. Move them around, open totals and enter numbers">Workbook</a>
+        <a href="/market-network" title="Market Data: exchange rates, gold, stock markets and interest rates. End-of-day values, not live prices">Market Data</a>
     </nav>
     <script>
         // Highlight the right tab from the first paint (the app loads a few seconds later).
@@ -234,9 +234,9 @@
     </div>
 
     <div class="menu-item source-menu">
-        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="How numbers are shown (the value does not change). In a workbook the format follows the measure.">Number format ▾</button>
+        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="How numbers are shown (the value does not change). In a workbook the format follows the measure.">Format ▾</button>
         <div class="menu-dropdown source-dropdown" role="menu" hidden>
-            <div class="menu-heading">Number format</div>
+            <div class="menu-heading">Format</div>
             <button type="button" role="menuitem" data-action="numfmt-general">General <kbd>1234,5</kbd></button>
             <button type="button" role="menuitem" data-action="numfmt-int">Number <kbd>1.235</kbd></button>
             <button type="button" role="menuitem" data-action="numfmt-dec2">Number, 2 decimals <kbd>1.234,50</kbd></button>
@@ -543,6 +543,7 @@
 <script src="{{ asset('js/untangle.js') }}"></script>
 <script src="{{ asset('js/cell-menu.js') }}"></script>
 <script src="{{ asset('js/point-mode.js') }}"></script>
+<script src="{{ asset('js/hover-help.js') }}"></script>
 
 </body>
 </html>

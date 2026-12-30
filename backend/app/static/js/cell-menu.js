@@ -1,4 +1,4 @@
-// Right-click menu on the grid (Yuri, 6 Dec): Cut / Copy / Paste, Number format ▸,
+// Right-click menu on the grid (Yuri, 6 Dec): Cut / Copy / Paste, Format ▸,
 // Align ▸, Clear contents, Insert / Delete row and column.
 //
 // - The selection is set by pivot.js before this menu opens (right-click outside the
@@ -6,7 +6,7 @@
 // - Paste from a menu needs the browser's clipboard permission, which only exists on
 //   HTTPS (e.g. the Cloudflare link). On plain http:// the item is greyed; Ctrl+V works,
 //   and Shift + right-click still opens the browser's own menu with Paste.
-// - Number format items are copied from the "Number format ▾" menu, so both stay the same.
+// - Format items are copied from the "Format ▾" menu, so both stay the same.
 // Loaded after pivot.js.
 
 (function () {
@@ -140,7 +140,7 @@
             separator(),
             item("Bold", "Ctrl+B", () => hsRunAction("style-bold")),
             item("Italic", "Ctrl+I", () => hsRunAction("style-italic")),
-            submenu("Number format", copyFrom("numfmt-")),
+            submenu("Format", copyFrom("numfmt-")),
             submenu("Text color", copyFrom("color-")),
             submenu("Fill", copyFrom("fill-")),
             submenu("Borders", copyFrom("border-")),

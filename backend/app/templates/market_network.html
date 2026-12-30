@@ -14,20 +14,20 @@
 <body>
 
 <header class="topbar">
-    <a class="logo" href="/">
+    <a class="logo" href="/" data-i18n-title="logoTitle">
         <img src="{{ asset('favicon.svg') }}" class="logo-mark" alt="">
         HyperSheet
     </a>
 
     <nav class="main-menu">
-        <a href="/#workbench" data-i18n="tabWorkbench">Workbench</a>
-        <a href="/" data-i18n="tabSpreadsheet">Workbook</a>
-        <a href="/market-network" class="active" data-i18n="tabMarket">Market Data</a>
+        <a href="/#workbench" data-i18n="tabWorkbench" data-i18n-title="tabWorkbenchTitle">Workbench</a>
+        <a href="/" data-i18n="tabSpreadsheet" data-i18n-title="tabSpreadsheetTitle">Workbook</a>
+        <a href="/market-network" class="active" data-i18n="tabMarket" data-i18n-title="tabMarketTitle">Market Data</a>
     </nav>
 
     <div class="top-actions">
-        <input id="marketSearch" class="search-box" type="search" autocomplete="off" data-i18n-placeholder="search">
-        <select id="marketLang" class="lang-select" aria-label="Language">
+        <input id="marketSearch" class="search-box" type="search" autocomplete="off" data-i18n-placeholder="search" data-i18n-title="searchTitle">
+        <select id="marketLang" class="lang-select" data-i18n-title="langTitle" aria-label="Language">
             <option value="en">English</option>
             <option value="de">Deutsch</option>
             <option value="es">Español</option>
@@ -47,6 +47,7 @@
 </main>
 
 <script src="{{ asset('js/market_network.js') }}"></script>
+<script src="{{ asset('js/hover-help.js') }}"></script>
 
 </body>
 </html>
