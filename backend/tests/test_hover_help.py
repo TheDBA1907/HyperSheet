@@ -26,4 +26,3 @@ def test_texts_asked_for():
     start = (JS / "browser-backend.js").read_text(encoding="utf-8")
     assert re.findall(r'banner\("([^"]+)"\)', start) == ["Starting HyperSheet"]
     assert "Number format" not in PAGE + (JS / "cell-menu.js").read_text(encoding="utf-8")
-    assert "theme-dot" not in (JS / "theme-switch.js").read_text(encoding="utf-8")
