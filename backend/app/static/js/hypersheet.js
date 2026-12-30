@@ -244,6 +244,7 @@ function createEmptyColumns() {
 
             // =B3/B2 shows its result; the cell keeps the formula (sheet-formula.js)
             valueFormatter: params => (window.hsSheetFormat ? window.hsSheetFormat(params) : params.value),
+            valueSetter: params => hsUndoValueSetter(params),   // remembers the change for Ctrl+Z (cell-undo.js)
             // the typing box grows with the text; long text spills over empty cells (cell-editor.js)
             cellEditor: window.HsGrowEditor || undefined,
             cellClass: params => [getCellSelectionClass(params), window.hsSpillClass ? window.hsSpillClass(params) : ""].join(" "),
@@ -765,6 +766,13 @@ function handleClipboardKeyDown(event) {
         return;
     }
 
+    // Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z). Not with Alt: AltGr is Ctrl+Alt.
+    if (controlPressed && !event.altKey && (key === "z" || key === "y")) {
+        event.preventDefault();
+        window.hsUndoCells(key === "y" || event.shiftKey);
+        return;
+    }
+
     if (controlPressed && key === "v") {
         // Let the browser fire a native "paste" event (handleNativePaste).
         // navigator.clipboard.readText() only works on https/localhost,
@@ -1088,7 +1096,7 @@ function pasteClipboardText(text) {
     let lastColumnIndex =
         startColumnIndex;
 
-    clipboardRows.forEach(
+    hsUndoGroup(() => clipboardRows.forEach(
         function (clipboardRow, rowOffset) {
             const targetRowIndex =
                 startCell.rowIndex +
@@ -1143,7 +1151,7 @@ function pasteClipboardText(text) {
                 }
             );
         }
-    );
+    ));
 
     selectionStartCell = {
         rowIndex: startCell.rowIndex,
@@ -1187,38 +1195,40 @@ function clearSelectedCells() {
         return;
     }
 
-    for (
-        let rowIndex = bounds.firstRow;
-        rowIndex <= bounds.lastRow;
-        rowIndex++
-    ) {
-        const rowNode =
-            gridApi.getDisplayedRowAtIndex(
-                rowIndex
-            );
-
-        if (!rowNode) {
-            continue;
-        }
-
+    hsUndoGroup(() => {
         for (
-            let columnIndex =
-                bounds.firstColumn;
-            columnIndex <=
-                bounds.lastColumn;
-            columnIndex++
+            let rowIndex = bounds.firstRow;
+            rowIndex <= bounds.lastRow;
+            rowIndex++
         ) {
-            const column =
-                bounds.displayedColumns[
-                    columnIndex
-                ];
+            const rowNode =
+                gridApi.getDisplayedRowAtIndex(
+                    rowIndex
+                );
 
-            rowNode.setDataValue(
-                column,
-                ""
-            );
+            if (!rowNode) {
+                continue;
+            }
+
+            for (
+                let columnIndex =
+                    bounds.firstColumn;
+                columnIndex <=
+                    bounds.lastColumn;
+                columnIndex++
+            ) {
+                const column =
+                    bounds.displayedColumns[
+                        columnIndex
+                    ];
+
+                rowNode.setDataValue(
+                    column,
+                    ""
+                );
+            }
         }
-    }
+    });
 
     gridApi.refreshCells({
         force: true

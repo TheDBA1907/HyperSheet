@@ -414,6 +414,7 @@ async function hsAddDimension() {
             body: JSON.stringify({ name, members, existing }),
         });
         modal.hidden = true;
+        hsUndoForget(hsState.file); // the cells have other coordinates now
         await hsOpenFile(hsState.file);
         hsChangeLayout(layout => {
             if (!layout.columns.includes(name) && !layout.rows.includes(name)) layout.columns.unshift(name);
@@ -502,6 +503,7 @@ async function hsLinkToCalendar(dimension) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ year }),
         });
+        hsUndoForget(hsState.file); // the cells have other coordinates now
         await hsOpenFile(hsState.file);
         hsShowSaveStatus();
         hsShowMessage(`“${dimension}” is on the calendar: ${body.linked} months of ${year}. Drag Year, Half, Quarter or Month from Date.`, false);
@@ -735,7 +737,7 @@ function hsCalendarFill(direction) {
     if (filled.length && !confirm(`${filled.length} of these cells already have something in them. Write over them?`)) {
         return;
     }
-    targets.forEach(([r, c], i) => gridApi.getDisplayedRowAtIndex(r).setDataValue(fields[c], values[i]));
+    hsUndoGroup(() => targets.forEach(([r, c], i) => gridApi.getDisplayedRowAtIndex(r).setDataValue(fields[c], values[i])));
     document.querySelector("#calModal").hidden = true;
     const last = targets[targets.length - 1];
     gridApi.setFocusedCell(last[0], fields[last[1]]);
@@ -1630,6 +1632,8 @@ async function hsWriteCell(node, field, rawValue, oldValue) {
     const writeId = ++hsWriteCount;
     hsLastWrite.set(cell, writeId);
     const isLatest = () => hsLastWrite.get(cell) === writeId;
+    const undoCell = { row: node.data._r, field, coords, before: oldValue ?? null, after: rawValue ?? null };
+    const undoStep = hsUndoAdd(file, [undoCell]);
     hsKeepInResult(node, field, rawValue);
     hsRefresh.writes += 1;
     try {
@@ -1638,12 +1642,16 @@ async function hsWriteCell(node, field, rawValue, oldValue) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ cells: [{ coords, value: rawValue === undefined ? null : rawValue }] }),
         }, file);
+        if (body.values[0] === undoCell.before) {
+            hsUndoRemove(node.data._result.file, undoStep); // the same number again: nothing to take back
+        }
         if (isLatest()) { // a late answer must not cover a newer value
             hsSetCellSilently(node, field, body.values[0]);
         }
         const where = Object.values(coords).join(" / ");
         hsShowMessage(body.values[0] === null ? `Cleared: ${where}` : `Saved: ${where}`, false);
     } catch (error) {
+        hsUndoRemove(node.data._result.file, undoStep);
         if (isLatest()) {
             hsSetCellSilently(node, field, oldValue);
         }
@@ -1699,6 +1707,7 @@ window.hsPasteText = async function (text) {
     const lines = text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
     const rowCount = gridApi.getDisplayedRowCount();
     const cells = [];
+    const undoCells = [];
     let skipped = 0;
     let formulaSkipped = 0;
     lines.forEach((line, r) => {
@@ -1714,12 +1723,14 @@ window.hsPasteText = async function (text) {
                 return;
             }
             const node = gridApi.getDisplayedRowAtIndex(rowIndex);
-            const coords = hsCellCoords(node.data._r, column.getColDef().field);
+            const field = column.getColDef().field;
+            const coords = hsCellCoords(node.data._r, field);
             if (hsCoordsFormula(coords)) {
                 formulaSkipped += 1; // calculated cells are never overwritten
                 return;
             }
             cells.push({ coords, value: raw.trim() });
+            undoCells.push({ row: node.data._r, field, coords, before: node.data[field] ?? null, after: raw.trim() });
         });
     });
     if (cells.length === 0) {
@@ -1730,18 +1741,22 @@ window.hsPasteText = async function (text) {
     }
     gridApi.setFocusedCell(focused.rowIndex, focused.column.getColId());
     hsRefresh.writes += 1;
+    const file = hsState.file;
+    const undoStep = hsUndoAdd(file, undoCells);
     try {
-        await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/cells`, {
+        const body = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(file)}/cells`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ cells }),
         });
+        hsShowWritten(file, undoCells, body.values);
         let extra = skipped ? ` · ${skipped} values were outside the table and skipped` : "";
         if (formulaSkipped) {
             extra += ` · ${formulaSkipped} formula cells were left unchanged`;
         }
         hsShowMessage(`Pasted ${cells.length} cells${extra}`, false);
     } catch (error) {
+        hsUndoRemove(file, undoStep);
         hsShowMessage(`Nothing pasted: ${error.message}`, true);
     } finally {
         hsWriteFinished();
@@ -2548,6 +2563,7 @@ async function hsLoadPicked(picked) {
         hsDisk.dirty.delete(name);
         if (picked.handle) await hsRecentAdd(name, picked.handle);
         await hsRefreshFileList(name);
+        hsUndoForget(name); // may have replaced a workbook of the same name
         await hsOpenFile(name);
         hsShowMessage(picked.handle
             ? `Opened ${picked.file.name} from your computer.`
@@ -2608,6 +2624,7 @@ async function hsSaveToDisk(asNew) {
                 delete hsDisk.handles[hsState.file];
                 // same workbook, new name: the open groups stay open
                 hsGroups.key = hsGroups.key.replace(hsState.file + HS_SEP, () => name + HS_SEP);
+                hsUndoRename(hsState.file, name);
                 hsState.file = name;
                 [hsState.lastResult, hsState.rawResult].forEach(r => { if (r) r.file = name; });
                 await hsRefreshFileList(name);
@@ -2994,12 +3011,14 @@ function hsShowBlankGrid(rows, hint) {
     document.querySelector("#dimensionList").innerHTML = `<p class="hint">${hint}</p>`;
     gridApi.setGridOption("columnDefs", createGridColumns(createEmptyColumns()));
     gridApi.setGridOption("rowData", rows || createEmptyRows(EMPTY_ROW_COUNT));
+    if (window.hsView !== "workbench") hsUndoForget(""); // this sheet always starts empty
     hsShowSaveStatus();
 }
 
 function hsShowWorkbench() {
     if (window.hsView === "workbench") return;
     if (hsState.file) hsBench.lastFile = hsState.file;
+    gridApi.stopEditing(); // before the view changes: Ctrl+Z keeps each table's steps apart
     hsSetView("workbench");
     hsShowBlankGrid(hsBench.rows, HS_BENCH_HINT);
     hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
@@ -3505,6 +3524,7 @@ async function hsDelete(kind) {
     }
     try {
         const result = await hsFetchJson(`${base}?${query}`, { method: "DELETE" });
+        hsUndoForget(hsState.file); // older steps may name a deleted item
         await hsReloadModel();
         hsShowMessage(`Deleted ${item.dim} “${item.member}”${result.deleted_cells ? ` and ${result.deleted_cells.toLocaleString("tr-TR")} cells` : ""}`, false);
     } catch (error) {
@@ -3515,6 +3535,7 @@ async function hsDelete(kind) {
 // --- blank sheet: shift cells like Excel (the blank sheet is not saved yet)
 
 function hsBlankInsert(kind, count) {
+    hsUndoForget(hsUndoTable()); // the cells move: older steps would go to the wrong place
     const focused = hsFocusOrFirst();
     if (kind === "row") {
         const b = getSelectionBounds();
@@ -3543,6 +3564,7 @@ function hsBlankInsert(kind, count) {
 }
 
 function hsBlankDelete(kind, count) {
+    hsUndoForget(hsUndoTable());
     const focused = hsFocusOrFirst();
     if (kind === "row") {
         const b = getSelectionBounds();
@@ -3951,6 +3973,7 @@ async function hsCommitXray(box, overwrite) {
         hsDisk.dirty.add(body.file);
         delete hsDisk.handles[body.file];
         await hsRefreshFileList(body.file);
+        hsUndoForget(body.file); // may have replaced a workbook of the same name
         await hsOpenFile(body.file);
         const formulas = Object.entries(body.formulas).map(([k, v]) => `${k} = ${v}`).join(", ");
         const head = `${body.cells} hücre aktarıldı` + (formulas ? ` · formüller: ${formulas}` : "")
@@ -4126,6 +4149,7 @@ async function hsCommitImport(event, overwrite) {
         hsDisk.dirty.add(body.file);
         delete hsDisk.handles[body.file];
         await hsRefreshFileList(body.file);
+        hsUndoForget(body.file); // may have replaced a workbook of the same name
         await hsOpenFile(body.file);
         const skipped = body.skipped_text_values
             ? ` · ${body.skipped_text_values} non-numeric values in measure columns were skipped`
