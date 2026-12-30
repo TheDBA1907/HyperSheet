@@ -905,13 +905,21 @@ function hsRenderMeasureList() {
     }));
 }
 
-async function hsReloadModel() {
+async function hsReloadModel(formulaChanged = false) {
     // Reload dimensions/formulas but keep the user's layout
     const model = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/model`);
     hsState.model = model;
     hsState.layout = hsSanitizeLayout(hsState.layout, model) || hsDefaultLayout(model);
     hsScheduleLayoutSave();
     hsRenderPanels();
+    if (formulaChanged) {
+        // Drawing the table again would throw away a number that is being typed. The refresh
+        // changes only the numbers, or waits until the edit ends when a column comes or goes.
+        hsRefresh.needed = true;
+        hsRefresh.whileTyping = true;
+        hsRefreshSoon();
+        return;
+    }
     await hsRunPivot();
 }
 
@@ -919,18 +927,28 @@ async function hsSaveFormula(dim, name, expression, previousName) {
     if (previousName && previousName.toLowerCase() !== name.toLowerCase()) {
         throw new Error("Renaming a formula is not supported yet; delete it and create a new one.");
     }
+    const isNew = hsFormulaText(dim, name) === null;
     await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/formulas`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ dimension: dim, name, expression }),
     });
-    // A new formula should be visible even if the measure list is filtered
-    const filtered = hsState.layout.filters[dim];
-    if (filtered && !filtered.some(m => m.toLowerCase() === name.toLowerCase())) {
+    // A new formula should be visible even if the measure list is filtered. Not when the measures are
+    // only in Filters: there the formula would be added to the picked measure, the table would
+    // become read-only, and the number typed next would be lost.
+    const l = hsState.layout;
+    const shown = l.rows.includes(dim) || l.columns.includes(dim);
+    const filtered = l.filters[dim];
+    if (shown && filtered && !filtered.some(m => m.toLowerCase() === name.toLowerCase())) {
         filtered.push(name);
     }
-    await hsReloadModel();
-    hsShowMessage(`Formula saved: ${name} = ${hsFormulaText(dim, name) ?? expression}`, false);
+    await hsReloadModel(true);
+    const next = !isNew ? "" : shown ? hsColumnsWaitText() : filtered ? " · pick it in Filters to see it" : "";
+    hsShowMessage(`Formula saved: ${name} = ${hsFormulaText(dim, name) ?? expression}${next}`, false);
+}
+
+function hsColumnsWaitText() {
+    return hsIsTyping() ? " · the table follows when you finish typing" : "";
 }
 
 async function hsDeleteFormula(dim, name) {
@@ -939,8 +957,8 @@ async function hsDeleteFormula(dim, name) {
             `${HS_API}/files/${encodeURIComponent(hsState.file)}/formulas?dimension=${encodeURIComponent(dim)}&member=${encodeURIComponent(name)}`,
             { method: "DELETE" },
         );
-        await hsReloadModel();
-        hsShowMessage(`Formula deleted: ${name}`, false);
+        await hsReloadModel(true);
+        hsShowMessage(`Formula deleted: ${name}${hsColumnsWaitText()}`, false);
     } catch (error) {
         hsShowMessage(`Not deleted: ${error.message}`, true);
     }
@@ -1140,14 +1158,19 @@ async function hsFetchPivot(requestId) {
 // After a write the formulas and subtotals are asked again, without disturbing the user:
 // - one refresh for many writes, only when every write has been answered (an earlier
 //   answer would bring the old value back);
-// - never while a cell or the formula bar is being edited: it waits until the edit ends;
+// - never while a cell or the formula bar is being edited: it waits until the edit ends. Only after
+//   a formula change the numbers are renewed around the open edit (never a redraw);
 // - a row or column that lost its last number stays, empty, so a new number can be typed there.
-const hsRefresh = { needed: false, writes: 0, loading: 0, timer: null };
+const hsRefresh = { needed: false, whileTyping: false, writes: 0, loading: 0, timer: null };
 let hsBarEdited = false; // the formula bar holds text that is not applied yet, focused or not
 
-function hsRefreshMustWait() {
-    return hsRefresh.writes > 0 || hsRefresh.loading > 0 || gridApi.getEditingCells().length > 0
+function hsIsTyping() {
+    return gridApi.getEditingCells().length > 0
         || hsBarEdited || document.activeElement === document.querySelector("#formulaInput");
+}
+
+function hsRefreshMustWait() {
+    return hsRefresh.writes > 0 || hsRefresh.loading > 0 || (!hsRefresh.whileTyping && hsIsTyping());
 }
 
 function hsRefreshSoon() {
@@ -1171,7 +1194,10 @@ async function hsRefreshNow() {
             hsRefresh.needed = true;
             return;
         }
-        hsUpdatePivotGrid(hsKeepEmptied(result, hsState.rawResult));
+        hsRefresh.whileTyping = false;
+        if (!hsUpdatePivotGrid(hsKeepEmptied(result, hsState.rawResult))) {
+            hsRefresh.needed = true; // the table must be drawn again: after the edit
+        }
     } catch (error) {
         if (requestId === hsPivotRequestId && hsState.file !== file) {
             hsRefresh.needed = true; // Save gave the workbook another name meanwhile: ask again
@@ -1204,8 +1230,13 @@ function hsKeepEmptied(result, before) {
         addUpTo(now.length);
         return out;
     };
-    const rows = merge(before.row_headers, result.row_headers);
-    const columns = merge(before.column_headers, result.column_headers);
+    const exists = dims => { // a deleted formula does not keep its place
+        const members = dims.map(d => (hsState.model.dimensions.find(m => m.name === d) || {}).members);
+        return header => header.every((label, i) => !members[i] || members[i].includes(label));
+    };
+    const l = hsState.layout;
+    const rows = merge(before.row_headers.filter(exists(l.rows)), result.row_headers);
+    const columns = merge(before.column_headers.filter(exists(l.columns)), result.column_headers);
     const line = values => columns.map(c => (values && c.at >= 0 ? values[c.at] : null));
     return {
         ...result,
@@ -1488,10 +1519,11 @@ function hsRenderPivotGrid(rawResult) {
 // New numbers for the table on screen. Same rows and columns: only the numbers change, so
 // scroll, focus and selection stay as they are. Otherwise (a new row came in, ...) the
 // table is drawn again and focus / selection follow their own row, never the row that took its place.
+// Returns false, and changes nothing, when it must be drawn again while the user is typing.
 function hsUpdatePivotGrid(rawResult) {
     const before = hsState.lastResult;
     const result = hsGroupedResult(rawResult);
-    const shape = r => JSON.stringify([r.row_headers, r.column_headers, r.sub]);
+    const shape = r => JSON.stringify([r.row_headers, r.column_headers, r.sub, r.layoutKey]);
     if (shape(before) === shape(result)) {
         result.writable = hsState.writable;
         hsState.rawResult = rawResult;
@@ -1503,7 +1535,10 @@ function hsUpdatePivotGrid(rawResult) {
         gridApi.refreshCells();
         hsWidenClippedColumns();
         hsUpdateFormulaBar();
-        return;
+        return true;
+    }
+    if (hsIsTyping()) {
+        return false;
     }
 
     const rowKey = (r, i) => JSON.stringify([r.row_headers[i], r.sub ? r.sub[i] : 0]);
@@ -1536,6 +1571,7 @@ function hsUpdatePivotGrid(rawResult) {
         if (active && active !== document.body && !inGrid) active.focus(); // a dialog, a search box ...
     }
     hsUpdateFormulaBar();
+    return true;
 }
 
 // A new number may be longer than its column. Only those columns grow: widths set by hand stay.

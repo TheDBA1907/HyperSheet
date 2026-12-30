@@ -21,7 +21,12 @@ def test_every_write_asks_for_a_refresh():
 def test_refresh_waits_for_writes_and_open_edits():
     """Yazılmakta olan metin bozulmaz: hem istekten önce hem yanıt gelince bakılır."""
     wait = function("hsRefreshMustWait")
-    assert "hsRefresh.writes > 0" in wait and "getEditingCells()" in wait and "#formulaInput" in wait
+    typing = function("hsIsTyping")
+    assert "hsRefresh.writes > 0" in wait and "getEditingCells()" in typing and "#formulaInput" in typing
+    # only a formula change may renew the numbers around an open edit, and that never redraws
+    assert "(!hsRefresh.whileTyping && hsIsTyping())" in wait
+    update = function("hsUpdatePivotGrid")
+    assert update.index("if (hsIsTyping()) {") < update.index("hsRenderPivotGrid(rawResult);")
     assert function("hsRefreshNow").count("hsRefreshMustWait()") == 2
     assert 'addEventListener("cellEditingStopped", hsRefreshSoon)' in SRC
     assert 'input.addEventListener("blur", hsRefreshSoon)' in SRC
@@ -39,13 +44,13 @@ def test_focus_never_moves_to_the_row_that_took_the_place():
 
 def test_unapplied_formula_bar_text_is_not_overwritten():
     """Çubuktaki kaydedilmemiş metin, onay düğmesi basılıyken ya da odak düğmedeyken de korunur."""
-    assert "hsBarEdited ||" in function("hsRefreshMustWait")
+    assert "hsBarEdited ||" in function("hsIsTyping")
     assert "(hsBarEdited && !discard)" in function("hsUpdateFormulaBar")
     assert 'apply.addEventListener("mousedown", event => event.preventDefault());' in SRC
 
 
 def test_emptied_rows_stay_until_layout_or_workbook_changes():
-    assert "hsUpdatePivotGrid(hsKeepEmptied(result, hsState.rawResult));" in function("hsRefreshNow")
+    assert "hsUpdatePivotGrid(hsKeepEmptied(result, hsState.rawResult))" in function("hsRefreshNow")
     assert "before.layoutKey !== result.layoutKey" in function("hsKeepEmptied")
     assert "hsKeepEmptied" not in function("hsRunPivot")
 

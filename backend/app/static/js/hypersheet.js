@@ -115,11 +115,15 @@ function navigateToNextCell(params) {
     };
 }
 
+// While a cell is edited, AG Grid keeps asking from the cell given back here until it finds one
+// that can be edited: giving back the same read-only cell every time froze the page.
 function tabToNextCell(params) {
     const nextCell = params.nextCellPosition;
 
     if (!nextCell) {
-        return params.previousCellPosition;
+        // the edge of the table: stay in the cell that was being edited
+        return (params.editing && params.api.getFocusedCell()) ||
+            params.previousCellPosition;
     }
 
     if (nextCell.column.getColId() === "rowNumber") {
@@ -130,6 +134,15 @@ function tabToNextCell(params) {
 
         if (!firstDataColumn) {
             return params.previousCellPosition;
+        }
+
+        if (
+            params.editing &&
+            !firstDataColumn.isCellEditable(
+                params.api.getDisplayedRowAtIndex(nextCell.rowIndex)
+            )
+        ) {
+            return nextCell; // a row label: go on looking past the row number
         }
 
         return {
@@ -304,8 +317,60 @@ function escapeHtml(value) {
         .replaceAll('"', "&quot;")
         .replaceAll("'", "&#039;");
 }
+// Is there a cell that can be edited after (backwards: before) this one, in Tab order?
+function hasEditableCellAfter(cell, backwards) {
+    if (!cell) {
+        return true; // not known: leave Tab to the grid
+    }
+
+    const columns = gridApi.getAllDisplayedColumns();
+    const step = backwards ? -1 : 1;
+    let columnIndex = columns.indexOf(cell.column) + step;
+
+    for (
+        let row = cell.rowIndex;
+        row >= 0 && row < gridApi.getDisplayedRowCount();
+        row += step
+    ) {
+        const node = gridApi.getDisplayedRowAtIndex(row);
+        for (; columnIndex >= 0 && columnIndex < columns.length; columnIndex += step) {
+            if (columns[columnIndex].isCellEditable(node)) {
+                return true;
+            }
+        }
+        columnIndex = backwards ? columns.length - 1 : 0;
+    }
+
+    return false;
+}
+
+// The cell where Tab saved a number and had nowhere to go. The next digit was meant for a next
+// cell: typed here it would replace the number that was just saved.
+let tabStoppedAt = null;
+
+function typedAfterLastTab(event) {
+    if (!tabStoppedAt || event.key === "Tab" || event.key === "Shift") {
+        return false;
+    }
+    const cell = gridApi.getFocusedCell();
+    const typed = event.key.length === 1 && !event.ctrlKey && !event.metaKey;
+    if (typed && cell && cell.rowIndex === tabStoppedAt.rowIndex && cell.column === tabStoppedAt.column) {
+        return true;
+    }
+    tabStoppedAt = null; // any other key: the user goes on on purpose
+    return false;
+}
+
 function handleGridNavigationKey(event) {
     if (!gridApi) {
+        return;
+    }
+
+    if (typedAfterLastTab(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        hsShowMessage("There is no next cell: the number before Tab is saved, this key was not typed. Click the cell to change it.", true);
         return;
     }
 
@@ -318,6 +383,31 @@ function handleGridNavigationKey(event) {
         gridApi.stopEditing(true);
         if (cell) {
             gridApi.setFocusedCell(cell.rowIndex, cell.column.getColId());
+        }
+        return;
+    }
+
+    if (
+        event.key === "Tab" &&
+        window.hsPivotMode &&
+        gridApi.getEditingCells().length > 0 &&
+        !hasEditableCellAfter(gridApi.getFocusedCell(), event.shiftKey)
+    ) {
+        // The last (or first) number of the table: save it and move on as Tab does when nothing is
+        // edited. Opening the same cell again would let the next digit replace the saved number.
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        const cell = gridApi.getFocusedCell();
+        gridApi.stopEditing();
+        if (event.shiftKey) {
+            gridApi.tabToPreviousCell();
+        } else {
+            gridApi.tabToNextCell();
+        }
+        const now = gridApi.getFocusedCell();
+        if (now && now.rowIndex === cell.rowIndex && now.column === cell.column) {
+            tabStoppedAt = cell;
         }
         return;
     }
@@ -433,6 +523,8 @@ function handleGridNavigationKey(event) {
     );
 }
 function handleCellMouseDown(params) {
+    tabStoppedAt = null;
+
     if (!params.column || params.column.getColId() === "rowNumber") {
         return;
     }
