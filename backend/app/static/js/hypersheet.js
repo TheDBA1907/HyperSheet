@@ -854,6 +854,37 @@ async function copySelectedCells(clearAfterCopy) {
     }
 }
 
+// The numbers behind the text copied last. As text 1.234 can be read as 1234 (Turkish thousands),
+// so a number copied here is pasted as the number itself.
+const copiedCells = { text: null, rows: [] };
+
+function rememberCopied(text, rows) {
+    copiedCells.text = text;
+    copiedCells.rows = rows;
+    return text;
+}
+
+// The number copied from this place of the text; undefined: the text comes from somewhere else, or was no number
+function copiedNumber(text, row, column) {
+    const value = copiedCells.text === text && copiedCells.rows[row] ? copiedCells.rows[row][column] : undefined;
+    return typeof value === "number" ? value : undefined;
+}
+
+// One copied value and several selected cells: every selected cell gets it, as in Excel.
+// null: paste as a block from one cell. (The arrow keys leave the old selection behind.)
+function getPasteFillBounds(text) {
+    const bounds = getSelectionBounds();
+    const focused = gridApi.getFocusedCell();
+    if (!bounds || !focused || /[\t\n]/.test(text.replace(/\n$/, "")) ||
+        (bounds.firstRow === bounds.lastRow && bounds.firstColumn === bounds.lastColumn)) {
+        return null;
+    }
+    const column = bounds.displayedColumns.findIndex(c => c.getColId() === focused.column.getColId());
+    const inside = focused.rowIndex >= bounds.firstRow && focused.rowIndex <= bounds.lastRow &&
+        column >= bounds.firstColumn && column <= bounds.lastColumn;
+    return inside ? bounds : null;
+}
+
 function buildSelectedCellsClipboardText() {
     const bounds = getSelectionBounds();
 
@@ -862,6 +893,7 @@ function buildSelectedCellsClipboardText() {
     }
 
     const clipboardRows = [];
+    const copiedRows = [];
 
     for (
         let rowIndex = bounds.firstRow;
@@ -878,6 +910,7 @@ function buildSelectedCellsClipboardText() {
         }
 
         const clipboardColumns = [];
+        const copiedColumns = [];
 
         for (
             let columnIndex = bounds.firstColumn;
@@ -898,14 +931,16 @@ function buildSelectedCellsClipboardText() {
             clipboardColumns.push(
                 normalizeClipboardValue(value)
             );
+            copiedColumns.push(value);
         }
 
         clipboardRows.push(
             clipboardColumns.join("\t")
         );
+        copiedRows.push(copiedColumns);
     }
 
-    return clipboardRows.join("\n");
+    return rememberCopied(clipboardRows.join("\n"), copiedRows);
 }
 
 function buildFocusedCellClipboardText() {
@@ -935,7 +970,7 @@ function buildFocusedCellClipboardText() {
             colKey: focusedCell.column
         });
 
-    return normalizeClipboardValue(value);
+    return rememberCopied(normalizeClipboardValue(value), [[value]]);
 }
 
 function normalizeClipboardValue(value) {
@@ -1081,6 +1116,20 @@ function pasteClipboardText(text) {
         ] === ""
     ) {
         clipboardRows.pop();
+    }
+
+    const fill = getPasteFillBounds(clipboardRows.join("\n"));
+    if (fill) {
+        hsUndoGroup(() => {
+            for (let row = fill.firstRow; row <= fill.lastRow; row++) {
+                const rowNode = gridApi.getDisplayedRowAtIndex(row);
+                for (let column = fill.firstColumn; rowNode && column <= fill.lastColumn; column++) {
+                    rowNode.setDataValue(displayedColumns[column], clipboardRows[0]);
+                }
+            }
+        });
+        gridApi.refreshCells({ force: true });
+        return;
     }
 
     // More rows than the sheet has: the sheet grows. More columns: refuse, never drop them silently.

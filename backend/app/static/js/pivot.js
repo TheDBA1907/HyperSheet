@@ -1684,6 +1684,8 @@ window.hsPasteText = async function (text) {
         hsShowMessage("This view is read-only: some dimensions are added together.", true);
         return;
     }
+    text = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
+    const fill = getPasteFillBounds(text);
     const focused = gridApi.getFocusedCell();
     const valueColumns = gridApi.getAllDisplayedColumns()
         .filter(c => (c.getColDef().field || "").startsWith("c"));
@@ -1704,37 +1706,54 @@ window.hsPasteText = async function (text) {
         return;
     }
 
-    const lines = text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
     const rowCount = gridApi.getDisplayedRowCount();
     const cells = [];
     const undoCells = [];
     let skipped = 0;
     let formulaSkipped = 0;
-    lines.forEach((line, r) => {
-        line.split("\t").forEach((raw, rawCol) => {
-            const c = rawCol - skipLabels;
-            if (c < 0) {
-                return; // a copied row label: labels are not pasted over
+    let totalSkipped = 0;
+    const put = (rowIndex, column, value) => {
+        const node = gridApi.getDisplayedRowAtIndex(rowIndex);
+        const field = column.getColDef().field;
+        const coords = hsCellCoords(node.data._r, field);
+        if (hsCoordsFormula(coords)) {
+            formulaSkipped += 1; // calculated cells are never overwritten
+            return;
+        }
+        cells.push({ coords, value });
+        undoCells.push({ row: node.data._r, field, coords, before: node.data[field] ?? null, after: value });
+    };
+    if (fill) {
+        const value = copiedNumber(text, 0, 0) ?? text.trim();
+        const columns = fill.displayedColumns.slice(fill.firstColumn, fill.lastColumn + 1).filter(c => valueColumns.includes(c));
+        for (let rowIndex = fill.firstRow; rowIndex <= Math.min(fill.lastRow, rowCount - 1); rowIndex++) {
+            if (gridApi.getDisplayedRowAtIndex(rowIndex).data._sub) {
+                totalSkipped += columns.length; // a group's total is calculated from the rows inside it
+            } else {
+                columns.forEach(column => put(rowIndex, column, value));
             }
-            const rowIndex = focused.rowIndex + r;
-            const column = valueColumns[startCol + c];
-            if (rowIndex >= rowCount || !column) {
-                skipped += 1;
-                return;
-            }
-            const node = gridApi.getDisplayedRowAtIndex(rowIndex);
-            const field = column.getColDef().field;
-            const coords = hsCellCoords(node.data._r, field);
-            if (hsCoordsFormula(coords)) {
-                formulaSkipped += 1; // calculated cells are never overwritten
-                return;
-            }
-            cells.push({ coords, value: raw.trim() });
-            undoCells.push({ row: node.data._r, field, coords, before: node.data[field] ?? null, after: raw.trim() });
+        }
+    } else {
+        text.split("\n").forEach((line, r) => {
+            line.split("\t").forEach((raw, rawCol) => {
+                const c = rawCol - skipLabels;
+                if (c < 0) {
+                    return; // a copied row label: labels are not pasted over
+                }
+                const rowIndex = focused.rowIndex + r;
+                const column = valueColumns[startCol + c];
+                if (rowIndex >= rowCount || !column) {
+                    skipped += 1;
+                    return;
+                }
+                put(rowIndex, column, copiedNumber(text, r, rawCol) ?? raw.trim());
+            });
         });
-    });
+    }
     if (cells.length === 0) {
-        if (formulaSkipped) {
+        if (totalSkipped) {
+            hsShowMessage("Those cells are totals; open the group and paste into the rows inside it.", true);
+        } else if (formulaSkipped) {
             hsShowMessage("Those cells are formulas; they are calculated and cannot be pasted into.", true);
         }
         return;
@@ -1753,6 +1772,9 @@ window.hsPasteText = async function (text) {
         let extra = skipped ? ` · ${skipped} values were outside the table and skipped` : "";
         if (formulaSkipped) {
             extra += ` · ${formulaSkipped} formula cells were left unchanged`;
+        }
+        if (totalSkipped) {
+            extra += ` · ${totalSkipped} total cells were left unchanged`;
         }
         hsShowMessage(`Pasted ${cells.length} cells${extra}`, false);
     } catch (error) {
