@@ -12,7 +12,7 @@ const widths = { a: 64, b: 64, c: 200 };
 const gridApi = { getDisplayedRowAtIndex: r => rows[r] && { data: rows[r], rowIndex: r },
     getColumn: f => ({ getColDef: () => ({ maxWidth: 400 }), getActualWidth: () => widths[f] }),
     setColumnWidths: list => list.forEach(w => { widths[w.key] = w.newWidth; }) };
-""" + function("hypersheet.js", "hsFitColumns")
+""" + function("hypersheet.js", "hsFitColumns") + function("hypersheet.js", "hsFitSteps")
 
 
 def fit(rows, first=0, last=None):

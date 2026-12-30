@@ -28,6 +28,8 @@ const gridApi = { getDisplayedRowAtIndex: r => rows[r] && nodeAt(r), getEditingC
 const type = (r, field, value) => nodeAt(r).setDataValue(field, value);
 const undo = () => window.hsUndoCells(false), redo = () => window.hsUndoCells(true);
 let out = [];
+const hsUpdateFormulaBar = () => {}; window.hsSheetRecalc = () => {};
+const hsRunSteps = work => { while (!work.next().done); };   // test_busy_paste.py
 """
 
 

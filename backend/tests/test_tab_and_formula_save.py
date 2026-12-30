@@ -18,7 +18,7 @@ NODE = shutil.which("node")
 
 def function(file, name):
     src = (JS / file).read_text(encoding="utf-8")
-    return re.search(rf"^(?:async )?function {name}\(.*?\n}}\n", src, re.S | re.M).group(0)
+    return re.search(rf"^(?:async )?function\*? {name}\(.*?\n}}\n", src, re.S | re.M).group(0)
 
 
 def run(code):

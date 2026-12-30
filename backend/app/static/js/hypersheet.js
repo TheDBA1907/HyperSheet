@@ -1127,16 +1127,13 @@ function pasteClipboardText(text) {
 
     const fill = getPasteFillBounds(clipboardRows.join("\n"));
     if (fill) {
-        hsUndoGroup(() => {
-            for (let row = fill.firstRow; row <= fill.lastRow; row++) {
-                const rowNode = gridApi.getDisplayedRowAtIndex(row);
-                for (let column = fill.firstColumn; rowNode && column <= fill.lastColumn; column++) {
-                    rowNode.setDataValue(displayedColumns[column], clipboardRows[0]);
-                }
+        const cells = [];
+        for (let row = fill.firstRow; row <= fill.lastRow; row++) {
+            for (let column = fill.firstColumn; column <= fill.lastColumn; column++) {
+                cells.push({ rowIndex: row, field: displayedColumns[column].getColId(), value: clipboardRows[0] });
             }
-        });
-        gridApi.refreshCells({ force: true });
-        return;
+        }
+        return hsRunSteps(hsPasteSteps(cells), cells.length, "Pasting…");
     }
 
     // More rows than the sheet has: the sheet grows. More columns: refuse, never drop them silently.
@@ -1148,107 +1145,55 @@ function pasteClipboardText(text) {
         }
         return;
     }
-    const missingRows = startCell.rowIndex + clipboardRows.length - gridApi.getDisplayedRowCount();
-    if (missingRows > 0) {
-        gridApi.applyTransaction({ add: createEmptyRows(missingRows) });
-    }
+    const cells = [];
+    clipboardRows.forEach((clipboardRow, rowOffset) => clipboardRow.split("\t").forEach((value, columnOffset) => cells.push({
+        rowIndex: startCell.rowIndex + rowOffset,
+        field: displayedColumns[startColumnIndex + columnOffset].getColId(),
+        value,
+    })));
 
-    let lastRowIndex =
-        startCell.rowIndex;
+    return hsRunSteps(hsPasteSteps(cells, {
+        fields: displayedColumns.slice(startColumnIndex, startColumnIndex + pastedColumns).map(column => column.getColId()),
+        firstRow: startCell.rowIndex,
+        lastRow: startCell.rowIndex + clipboardRows.length - 1,
+    }), cells.length, "Pasting…");
+}
 
-    let lastColumnIndex =
-        startColumnIndex;
-
-    hsUndoGroup(() => clipboardRows.forEach(
-        function (clipboardRow, rowOffset) {
-            const targetRowIndex =
-                startCell.rowIndex +
-                rowOffset;
-
-            const rowNode =
-                gridApi.getDisplayedRowAtIndex(
-                    targetRowIndex
-                );
-
-            if (!rowNode) {
-                return;
+// The paste in steps (busy.js). block: a table pasted from one cell; the sheet and its columns grow
+// to hold it and it becomes the selection. Without block: one value into the selected cells.
+function* hsPasteSteps(cells, block) {
+    const table = hsUndoTable();
+    const changed = [];
+    try {
+        if (block) {
+            const missing = block.lastRow + 1 - gridApi.getDisplayedRowCount();
+            for (let added = 0; added < missing; added += 1000) {
+                gridApi.applyTransaction({ add: createEmptyRows(Math.min(missing - added, 1000)) });
+                yield 0.4 * added / missing;
             }
-
-            const clipboardColumns =
-                clipboardRow.split("\t");
-
-            clipboardColumns.forEach(
-                function (
-                    clipboardValue,
-                    columnOffset
-                ) {
-                    const targetColumnIndex =
-                        startColumnIndex +
-                        columnOffset;
-
-                    const targetColumn =
-                        displayedColumns[
-                            targetColumnIndex
-                        ];
-
-                    if (!targetColumn) {
-                        return;
-                    }
-
-                    rowNode.setDataValue(
-                        targetColumn,
-                        clipboardValue
-                    );
-
-                    lastRowIndex =
-                        Math.max(
-                            lastRowIndex,
-                            targetRowIndex
-                        );
-
-                    lastColumnIndex =
-                        Math.max(
-                            lastColumnIndex,
-                            targetColumnIndex
-                        );
-                }
-            );
         }
-    ));
-
-    selectionStartCell = {
-        rowIndex: startCell.rowIndex,
-        columnId:
-            displayedColumns[
-                startColumnIndex
-            ].getColId()
-    };
-
-    selectionEndCell = {
-        rowIndex: lastRowIndex,
-        columnId:
-            displayedColumns[
-                lastColumnIndex
-            ].getColId()
-    };
-
-    hsFitColumns(
-        displayedColumns.slice(startColumnIndex, lastColumnIndex + 1).map(column => column.getColId()),
-        startCell.rowIndex, lastRowIndex);
-
-    gridApi.refreshCells({
-        force: true
-    });
-
-    gridApi.setFocusedCell(
-        startCell.rowIndex,
-        startCell.columnId
-    );
+        yield* hsWriteSheet(cells, changed, block ? 0.4 : 0, block ? 0.6 : 1);
+    } finally {
+        if (changed.length) hsUndoAdd(table, changed);
+    }
+    if (block) {
+        yield* hsFitSteps(block.fields, block.firstRow, block.lastRow, 0.6, 1);
+        selectionStartCell = { rowIndex: block.firstRow, columnId: block.fields[0] };
+        selectionEndCell = { rowIndex: block.lastRow, columnId: block.fields[block.fields.length - 1] };
+        gridApi.setFocusedCell(block.firstRow, block.fields[0]);
+    }
+    gridApi.refreshCells({ force: true });
 }
 
 // Columns grow until the text and numbers in these rows can be read, up to their maxWidth. They
 // never get narrower. All rows count, not only those on screen (AG Grid's autosize sees only these).
 function hsFitColumns(fields, firstRow, lastRow) {
+    const steps = hsFitSteps(fields, firstRow, lastRow);
+    while (!steps.next().done);
+}
+
+// The same in steps (busy.js); from..to is its part of the bar
+function* hsFitSteps(fields, firstRow, lastRow, from = 0, to = 1) {
     const cell = document.querySelector('#hypersheet-grid .ag-cell[col-id^="col_"]');
     if (!cell || !fields.length) {
         return;
@@ -1262,6 +1207,9 @@ function hsFitColumns(fields, firstRow, lastRow) {
         const node = gridApi.getDisplayedRowAtIndex(row);
         if (!node) {
             break;
+        }
+        if (row % 200 === 199) {
+            yield from + (to - from) * (row - firstRow) / (lastRow - firstRow + 1);
         }
         const filled = Object.values(node.data).filter(v => String(v ?? "") !== "").length;
         columns.forEach(column => {

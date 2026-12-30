@@ -639,6 +639,47 @@ th {
 
 /* Import dialog */
 
+/* Long work on the sheet (js/busy.js): covers the page, the bar fills */
+.hs-busy {
+    position: fixed;
+    inset: 0;
+    z-index: 1100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.15);
+    cursor: progress;
+}
+
+.hs-busy[hidden] {
+    display: none;
+}
+
+.hs-busy-box {
+    width: 300px;
+    padding: 16px 20px;
+    border-radius: 10px;
+    background: var(--hs-surface, #fff);
+    color: var(--hs-ink, #222);
+    border: 1px solid var(--hs-line, #ccc);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
+    font-size: 13px;
+}
+
+.hs-busy-track {
+    height: 8px;
+    margin-top: 10px;
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--hs-line, #ddd);
+}
+
+.hs-busy-fill {
+    height: 100%;
+    width: 0;
+    background: var(--hs-accent, #83394c);
+}
+
 .modal-backdrop {
     position: fixed;
     inset: 0;

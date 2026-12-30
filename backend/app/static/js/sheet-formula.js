@@ -403,7 +403,14 @@
 
     function hook() {
         if (typeof gridApi === "undefined" || !gridApi) { setTimeout(hook, 200); return; }
-        gridApi.addEventListener("cellValueChanged", () => { if (!window.hsPivotMode) window.hsSheetRecalc(); });
+        // Delete or a drag over many cells reports each one: they share one refresh
+        let waiting = false;
+        gridApi.addEventListener("cellValueChanged", () => {
+            cache = new Map();
+            if (window.hsPivotMode || waiting) return;
+            waiting = true;
+            setTimeout(() => { waiting = false; window.hsSheetRecalc(); }, 0);
+        });
         gridApi.addEventListener("rowDataUpdated", () => { cache = new Map(); });
     }
     hook();

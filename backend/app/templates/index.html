@@ -345,6 +345,12 @@
             <button id="benchToModel" class="btn bench-button" type="button" title="Turns this table into a workbook you can turn and total any way (rows ↔ columns, by quarter, by region …)">Make a Model ▸</button>
         </div>
         <div id="hsMessage" class="hs-message" hidden></div>
+        <div id="hsBusy" class="hs-busy" hidden>
+            <div class="hs-busy-box">
+                <div class="hs-busy-label" id="hsBusyLabel"></div>
+                <div class="hs-busy-track" role="progressbar" aria-labelledby="hsBusyLabel" aria-valuemin="0" aria-valuemax="100"><div class="hs-busy-fill"></div></div>
+            </div>
+        </div>
 
         <div
             id="hypersheet-grid"
@@ -533,6 +539,7 @@
 
 <!-- HyperSheet runs in this browser: data never goes to the server (must load before the other scripts) -->
 <script src="{{ asset('js/browser-backend.js') }}"></script>
+<script src="{{ asset('js/busy.js') }}"></script>
 <script src="{{ asset('js/cell-editor.js') }}"></script>
 <script src="{{ asset('js/hypersheet.js') }}"></script>
 <script src="{{ asset('js/sheet-formula.js') }}"></script>

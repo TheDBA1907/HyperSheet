@@ -16,15 +16,17 @@ const gridApi = { getAllDisplayedColumns: () => columns, getFocusedCell: () => f
 const select = (r1, c1, r2 = r1, c2 = c1) => { selectionStartCell = { rowIndex: r1, columnId: c1 };
     selectionEndCell = { rowIndex: r2, columnId: c2 }; gridApi.setFocusedCell(r1, c1); };
 const getFocusedCellPosition = () => null;
-const hsFitColumns = () => {};   // test_paste_column_width.py
-let steps = 0; const hsUndoGroup = work => { steps += 1; work(); };
+const hsFitSteps = function* () {};   // test_paste_column_width.py
+const hsUndoTable = () => "S", hsUpdateFormulaBar = () => {}; window.hsSheetRecalc = () => {};
+const hsRunSteps = work => { while (!work.next().done); };   // test_busy_paste.py
+let steps = 0; const hsUndoGroup = work => { steps += 1; work(); };   // cell-fill.js
 """
 SHARED = (JS / "hypersheet.js").read_text(encoding="utf-8")
 SHARED = re.search(r"^const copiedCells = .*?;\n", SHARED, re.M).group(0) + "".join(function("hypersheet.js", name) for name in (
     "rememberCopied", "copiedNumber", "getSelectionBounds", "getPasteFillBounds", "buildSelectedCellsClipboardText",
-    "buildFocusedCellClipboardText", "normalizeClipboardValue", "pasteClipboardText"))
+    "buildFocusedCellClipboardText", "normalizeClipboardValue", "pasteClipboardText", "hsPasteSteps")) + function("cell-undo.js", "hsWriteSheet")
 
-BENCH = 'const ids = ["rowNumber", "a", "b", "c"]; const rows = Array.from({ length: 4 }, () => ({}));' + GRID + SHARED + """
+BENCH = 'const hsUndoAdd = () => { steps += 1; }; const ids = ["rowNumber", "a", "b", "c"]; const rows = Array.from({ length: 4 }, () => ({}));' + GRID + SHARED + """
 const text = () => rows.map(r => ["a", "b", "c"].map(c => r[c] ?? ".").join("")).join(" ");
 """
 

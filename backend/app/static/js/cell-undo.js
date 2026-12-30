@@ -8,7 +8,7 @@
 
 const HS_UNDO_STEPS = 20;
 const hsUndoLists = new Map();   // workbook name, or Workbench sheet -> { undo: [step], redo: [step] }
-const hsUndoState = { group: null, applying: false, queue: Promise.resolve() };
+const hsUndoState = { group: null, queue: Promise.resolve() };
 
 function hsUndoTable() {
     if (window.hsPivotMode) return hsState.file;
@@ -73,12 +73,33 @@ function hsUndoValueSetter(params) {
     const after = params.newValue ?? "";
     if (before === after) return false;
     params.data[field] = after;
-    if (!hsUndoState.applying && params.node && params.node.rowIndex !== null) {
+    if (params.node && params.node.rowIndex !== null) {
         const cell = { rowIndex: params.node.rowIndex, field, before, after };
         if (hsUndoState.group) hsUndoState.group.push(cell);
         else hsUndoAdd(hsUndoTable(), [cell]);
     }
     return true;
+}
+
+// Many Workbench cells in one go: [{ rowIndex, field, value }], one refresh at the end instead of
+// one for every cell (setDataValue reports each). Steps for hsRunSteps; `from`..`to` is its part of
+// the bar. The cells that really changed are added to `changed`, for Ctrl+Z.
+function* hsWriteSheet(cells, changed, from = 0, to = 1) {
+    for (let i = 0; i < cells.length; i++) {
+        const { rowIndex, field, value } = cells[i];
+        const node = gridApi.getDisplayedRowAtIndex(rowIndex);
+        if (node) {
+            const before = node.data[field] ?? "";
+            const after = value ?? "";
+            if (before !== after) {
+                node.data[field] = after;
+                changed.push({ rowIndex, field, before, after });
+            }
+        }
+        if (i % 500 === 499) yield from + (to - from) * i / cells.length;
+    }
+    window.hsSheetRecalc();
+    hsUpdateFormulaBar();
 }
 
 // Ctrl+Z (redo: Ctrl+Y). One at a time: a key pressed meanwhile waits for its turn.
@@ -103,7 +124,7 @@ async function hsUndoRun(redo) {
     }
     const word = redo ? "Redone" : "Undone";
     if (!window.hsPivotMode) {
-        hsUndoOnSheet(step, redo);
+        await hsUndoOnSheet(step, redo);
     } else {
         try {
             await hsUndoInWorkbook(table, step, redo);
@@ -118,17 +139,11 @@ async function hsUndoRun(redo) {
     hsShowMessage(`${word}: ${one ? Object.values(one).join(" / ") : `${step.cells.length} cell${step.cells.length > 1 ? "s" : ""}`}`, false);
 }
 
-function hsUndoOnSheet(step, redo) {
-    hsUndoState.applying = true;
-    try {
-        // backwards when undoing: a cell changed twice in one step ends with its first value
-        (redo ? step.cells : [...step.cells].reverse()).forEach(cell => {
-            const node = gridApi.getDisplayedRowAtIndex(cell.rowIndex);
-            if (node) node.setDataValue(cell.field, redo ? cell.after : cell.before);
-        });
-    } finally {
-        hsUndoState.applying = false;
-    }
+async function hsUndoOnSheet(step, redo) {
+    // backwards when undoing: a cell changed twice in one step ends with its first value
+    const cells = (redo ? step.cells : [...step.cells].reverse())
+        .map(cell => ({ ...cell, value: redo ? cell.after : cell.before }));
+    await hsRunSteps(hsWriteSheet(cells, []), cells.length, redo ? "Redoing…" : "Undoing…");
     hsUndoShow(step.cells[0].rowIndex, step.cells[0].field);
 }
 
