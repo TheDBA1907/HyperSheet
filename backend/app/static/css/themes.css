@@ -1069,16 +1069,16 @@ input[type="radio"] {
     text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
-/* the three dots */
+/* the three dots: like the buttons of a macOS window; the chosen one is lit, the others are calmer */
 .theme-picker {
     display: flex;
-    gap: 2px;
+    gap: 0;
 }
 
 .theme-dot {
     display: grid;
     place-items: center;
-    width: 28px;
+    width: 24px;
     height: 32px;
     padding: 0;
     border: 0;
@@ -1088,21 +1088,36 @@ input[type="radio"] {
 
 .theme-dot::before {
     content: "";
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
     border-radius: 50%;
     background: var(--dot);
-    border: 2px solid #ffffff;
-    box-shadow: 0 0 0 1px rgba(var(--hs-shadow-rgb), 0.4);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+    opacity: 0.5;
+    transition: opacity 0.15s, box-shadow 0.15s;
+}
+
+.theme-dot:hover::before {
+    opacity: 0.8;
 }
 
 .theme-dot[aria-checked="true"]::before {
-    box-shadow: 0 0 0 2px var(--hs-ink);
+    --lit: color-mix(in srgb, var(--dot) 78%, #ffffff);
+    background: radial-gradient(circle at 35% 28%, color-mix(in srgb, var(--dot) 35%, #ffffff), var(--lit) 55%);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12), 0 0 7px 2px color-mix(in srgb, var(--dot) 50%, transparent);
+    opacity: 1;
+}
+
+/* the purple look has a purple top bar: without a light edge the dots would sink into it */
+:root[data-theme="mor"] .theme-dot::before {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
+    opacity: 0.75;
 }
 
 :root[data-theme="mor"] .theme-dot[aria-checked="true"]::before {
-    background: #a7a1ff;
-    box-shadow: 0 0 0 2px #4338ca, 0 0 0 4px #ffffff;
+    --lit: #a7a1ff;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.7), 0 0 8px 2px rgba(214, 210, 255, 0.75);
+    opacity: 1;
 }
 
 /* calendar: the picked period is pressed in, and readable */
