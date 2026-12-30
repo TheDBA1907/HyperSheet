@@ -16,6 +16,7 @@ const gridApi = { getAllDisplayedColumns: () => columns, getFocusedCell: () => f
 const select = (r1, c1, r2 = r1, c2 = c1) => { selectionStartCell = { rowIndex: r1, columnId: c1 };
     selectionEndCell = { rowIndex: r2, columnId: c2 }; gridApi.setFocusedCell(r1, c1); };
 const getFocusedCellPosition = () => null;
+const hsFitColumns = () => {};   // test_paste_column_width.py
 let steps = 0; const hsUndoGroup = work => { steps += 1; work(); };
 """
 SHARED = (JS / "hypersheet.js").read_text(encoding="utf-8")

@@ -1232,6 +1232,10 @@ function pasteClipboardText(text) {
             ].getColId()
     };
 
+    hsFitColumns(
+        displayedColumns.slice(startColumnIndex, lastColumnIndex + 1).map(column => column.getColId()),
+        startCell.rowIndex, lastRowIndex);
+
     gridApi.refreshCells({
         force: true
     });
@@ -1240,6 +1244,48 @@ function pasteClipboardText(text) {
         startCell.rowIndex,
         startCell.columnId
     );
+}
+
+// Columns grow until the text and numbers in these rows can be read, up to their maxWidth. They
+// never get narrower. All rows count, not only those on screen (AG Grid's autosize sees only these).
+function hsFitColumns(fields, firstRow, lastRow) {
+    const cell = document.querySelector('#hypersheet-grid .ag-cell[col-id^="col_"]');
+    if (!cell || !fields.length) {
+        return;
+    }
+    const pen = document.createElement("canvas").getContext("2d");
+    const style = getComputedStyle(cell);
+    pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const columns = fields.map(field => ({ field, colDef: { field }, width: 0, seen: 0 }));
+
+    for (let row = firstRow; row <= lastRow; row++) {
+        const node = gridApi.getDisplayedRowAtIndex(row);
+        if (!node) {
+            break;
+        }
+        const filled = Object.values(node.data).filter(v => String(v ?? "") !== "").length;
+        columns.forEach(column => {
+            const value = node.data[column.field];
+            // a title alone in its row spills over the empty cells next to it, as in Excel
+            if (String(value ?? "") === "" || (filled === 1 && !/^[-+=\d]/.test(String(value)))) {
+                return;
+            }
+            const shown = String(window.hsSheetFormat({ value, colDef: column.colDef, node }) ?? "");
+            if (shown.length * 2 > column.seen) { // a text half as long cannot be the widest
+                column.width = Math.max(column.width, pen.measureText(shown).width);
+                column.seen = Math.max(column.seen, shown.length);
+            }
+        });
+    }
+
+    const wider = columns.map(({ field, width }) => {
+        const column = gridApi.getColumn(field);
+        const newWidth = Math.min(Math.ceil(width) + 12, column.getColDef().maxWidth || 400);
+        return newWidth > column.getActualWidth() ? { key: field, newWidth } : null;
+    }).filter(Boolean);
+    if (wider.length) {
+        gridApi.setColumnWidths(wider);
+    }
 }
 
 function clearSelectedCells() {

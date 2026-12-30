@@ -3064,6 +3064,14 @@ function hsShowBlankGrid(rows, hint) {
     document.querySelector("#dimensionList").innerHTML = `<p class="hint">${hint}</p>`;
     gridApi.setGridOption("columnDefs", createGridColumns(createEmptyColumns()));
     gridApi.setGridOption("rowData", rows || createEmptyRows(EMPTY_ROW_COUNT));
+    if (rows) { // the new columns start at 64 px again; wait until the cells are drawn
+        setTimeout(() => {
+            if (window.hsPivotMode || hsBench.rows !== rows) return; // another table came meanwhile
+            const used = new Set();
+            rows.forEach(row => Object.keys(row).forEach(f => { if (String(row[f] ?? "") !== "") used.add(f); }));
+            hsFitColumns([...used].filter(f => gridApi.getColumn(f)), 0, rows.length - 1);
+        }, 0);
+    }
     if (window.hsView !== "workbench") hsUndoForget(""); // this sheet always starts empty
     hsShowSaveStatus();
 }
