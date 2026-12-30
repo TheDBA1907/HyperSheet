@@ -43,13 +43,12 @@
 
     async function start() {
         const t0 = performance.now();
-        banner("Starting HyperSheet in your browser… (first time: about 27 MB, then from cache)");
+        banner("Starting HyperSheet");
         // no-cache: a new wheel (e.g. xlrd for .xls) must be seen without the user clearing the cache
         const manifest = await (await realFetch(PYODIDE_BASE + "manifest.json", { cache: "no-cache" })).json();
         const base = `${PYODIDE_BASE}${manifest.version}/`;
         const { loadPyodide } = await import(base + "pyodide.mjs");
         py = await loadPyodide({ indexURL: base });
-        banner("Starting HyperSheet in your browser… loading DuckDB and Excel tools");
         await py.loadPackage(manifest.packages);
         await py.loadPackage(manifest.wheels.map(w => base + w));
         const code = await (await realFetch("/browser/app.zip")).arrayBuffer();

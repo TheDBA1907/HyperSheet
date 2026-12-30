@@ -87,30 +87,45 @@ const press = (row, id, back) => { log = []; cell = { rowIndex: row, column: col
 
 def test_tab_on_the_last_number_saves_and_leaves_the_cell():
     """Uçta aynı hücre yeniden açılırsa sonraki rakam kaydedilenin yerine geçer."""
-    code = "".join(function("hypersheet.js", n) for n in ("tabToNextCell", "hasEditableCellAfter", "handleGridNavigationKey"))
+    code = "".join(function("hypersheet.js", n) for n in ("tabToNextCell", "hasEditableCellAfter", "typedAfterLastTab", "handleGridNavigationKey"))
+    code = "let tabStoppedAt = null;" + code
     calls = 'press(2, "c1", false), press(1, "c0", true), press(2, "c0", false), press(1, "c1", false), press(2, "c0", true)'
     assert run(code + KEYS + f"console.log(JSON.stringify([{calls}]));") == ["save next", "save previous", "", "", ""]
+
+
+def test_digit_after_tab_with_no_next_cell_does_not_replace_the_saved_number():
+    """Formülsüz tabloda son hücre: 7, Tab, 8 -> 7 kalır. Başka tuş ya da tıklama izni geri verir."""
+    code = "let tabStoppedAt = null;" + function("hypersheet.js", "typedAfterLastTab") + """
+const at = { rowIndex: 2, column: "c1" }, other = { rowIndex: 1, column: "c1" };
+let focus = at; const gridApi = { getFocusedCell: () => focus };
+const key = (k, ctrlKey = false) => typedAfterLastTab({ key: k, ctrlKey });
+const stop = () => { tabStoppedAt = at; };
+"""
+    calls = """key("8"), (stop(), key("8")), key("Tab"), key("5"), key("ArrowUp"), key("8"),
+               (stop(), focus = other, key("8")), (focus = at, stop(), key("v", true)), key("8")"""
+    assert run(code + f"console.log(JSON.stringify([{calls}]));") == [
+        False, True, False, True, False, False, False, False, False]
 
 
 def pivot_js(*names):
     return "".join(function("pivot.js", n) for n in names)
 
 
-def after_formula(call, typing):
+def after_formula(call, typing, columns=("M",)):
     """hsSaveFormula / hsDeleteFormula sonrası: çizim isteği ve mesaj."""
     code = """
 let log = [];
 const HS_API = "", hsRefresh = { needed: false, whileTyping: false };
-const hsState = { file: "T", lastResult: {}, model: { formulas: { M: { V: "A - B" } } },
-                  layout: { rows: ["R"], columns: [], filterDims: ["M"], filters: { M: ["A"] } } };
+const hsState = { file: "T", model: { formulas: { M: { V: "A - B" } } },
+                  layout: { rows: ["R"], columns: %s, filters: { M: ["A"] } } };
 const hsFetchJson = async url => url.endsWith("/model") ? { formulas: { M: { V: "A - B", W: "A" } } } : {};
 const hsSanitizeLayout = l => l, hsDefaultLayout = () => null, hsScheduleLayoutSave = () => {}, hsRenderPanels = () => {};
 const hsCloneLayout = l => JSON.parse(JSON.stringify(l)), hsShowMessage = text => log.push(text);
 const hsRunPivot = async () => log.push("redraw"), hsIsTyping = () => %s;
 const hsRefreshSoon = () => log.push(`refresh ${hsRefresh.needed} ${hsRefresh.whileTyping}`);
-""" % json.dumps(typing)
+""" % (json.dumps(columns), json.dumps(typing))
     code += pivot_js("hsFormulaText", "hsReloadModel", "hsSaveFormula", "hsColumnsWaitText", "hsDeleteFormula")
-    return run(code + call + ".then(() => console.log(JSON.stringify([...log, hsState.lastResult.filters || null])));")
+    return run(code + call + ".then(() => console.log(JSON.stringify([...log, hsState.layout.filters])));")
 
 
 def test_formula_change_never_draws_over_an_open_edit():
@@ -119,8 +134,14 @@ def test_formula_change_never_draws_over_an_open_edit():
     assert after_formula('hsSaveFormula("M", "W", "A")', False)[1] == "Formula saved: W = A"
     assert after_formula('hsSaveFormula("M", "V", "A - B")', True)[1] == "Formula saved: V = A - B"
     assert after_formula('hsDeleteFormula("M", "V")', True)[:2] == ["refresh true true", "Formula deleted: V" + wait]
-    # the number being typed still belongs to the one measure that was picked in Filters
-    assert after_formula('hsSaveFormula("M", "W", "A")', True)[2] == {"M": ["A"]}
+    # measures on Columns: the new formula becomes a visible column
+    assert after_formula('hsSaveFormula("M", "W", "A")', True)[2] == {"M": ["A", "W"]}
+
+
+def test_new_formula_does_not_make_a_single_measure_table_read_only():
+    """Ölçü yalnız Filters'ta seçiliyse formül ona eklenmez: tablo salt okunur olur, yazılan rakam kaybolurdu."""
+    out = after_formula('hsSaveFormula("M", "W", "A")', False, columns=())
+    assert out == ["refresh true true", "Formula saved: W = A · pick it in Filters to see it", {"M": ["A"]}]
 
 
 def test_only_the_same_table_is_renewed_while_typing():

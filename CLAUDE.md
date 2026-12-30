@@ -12,7 +12,7 @@
 
 1. Kullanıcı verisi makineden çıkmaz. Dosya içeriğini, hücre değerini dışarı gönderen kod yazma. İlk sürümde yapay zekâ kapalıdır.
 2. Bilmiyorsan "bilmiyorum" de. Sayı, kaynak, test sonucu uydurma. Çalıştırmadığın teste "geçti" deme.
-3. Kodu yazan kendi işini onaylamaz: tester ölçer, reviewer denetler.
+3. Her kod işi testiyle gelir. Dışarıdaki insanlara sürüm vermeden önce bağımsız denetim (tester ve reviewer) şarttır.
 4. `main`'e commit, push veya merge yapma. Her iş ayrı branch'te yapılır; birleştirme Yuri'nin açık onayını ister.
 5. Ölçülmeyen iyileştirme yapılmış sayılmaz. Önceki ve sonraki sayıyı birlikte ver.
 6. Repo herkese açıktır: şifre, müşteri dosyası, kişisel bilgi commit etme.
@@ -26,11 +26,13 @@
 | market-researcher | Rakip, fiyat, pazar bilgisi |
 | developer | Kod değişikliği |
 | tester | Ölçüm ve gerçek dosyada deneme |
-| reviewer | Birleştirmeden önce bağımsız denetim |
+| reviewer | Dışarıya sürüm vermeden önce bağımsız denetim |
 
-Ana oturum yöneticidir. Kod işinde sıra: hedefi ve ölçütü yaz → tester başlangıcı ölçer → developer → tester yeniden ölçer → reviewer → Yuri'ye özet. Reviewer veya tester sorun bulursa iş developer'a döner; iki turda çözülmezse dur ve Yuri'ye sor.
+Normal iş: tek agent yapar, testini yazar, tarayıcıda birkaç kez dener, sonunda tüm testleri bir kez çalıştırır. Ana oturum bunu kendisi yapabilir.
 
-Agent'lar bu konuşmayı görmez: görevi verirken hedefi, ilgili dosyaları, sınırı ve başarı ölçütünü yaz. Küçük işte (yazı düzeltme, tek satır) takımı çalıştırma, doğrudan yap.
+`tester` ve `reviewer` yalnızca iki durumda çalışır: Yuri isteyince ya da dışarıdaki insanlara sürüm vermeden önce. Aynı deneme en fazla 3-5 kez tekrarlanır. Bir hata iki denemede düzelmezse dur ve Yuri'ye sor.
+
+Agent'lar bu konuşmayı görmez: görevi verirken hedefi, ilgili dosyaları, sınırı ve başarı ölçütünü yaz.
 
 Yuri'ye özet: ne değişti, sayı öncesi/sonrası, bilinen eksik, ondan istenen tek karar.
 

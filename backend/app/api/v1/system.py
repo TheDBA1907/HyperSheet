@@ -1,5 +1,7 @@
 from fastapi import APIRouter
 
+from app.version import VERSION
+
 router = APIRouter()
 
 
@@ -7,7 +9,7 @@ router = APIRouter()
 def get_system_info():
     return {
         "application": "HyperSheet",
-        "version": "0.0.1",
+        "version": VERSION,
         "environment": "development",
         "database": "disconnected",
         "ai": "disabled"

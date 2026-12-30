@@ -18,12 +18,13 @@ import datetime as dt
 import io
 import json
 import re
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from pathlib import Path
 
 from openpyxl import load_workbook
 
-from app.storage.hyperfile import HyperFile, HyperFileError
+from app.services import numformats
+from app.storage.hyperfile import TOTALS, HyperFile, HyperFileError
 
 PREVIEW_ROWS = 200
 SAMPLE_VALUES = 5
@@ -34,6 +35,11 @@ ROLE_DIMENSION = "dimension"
 ROLE_MEASURE = "measure"
 ROLE_IGNORE = "ignore"
 ROLES = (ROLE_DIMENSION, ROLE_MEASURE, ROLE_IGNORE)
+
+# Column types: guessed, the user changes a wrong guess
+DIMENSION_TYPES = ("text", "number", "date")
+MEASURE_TYPES = ("number", "currency", "percent")
+TYPES = ("text", "number", "currency", "percent", "date")
 
 # Sayisal olsa da genelde boyut olan sutun adlari
 DIMENSION_NAME_HINTS = re.compile(
@@ -139,8 +145,9 @@ def _csv_value(raw: str, decimal_comma: bool):
     return s
 
 
-def read_csv(path: str | Path, max_rows: int | None = None):
-    """(basliklar, satirlar). Kodlama (UTF-8 / Windows-1254) ve ayrac otomatik bulunur."""
+def read_csv(path: str | Path, max_rows: int | None = None, as_written=()):
+    """(basliklar, satirlar). Kodlama (UTF-8 / Windows-1254) ve ayrac otomatik bulunur.
+    as_written: sayiya cevrilmeyecek sutunlar (Text / Date): 1.10 ve 13.04 oldugu gibi kalir."""
     try:
         text = _decode(Path(path).read_bytes())
     except OSError as error:
@@ -161,7 +168,8 @@ def read_csv(path: str | Path, max_rows: int | None = None):
     headers = _unique_headers(header_row)
     rows = []
     for row in reader:
-        values = [_csv_value(v, decimal_comma) for v in row[:width]] + [None] * (width - len(row[:width]))
+        values = [(v.strip() or None) if h in as_written else _csv_value(v, decimal_comma)
+                  for h, v in zip(headers, row)] + [None] * (width - len(row[:width]))
         if all(v is None for v in values):
             continue
         rows.append(values)
@@ -178,13 +186,13 @@ def read_sql_rows(path: str | Path, max_rows: int | None = None):
     return _unique_headers(data["headers"]), rows
 
 
-def read_table(path: str | Path, sheet: str | None = None, max_rows: int | None = None):
+def read_table(path: str | Path, sheet: str | None = None, max_rows: int | None = None, as_written=()):
     """Kaynak turunden bagimsiz: (sayfa_adlari, secilen_sayfa, basliklar, satirlar)."""
     kind = source_kind(path)
     if kind == "excel":
         return read_sheet(path, sheet, max_rows)
     name = Path(path).stem.split("_", 1)[-1] if "_" in Path(path).stem else Path(path).stem
-    headers, rows = (read_csv if kind == "csv" else read_sql_rows)(path, max_rows)
+    headers, rows = read_csv(path, max_rows, as_written) if kind == "csv" else read_sql_rows(path, max_rows)
     return [name], name, headers, rows
 
 
@@ -224,6 +232,20 @@ def read_sheet(path: str | Path, sheet: str | None = None, max_rows: int | None 
         return names, sheet, headers, rows
     finally:
         wb.close()
+
+
+def column_formats(path: str | Path, sheet: str, width: int, max_rows: int = PREVIEW_ROWS) -> list[str | None]:
+    """The most used Excel number format of each column's numbers (first rows)."""
+    counts = [Counter() for _ in range(width)]
+    wb = _open(path)
+    try:
+        for row in wb[sheet].iter_rows(max_row=max_rows + 1):
+            for i, cell in enumerate(row[:width]):
+                if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
+                    counts[i][cell.number_format] += 1
+    finally:
+        wb.close()
+    return [c.most_common(1)[0][0] if c else None for c in counts]
 
 
 def count_uncached_formulas(path: str | Path, sheet: str, max_rows: int = PREVIEW_ROWS) -> int:
@@ -312,6 +334,165 @@ _TEXT_DATE = re.compile(r"^(\d{1,2})[./](\d{1,2})[./](\d{4})$")
 
 
 # ----------------------------------------------------------------------
+# Column types
+# ----------------------------------------------------------------------
+
+_DATE_TEXT = re.compile(r"^(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$")
+_ISO_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}.*)?$")
+_PERCENT_NAME = re.compile(r"%|yüzde|percent|\bpct\b", re.IGNORECASE)
+_CURRENCY = {"try": r"₺|TL|TRY", "usd": r"\$|USD", "eur": r"€|EUR"}
+
+
+def _is_blank(value) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _is_plain_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def is_month_first(values) -> bool:
+    """04/13/2026: only when the column itself proves it; otherwise the day comes first."""
+    parts = [m for m in (_DATE_TEXT.match(v.strip()) for v in values if isinstance(v, str)) if m]
+    return any(int(m.group(2)) > 12 for m in parts) and not any(int(m.group(1)) > 12 for m in parts)
+
+
+def to_date(value, month_first: bool = False) -> str | None:
+    """YYYY-MM-DD, or None when it is not a full date (03.04 has no year: nothing is made up)."""
+    if isinstance(value, dt.datetime):
+        return value.date().isoformat()
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    iso, m = _ISO_DATE.match(text), _DATE_TEXT.match(text)
+    if iso:
+        year, month, day = (int(g) for g in iso.groups())
+    elif m:
+        day, month, year = (int(g) for g in m.groups())
+        if month_first:
+            day, month = month, day
+        if len(m.group(3)) == 2:                # as Excel: 00-29 -> 20xx, 30-99 -> 19xx
+            year += 2000 if year < 30 else 1900
+    else:
+        return None
+    try:
+        return dt.date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
+def to_text(value, fmt: str | None = None) -> str:
+    """As written in the file. 123 shown as 00123 by its Excel format stays 00123."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    if fmt and re.fullmatch(r"0{2,}", fmt) and _is_plain_number(value) and float(value).is_integer():
+        return f"{int(value):0{len(fmt)}d}"
+    return to_member(value)
+
+
+def _percent_is_fraction(values, fmt: str | None) -> bool:
+    """True: 0.0792 means 7.92%. False: the file holds 7.92 for 7.92%."""
+    if fmt and "%" in fmt:
+        return True
+    numbers = [abs(v) for v in values if _is_plain_number(v)]
+    return bool(numbers) and max(numbers) <= 1
+
+
+def _currency_sign(header: str, values, fmt: str | None) -> str | None:
+    """try / usd / eur, or None: no sign in the file, or more than one."""
+    fmt = re.sub(r"\[\$([^\]\-]*)(?:-[^\]]*)?\]", r"\1", fmt or "")      # [$€-2], [$-41F]
+    in_name = " ".join(re.findall(r"\(([^)]*)\)", header))                # Tutar (TL)
+    in_cells = " ".join(v for v in values if isinstance(v, str) and to_number(v) is not None)
+    for text in (fmt, in_cells, in_name):
+        found = [code for code, sign in _CURRENCY.items() if re.search(sign, text)]
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
+
+
+def guess_types(header: str, values, written, fmt: str | None) -> dict[str, str]:
+    """{"dimension": type, "measure": type}. written: the cells before a CSV number is read."""
+    filled = [v for v in values if not _is_blank(v)]
+    written = [v for v in written if not _is_blank(v)]
+    month_first = is_month_first(written)
+
+    def full_date(v):
+        return to_date(v, month_first) and not (isinstance(v, str) and re.search(r"[./-]\d{2}$", v.strip())
+                                                and not _ISO_DATE.match(v.strip())) and ":" not in to_member(v)
+
+    if filled and all(full_date(v) for v in written):
+        dimension = "date"
+    elif filled and all(_is_plain_number(v) for v in filled) and not re.fullmatch(r"0{2,}", fmt or ""):
+        dimension = "number"
+    else:
+        dimension = "text"
+    percent_cells = sum(isinstance(v, str) and "%" in v for v in filled)
+    if "%" in (fmt or "") or _PERCENT_NAME.search(header) or (filled and percent_cells * 2 > len(filled)):
+        measure = "percent"
+    else:
+        measure = "currency" if _currency_sign(header, written, fmt) else "number"
+    return {"dimension": dimension, "measure": measure}
+
+
+def _samples_by_type(header: str, values, written, fmt: str | None) -> dict[str, list[str]]:
+    """The first different values, as each type would bring them in."""
+    month_first, fraction = is_month_first(written), _percent_is_fraction(values, fmt)
+    sign = {"try": "₺", "usd": "$", "eur": "€"}.get(_currency_sign(header, written, fmt), "")
+
+    def number(v):
+        n = to_number(v)
+        return to_member(v) if n is None else to_member(n)
+
+    def percent(v):
+        n = _measure_value(v, "percent", fraction)
+        return to_member(v) if n is None else to_member(round(n * 100 if fraction else n, 4)) + "%"
+
+    show = {
+        "text": lambda v, w: to_text(w, fmt),
+        "number": lambda v, w: number(v),
+        "currency": lambda v, w: number(v) if to_number(v) is None else sign + number(v),
+        "percent": lambda v, w: percent(v),
+        "date": lambda v, w: to_date(w, month_first) or to_text(w, fmt),
+    }
+    out = {}
+    for kind, text in show.items():
+        samples = out[kind] = []
+        for v, w in zip(values, written):
+            if _is_blank(w):
+                continue
+            sample = text(v, w)
+            if sample not in samples:
+                samples.append(sample)
+                if len(samples) >= SAMPLE_VALUES:
+                    break
+    return out
+
+
+def _measure_value(value, kind: str | None, fraction: bool) -> float | None:
+    n = to_number(value)
+    if n is not None and kind == "percent" and fraction and isinstance(value, str) and "%" in value:
+        return n / 100          # "5%" typed as text among 0.05 values
+    return n
+
+
+def _format_code(header: str, values, kind: str | None, fmt: str | None) -> str | None:
+    """How a Currency / Percent measure is shown (app/services/numformats.py)."""
+    if kind == "percent":
+        if not _percent_is_fraction(values, fmt):
+            return "pctv"
+        return numformats.from_excel(fmt) if fmt and "%" in fmt else "pct2"
+    if kind == "currency":
+        sign = _currency_sign(header, values, fmt)
+        if sign is None:
+            return "dec2"       # no sign in the file: none is made up
+        whole = fmt and fmt != "General" and "0.0" not in fmt
+        return sign if whole else sign + "2"
+    return None
+
+
+# ----------------------------------------------------------------------
 # Rol tahmini
 # ----------------------------------------------------------------------
 
@@ -325,26 +506,32 @@ def suggest_role(header: str, values: list) -> str:
         return ROLE_DIMENSION
     if DIMENSION_NAME_HINTS.search(header):
         return ROLE_DIMENSION
+    # Written as text with leading zeros or 16+ digits: a code; adding it up would lose digits
+    if any(isinstance(v, str) and re.fullmatch(r"0\d+|\d{16,}", v.strip()) for v in filled):
+        return ROLE_DIMENSION
     # Yil gibi gorunen tam sayilar (1900-2100, az sayida farkli deger)
     if all(n.is_integer() and 1900 <= n <= 2100 for n in numeric_ok) and len(set(numeric_ok)) <= 50:
         return ROLE_DIMENSION
     return ROLE_MEASURE
 
 
-def _preview_columns(headers, rows) -> list[dict]:
+def _preview_columns(headers, rows, written=None, formats=None) -> list[dict]:
     columns = []
     for i, h in enumerate(headers):
         values = [r[i] for r in rows]
-        samples = []
-        for v in values:
-            if v is None or (isinstance(v, str) and not v.strip()):
-                continue
-            m = to_member(v)
-            if m not in samples:
-                samples.append(m)
-            if len(samples) >= SAMPLE_VALUES:
-                break
-        columns.append({"name": h, "role": suggest_role(h, values), "samples": samples})
+        raw = [r[i] for r in written] if written else values
+        fmt = formats[i] if formats else None
+        role = suggest_role(h, values)
+        if role == ROLE_MEASURE and re.fullmatch(r"0{2,}", fmt or ""):
+            role = ROLE_DIMENSION       # shown as 00123: a code
+        types = guess_types(h, values, raw, fmt)
+        by_type = _samples_by_type(h, values, raw, fmt)
+        kind = types["measure" if role == ROLE_MEASURE else "dimension"]
+        columns.append({
+            "name": h, "role": role, "samples": by_type[kind], "type": kind,
+            "types": types, "samples_by_type": by_type,
+            "total": "average" if kind == "percent" else "sum",
+        })
     return columns
 
 
@@ -362,6 +549,10 @@ def preview(path: str | Path, sheet: str | None = None) -> dict:
                 chosen, headers, rows, columns = other, h2, r2, c2
                 break
     sheet = chosen
+    if headers and kind != "sql":
+        written = read_csv(path, PREVIEW_ROWS, headers)[1] if kind == "csv" else None
+        formats = column_formats(path, sheet, len(headers)) if kind == "excel" else None
+        columns = _preview_columns(headers, rows, written, formats)
 
     warnings = []
     if not headers:
@@ -387,9 +578,25 @@ def import_to_hyper(
     hyper_path: str | Path,
     roles: dict[str, str],
     sheet: str | None = None,
+    types: dict[str, str] | None = None,
+    totals: dict[str, str] | None = None,
 ) -> dict:
-    """Excel sayfasini yeni bir .hyper dosyasina aktarir. Istatistik dondurur."""
-    names, sheet, headers, rows = read_table(excel_path, sheet)
+    """Excel sayfasini yeni bir .hyper dosyasina aktarir. Istatistik dondurur.
+
+    types: {sutun: text / number / currency / percent / date}; totals: {olcu: sum / average / none}.
+    Verilmeyen sutunlar eskisi gibi aktarilir."""
+    types, how = types or {}, totals or {}
+    for h, kind in types.items():
+        allowed = {ROLE_DIMENSION: DIMENSION_TYPES, ROLE_MEASURE: MEASURE_TYPES}.get(roles.get(h), TYPES)
+        if kind not in allowed:
+            raise ExcelImportError(f"'{h}' sütunu için geçersiz tip: {kind}")
+    if any(t not in TOTALS for t in how.values()):
+        raise ExcelImportError("Toplama yalnızca sum, average ya da none olabilir")
+    names, sheet, headers, rows = read_table(
+        excel_path, sheet, as_written={h for h, kind in types.items() if kind in ("text", "date")})
+    formats = [None] * len(headers)
+    if types and headers and source_kind(excel_path) == "excel":
+        formats = column_formats(excel_path, sheet, len(headers))
     unknown = set(roles) - set(headers)
     if unknown:
         raise ExcelImportError(f"Excel'de olmayan sütun: {', '.join(sorted(unknown))}")
@@ -410,13 +617,35 @@ def import_to_hyper(
     # Elemanlar (gorulme sirasiyla) ve toplanmis degerler
     members: list[OrderedDict] = [OrderedDict() for _ in dim_cols]
     totals: dict[tuple, float] = {}
+    counts: Counter = Counter()             # source rows behind an Average cell
+    conflicts: set[tuple] = set()           # No total: different values for the same cell
     skipped_text = 0
+    unread_dates = 0
+    month_first = {i: is_month_first(r[i] for r in rows) for i, h in dim_cols if types.get(h) == "date"}
+    fraction = {h: _percent_is_fraction([r[i] for r in rows], formats[i])
+                for i, h in measure_cols if types.get(h) == "percent"}
+
+    def member(i: int, h: str, value) -> str:
+        nonlocal unread_dates
+        kind = types.get(h)
+        if kind is None or _is_blank(value):
+            return to_member(value)
+        if kind == "date":
+            day = to_date(value, month_first[i])
+            if day is None:
+                unread_dates += 1           # kept as written
+            return day or to_text(value, formats[i])
+        if kind == "number":
+            n = to_number(value)
+            return to_member(value if n is None else n)
+        return to_text(value, formats[i])
+
     numbers_in = {h: 0 for _, h in measure_cols}
     first_text: dict[str, str] = {}
     for row in rows:
         key = []
-        for k, (i, _) in enumerate(dim_cols):
-            m = to_member(row[i])
+        for k, (i, h) in enumerate(dim_cols):
+            m = member(i, h, row[i])
             members[k].setdefault(m.lower(), m)
             key.append(members[k][m.lower()])
         key = tuple(key)
@@ -424,14 +653,25 @@ def import_to_hyper(
             raw = row[i]
             if raw is None or (isinstance(raw, str) and raw.strip() == ""):
                 continue  # veri yok
-            n = to_number(raw)
+            n = _measure_value(raw, types.get(h), fraction.get(h, False))
             if n is None:
                 skipped_text += 1
                 first_text.setdefault(h, str(raw))
                 continue
             numbers_in[h] += 1
             cell = key + (h,)
+            if how.get(h) == "none":
+                if totals.setdefault(cell, n) != n:
+                    conflicts.add(cell)
+                continue
+            if how.get(h) == "average":
+                counts[cell] += 1
             totals[cell] = totals.get(cell, 0.0) + n
+    for cell, count in counts.items():
+        if count > 1:
+            totals[cell] /= count
+    for cell in conflicts:
+        del totals[cell]
 
     # A measure column with no number at all would give a model with no data (an empty pivot):
     # say so instead.
@@ -451,7 +691,18 @@ def import_to_hyper(
         f.set_meta("source_file", Path(excel_path).name)
         f.set_meta("source_sheet", sheet)
         dim_names = [h for _, h in dim_cols] + [measure_dim]
-        f.set_cells(({n: v for n, v in zip(dim_names, cell)}, value) for cell, value in totals.items())
+        f.set_cells((({n: v for n, v in zip(dim_names, cell)}, value) for cell, value in totals.items()),
+                    row_counts=[counts.get(cell, 1) for cell in totals])
+        f.set_totals(measure_dim, {h: how[h] for _, h in measure_cols if h in how})
+        written = rows
+        if "currency" in types.values() and source_kind(excel_path) == "csv":
+            written = read_csv(excel_path, PREVIEW_ROWS, headers)[1]    # with their ₺ / $ / €
+        codes = {h: _format_code(h, [r[i] for r in (written if types.get(h) == "currency" else rows)],
+                                 types.get(h), formats[i]) for i, h in measure_cols}
+        codes = {h: code for h, code in codes.items() if code}
+        if codes:
+            f.set_meta("formats", json.dumps({"members": {}, "dims": {}, "numbers": {measure_dim: codes}},
+                                             ensure_ascii=False))
     except Exception:
         f.close()
         hyper_path.unlink(missing_ok=True)
@@ -466,4 +717,6 @@ def import_to_hyper(
         "measure_dimension": measure_dim,
         "measures": [h for _, h in measure_cols],
         "skipped_text_values": skipped_text,
+        "unread_dates": unread_dates,
+        "no_total_conflicts": len(conflicts),
     }

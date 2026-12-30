@@ -73,7 +73,7 @@ async function hsStartup() {
             hsShowMessage(`Could not copy market data: ${error.message || error}`, true);
         }
     }
-    hsRestoreBench();
+    await hsRestoreBench();
     // The URL says which tab was picked (#workbench or not); it is kept in step with the view.
     const wantBench = window.location.hash === "#workbench";
     await hsRefreshFileList(show || undefined);
@@ -131,13 +131,13 @@ function hsEscape(value) {
 function hsIsWrite(url, options) {
     const method = (options && options.method) || "GET";
     return method !== "GET" && !url.includes("/pivot") && !url.includes("/import/preview")
-        && !url.includes("/import/xray") && !url.includes("/import/sql") && !url.includes("/import/workbench");
+        && !url.includes("/import/xray") && !url.includes("/import/sql") && !url.includes("/import/workbench") && !url.includes("/untangle");
 }
 
-async function hsFetchJson(url, options) {
+async function hsFetchJson(url, options, file = hsState.file) {
     const isWrite = hsIsWrite(url, options);
     if (isWrite) {
-        hsSaveStarted();
+        hsSaveStarted(file);
     }
     let response;
     try {
@@ -224,6 +224,7 @@ async function hsOpenFile(name) {
     if (window.hsView === "workbench") {
         hsLeaveWorkbench();
     }
+    gridApi.stopEditing(); // the number being typed belongs to the workbook on screen
     try {
         const model = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(name)}/model`);
         hsState.file = name;
@@ -413,6 +414,7 @@ async function hsAddDimension() {
             body: JSON.stringify({ name, members, existing }),
         });
         modal.hidden = true;
+        hsUndoForget(hsState.file); // the cells have other coordinates now
         await hsOpenFile(hsState.file);
         hsChangeLayout(layout => {
             if (!layout.columns.includes(name) && !layout.rows.includes(name)) layout.columns.unshift(name);
@@ -501,6 +503,7 @@ async function hsLinkToCalendar(dimension) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ year }),
         });
+        hsUndoForget(hsState.file); // the cells have other coordinates now
         await hsOpenFile(hsState.file);
         hsShowSaveStatus();
         hsShowMessage(`“${dimension}” is on the calendar: ${body.linked} months of ${year}. Drag Year, Half, Quarter or Month from Date.`, false);
@@ -675,7 +678,7 @@ function hsRenderCalendar() {
     const sel = document.querySelector("#calSelection");
     const picked = hsCalSorted();
     sel.innerHTML = picked.length
-        ? `Picked (${hsCal.level}, ${picked.length}): <b>${hsEscape(hsCalText(picked[0]))}${picked.length > 1 ? " … " + hsEscape(hsCalText(picked[picked.length - 1])) : ""}</b>`
+        ? `Picked (${hsCal.level}, ${picked.length}): <b>${hsEscape(hsCalText(picked[0]))}${picked.length > 1 ? " … " + hsEscape(hsCalText(picked[picked.length - 1])) : ""}</b>` + (fill ? hsCalFillHint() : "")
         : fill ? "Pick periods (any year), then fill the selected cell." : "Click periods with data (bold). Click again to unselect.";
     document.querySelectorAll("[data-cal-to]").forEach(b => { b.hidden = fill; b.disabled = !picked.length; });
     document.querySelectorAll("[data-cal-fill]").forEach(b => { b.hidden = !fill; b.disabled = !picked.length; });
@@ -702,6 +705,9 @@ function hsCalText(label) {
 function hsOpenCalendarFill() {
     hsCal.mode = "fill";
     hsCal.anchor = gridApi.getFocusedCell();
+    const area = getPasteFillBounds("");   // more than one cell selected: start at its corner, fill all of it
+    hsCal.selected = area && { right: area.lastColumn - area.firstColumn + 1, down: area.lastRow - area.firstRow + 1 };
+    if (area) hsCal.anchor = { rowIndex: area.firstRow, column: area.displayedColumns[area.firstColumn] };
     hsCal.dim = null;
     hsCal.grain = "Date";
     hsCal.data = new Set();
@@ -718,8 +724,30 @@ function hsOpenCalendarFill() {
     document.querySelector("#calModal").hidden = false;
 }
 
+// What Fill right / Fill down writes. Picks that follow each other go on over the selected cells;
+// one pick with one selected cell goes on to the end of its year (a day: of its month; a year: 5 years).
+function hsCalFillValues(direction) {
+    const picked = hsCalSorted().map(hsCalText);
+    const next = picked.length ? hsTextSeries(picked) : null;
+    if (!next) return picked;
+    const selected = hsCal.selected ? hsCal.selected[direction] : 1;
+    let count = Math.max(picked.length, selected);
+    if (count === 1) {
+        const label = hsCalSorted()[0], year = /\d{4}/.exec(label)[0];
+        const same = hsCal.level === "Date" ? text => text.slice(3) === picked[0].slice(3) : text => text.includes(year);
+        if (hsCal.level === "Year") count = 5;
+        else while (same(next(count))) count += 1;
+    }
+    return Array.from({ length: count }, (_, i) => picked[i] ?? next(i));
+}
+
+function hsCalFillHint() {
+    const [right, down] = ["right", "down"].map(d => { const v = hsCalFillValues(d); return `${v.length} cells, to ${hsEscape(v[v.length - 1])}`; });
+    return right === down ? ` · fills ${down}` : ` · Fill right: ${right} · Fill down: ${down}`;
+}
+
 function hsCalendarFill(direction) {
-    const values = hsCalSorted().map(hsCalText);
+    const values = hsCalFillValues(direction);
     if (!values.length) return;
     const fields = hsBenchFields();
     const anchor = hsCal.anchor;
@@ -734,7 +762,7 @@ function hsCalendarFill(direction) {
     if (filled.length && !confirm(`${filled.length} of these cells already have something in them. Write over them?`)) {
         return;
     }
-    targets.forEach(([r, c], i) => gridApi.getDisplayedRowAtIndex(r).setDataValue(fields[c], values[i]));
+    hsUndoGroup(() => targets.forEach(([r, c], i) => gridApi.getDisplayedRowAtIndex(r).setDataValue(fields[c], values[i])));
     document.querySelector("#calModal").hidden = true;
     const last = targets[targets.length - 1];
     gridApi.setFocusedCell(last[0], fields[last[1]]);
@@ -812,6 +840,7 @@ function hsRenderMeasureList() {
                 <input type="checkbox" value="${hsEscape(m)}" ${!selected || selected.includes(m) ? "checked" : ""}>
                 ${formula !== null ? '<span class="fx-badge" aria-label="formula">ƒ</span>' : ""}
                 <span>${hsEscape(m)}</span>
+                ${(hsState.model.totals || {})[m] ? `<span class="total-badge">${HS_TOTALS[hsState.model.totals[m]]}</span>` : ""}
             </label>
             ${formula !== null ? `
             <div class="formula-line">
@@ -932,16 +961,18 @@ async function hsSaveFormula(dim, name, expression, previousName) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ dimension: dim, name, expression }),
     });
-    // A new formula should be visible even if the measure list is filtered
-    const filtered = hsState.layout.filters[dim];
-    if (filtered && !filtered.some(m => m.toLowerCase() === name.toLowerCase())) {
-        // the table on screen was drawn with one measure picked: a number typed there until the
-        // table is drawn again still belongs to that one
-        hsState.lastResult.filters = hsCloneLayout(hsState.layout.filters);
+    // A new formula should be visible even if the measure list is filtered. Not when the measures are
+    // only in Filters: there the formula would be added to the picked measure, the table would
+    // become read-only, and the number typed next would be lost.
+    const l = hsState.layout;
+    const shown = l.rows.includes(dim) || l.columns.includes(dim);
+    const filtered = l.filters[dim];
+    if (shown && filtered && !filtered.some(m => m.toLowerCase() === name.toLowerCase())) {
         filtered.push(name);
     }
     await hsReloadModel(true);
-    hsShowMessage(`Formula saved: ${name} = ${hsFormulaText(dim, name) ?? expression}${isNew ? hsColumnsWaitText() : ""}`, false);
+    const next = !isNew ? "" : shown ? hsColumnsWaitText() : filtered ? " · pick it in Filters to see it" : "";
+    hsShowMessage(`Formula saved: ${name} = ${hsFormulaText(dim, name) ?? expression}${next}`, false);
 }
 
 function hsColumnsWaitText() {
@@ -1077,6 +1108,7 @@ function hsChangeLayout(mutator) {
     if (JSON.stringify(before) === JSON.stringify(next)) {
         return;
     }
+    gridApi.stopEditing(); // save the number being typed before the table changes
     hsState.history.push(before);
     if (hsState.history.length > 50) {
         hsState.history.shift();
@@ -1091,6 +1123,7 @@ function hsUndoLayout() {
     if (hsState.history.length === 0) {
         return;
     }
+    gridApi.stopEditing();
     hsState.layout = hsState.history.pop();
     hsRenderPanels();
     hsRunPivot();
@@ -1134,21 +1167,19 @@ async function hsRunPivot() {
     }
 }
 
-function hsLayoutKey() {
-    const l = hsState.layout;
-    return JSON.stringify([l.rows, l.columns, l.filters]);
-}
-
 // The pivot for the current layout; null when the answer is no longer wanted
 async function hsFetchPivot(requestId) {
     const l = hsState.layout;
-    const layoutKey = hsLayoutKey();
-    const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/pivot`, {
+    const file = hsState.file;
+    const layoutKey = JSON.stringify([l.rows, l.columns, l.filters]);
+    const layout = hsCloneLayout(l);
+    const result = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(file)}/pivot`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ rows: l.rows, columns: l.columns, filters: l.filters }),
     });
-    result.layoutKey = layoutKey;
+    // A number typed in this table belongs to this workbook and these filters, whatever is picked meanwhile
+    Object.assign(result, { layoutKey, layout, file });
     return requestId === hsPivotRequestId ? result : null;
 }
 
@@ -1387,14 +1418,12 @@ function hsToggleGroup(r) {
     } else {
         hsGroups.open.add(key);
     }
-    gridApi.stopEditing(); // the redraw would throw away a half-typed value
     hsRenderPivotGrid(hsState.rawResult);
 }
 
 function hsExpandAllGroups(open) {
     const raw = hsState.rawResult;
     if (!raw || !raw.row_subtotals) return;
-    gridApi.stopEditing();
     hsGroups.open = new Set();
     if (open) {
         raw.row_headers.forEach(h => {
@@ -1407,6 +1436,7 @@ window.hsExpandAllGroups = hsExpandAllGroups;
 window.hsHasGroups = () => !!(window.hsPivotMode && hsState.rawResult && hsState.rawResult.row_subtotals);
 
 function hsRenderPivotGrid(rawResult) {
+    gridApi.stopEditing(); // the redraw would throw away a half-typed value
     const l = hsState.layout;
     const rowDims = l.rows;
     hsState.rawResult = rawResult;
@@ -1483,6 +1513,7 @@ function hsRenderPivotGrid(rawResult) {
 
     hsState.lastResult = result;
     hsState.writable = hsSummedDimensions().length === 0 && !hsUsesDateLevel();
+    result.writable = hsState.writable;
 
     const grouped = !!result.sub;
     const rowData = result.row_headers.map((headers, r) => {
@@ -1522,6 +1553,7 @@ function hsUpdatePivotGrid(rawResult) {
     const result = hsGroupedResult(rawResult);
     const shape = r => JSON.stringify([r.row_headers, r.column_headers, r.sub, r.layoutKey]);
     if (shape(before) === shape(result)) {
+        result.writable = hsState.writable;
         hsState.rawResult = rawResult;
         hsState.lastResult = result;
         gridApi.forEachNode(node => {
@@ -1599,14 +1631,14 @@ function hsSetCellSilently(node, field, value) {
 
 function hsCellCoords(rowIndex, field, result = hsState.lastResult) {
     // Full coordinates of a pivot cell: row headers + column headers + single-item filters
-    const l = hsState.layout;
+    const l = result.layout;
     const coords = {};
     const rowHeaders = result.row_headers[rowIndex] || [];
     l.rows.forEach((dim, i) => { coords[dim] = rowHeaders[i]; });
     const col = Number(field.slice(1));
     const colHeaders = result.column_headers[col] || [];
     l.columns.forEach((dim, i) => { coords[dim] = colHeaders[i]; });
-    for (const [dim, members] of Object.entries(result.filters || l.filters)) {
+    for (const [dim, members] of Object.entries(l.filters)) {
         if (!(dim in coords) && members.length === 1) {
             coords[dim] = members[0];
         }
@@ -1620,25 +1652,32 @@ let hsWriteCount = 0;
 async function hsWriteCell(node, field, rawValue, oldValue) {
     // AG Grid reports an edit a moment later; if the table was redrawn meanwhile, row 5 may be
     // another row now. The row's own result says which cell was really edited.
+    const { file } = node.data._result;
     const coords = hsCellCoords(node.data._r, field, node.data._result);
-    const cell = JSON.stringify([hsState.file, coords]);
+    const cell = JSON.stringify([file, coords]);
     const writeId = ++hsWriteCount;
     hsLastWrite.set(cell, writeId);
     const isLatest = () => hsLastWrite.get(cell) === writeId;
+    const undoCell = { row: node.data._r, field, coords, before: oldValue ?? null, after: rawValue ?? null };
+    const undoStep = hsUndoAdd(file, [undoCell]);
     hsKeepInResult(node, field, rawValue);
     hsRefresh.writes += 1;
     try {
-        const body = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/cells`, {
+        const body = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(file)}/cells`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ cells: [{ coords, value: rawValue === undefined ? null : rawValue }] }),
-        });
+        }, file);
+        if (body.values[0] === undoCell.before) {
+            hsUndoRemove(node.data._result.file, undoStep); // the same number again: nothing to take back
+        }
         if (isLatest()) { // a late answer must not cover a newer value
             hsSetCellSilently(node, field, body.values[0]);
         }
         const where = Object.values(coords).join(" / ");
         hsShowMessage(body.values[0] === null ? `Cleared: ${where}` : `Saved: ${where}`, false);
     } catch (error) {
+        hsUndoRemove(node.data._result.file, undoStep);
         if (isLatest()) {
             hsSetCellSilently(node, field, oldValue);
         }
@@ -1652,7 +1691,9 @@ async function hsWriteCell(node, field, rawValue, oldValue) {
 }
 
 function hsOnCellValueChanged(event) {
-    if (!window.hsPivotMode || !hsState.writable || event.source === "api") {
+    // Asked from the row's own table: the Workbench or another workbook may be on screen by now
+    const table = event.node.data._result;
+    if (!table || !table.writable || event.source === "api") {
         return;
     }
     const field = event.colDef.field;
@@ -1669,6 +1710,8 @@ window.hsPasteText = async function (text) {
         hsShowMessage("This view is read-only: some dimensions are added together.", true);
         return;
     }
+    text = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
+    const fill = getPasteFillBounds(text);
     const focused = gridApi.getFocusedCell();
     const valueColumns = gridApi.getAllDisplayedColumns()
         .filter(c => (c.getColDef().field || "").startsWith("c"));
@@ -1689,57 +1732,89 @@ window.hsPasteText = async function (text) {
         return;
     }
 
-    const lines = text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
     const rowCount = gridApi.getDisplayedRowCount();
     const cells = [];
+    const undoCells = [];
     let skipped = 0;
     let formulaSkipped = 0;
-    lines.forEach((line, r) => {
-        line.split("\t").forEach((raw, rawCol) => {
-            const c = rawCol - skipLabels;
-            if (c < 0) {
-                return; // a copied row label: labels are not pasted over
+    let totalSkipped = 0;
+    const put = (rowIndex, column, value) => {
+        const node = gridApi.getDisplayedRowAtIndex(rowIndex);
+        const field = column.getColDef().field;
+        const coords = hsCellCoords(node.data._r, field);
+        if (hsCoordsFormula(coords)) {
+            formulaSkipped += 1; // calculated cells are never overwritten
+            return;
+        }
+        cells.push({ coords, value });
+        undoCells.push({ row: node.data._r, field, coords, before: node.data[field] ?? null, after: value });
+    };
+    if (fill) {
+        const value = copiedNumber(text, 0, 0) ?? text.trim();
+        const columns = fill.displayedColumns.slice(fill.firstColumn, fill.lastColumn + 1).filter(c => valueColumns.includes(c));
+        for (let rowIndex = fill.firstRow; rowIndex <= Math.min(fill.lastRow, rowCount - 1); rowIndex++) {
+            if (gridApi.getDisplayedRowAtIndex(rowIndex).data._sub) {
+                totalSkipped += columns.length; // a group's total is calculated from the rows inside it
+            } else {
+                columns.forEach(column => put(rowIndex, column, value));
             }
-            const rowIndex = focused.rowIndex + r;
-            const column = valueColumns[startCol + c];
-            if (rowIndex >= rowCount || !column) {
-                skipped += 1;
-                return;
-            }
-            const node = gridApi.getDisplayedRowAtIndex(rowIndex);
-            const coords = hsCellCoords(node.data._r, column.getColDef().field);
-            if (hsCoordsFormula(coords)) {
-                formulaSkipped += 1; // calculated cells are never overwritten
-                return;
-            }
-            cells.push({ coords, value: raw.trim() });
+        }
+    } else {
+        text.split("\n").forEach((line, r) => {
+            line.split("\t").forEach((raw, rawCol) => {
+                const c = rawCol - skipLabels;
+                if (c < 0) {
+                    return; // a copied row label: labels are not pasted over
+                }
+                const rowIndex = focused.rowIndex + r;
+                const column = valueColumns[startCol + c];
+                if (rowIndex >= rowCount || !column) {
+                    skipped += 1;
+                    return;
+                }
+                put(rowIndex, column, copiedNumber(text, r, rawCol) ?? raw.trim());
+            });
         });
-    });
+    }
     if (cells.length === 0) {
-        if (formulaSkipped) {
+        if (totalSkipped) {
+            hsShowMessage("Those cells are totals; open the group and paste into the rows inside it.", true);
+        } else if (formulaSkipped) {
             hsShowMessage("Those cells are formulas; they are calculated and cannot be pasted into.", true);
         }
         return;
     }
     gridApi.setFocusedCell(focused.rowIndex, focused.column.getColId());
+    let extra = skipped ? ` · ${skipped} values were outside the table and skipped` : "";
+    if (formulaSkipped) {
+        extra += ` · ${formulaSkipped} formula cells were left unchanged`;
+    }
+    if (totalSkipped) {
+        extra += ` · ${totalSkipped} total cells were left unchanged`;
+    }
+    await hsWriteBlock(cells, undoCells, "pasted", extra);
+};
+
+// Many cells in one write and one Ctrl+Z step (paste, fill). verb: "pasted" / "filled".
+async function hsWriteBlock(cells, undoCells, verb, extra) {
     hsRefresh.writes += 1;
+    const file = hsState.file;
+    const undoStep = hsUndoAdd(file, undoCells);
     try {
-        await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/cells`, {
+        const body = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(file)}/cells`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ cells }),
         });
-        let extra = skipped ? ` · ${skipped} values were outside the table and skipped` : "";
-        if (formulaSkipped) {
-            extra += ` · ${formulaSkipped} formula cells were left unchanged`;
-        }
-        hsShowMessage(`Pasted ${cells.length} cells${extra}`, false);
+        hsShowWritten(file, undoCells, body.values);
+        hsShowMessage(`${verb[0].toUpperCase()}${verb.slice(1)} ${cells.length} cell${cells.length > 1 ? "s" : ""}${extra}`, false);
     } catch (error) {
-        hsShowMessage(`Nothing pasted: ${error.message}`, true);
+        hsUndoRemove(file, undoStep);
+        hsShowMessage(`Nothing ${verb}: ${error.message}`, true);
     } finally {
         hsWriteFinished();
     }
-};
+}
 
 // Called from hypersheet.js when Delete / Backspace is pressed in pivot mode
 window.hsClearFocused = function () {
@@ -2109,7 +2184,7 @@ const HS_NUMFMT_NAMES = {
 async function hsApplyNumberFormat(code) {
     const cells = hsSelectedCells().filter(c => c.field !== "rowNumber");
     if (cells.length === 0) {
-        hsShowMessage("Select cells first, then choose a number format.", true);
+        hsShowMessage("Select cells first, then choose a format.", true);
         return;
     }
     if (!window.hsPivotMode) {
@@ -2131,7 +2206,7 @@ async function hsApplyNumberFormat(code) {
         names.add(t.member);
     });
     if (names.size === 0) {
-        hsShowMessage("Select number cells (not the labels), then choose a number format.", true);
+        hsShowMessage("Select number cells (not the labels), then choose a format.", true);
         return;
     }
     try {
@@ -2144,7 +2219,7 @@ async function hsApplyNumberFormat(code) {
         gridApi.refreshCells({ force: true });
         hsShowMessage(`${HS_NUMFMT_NAMES[code]}: ${[...names].join(", ")} (follows the item wherever it appears)`, false);
     } catch (error) {
-        hsShowMessage(`Number format not saved: ${error.message}`, true);
+        hsShowMessage(`Format not saved: ${error.message}`, true);
     }
 }
 
@@ -2422,10 +2497,10 @@ function hsShowSaveStatus() {
     }
 }
 
-function hsSaveStarted() {
+function hsSaveStarted(file) {
     hsSave.pending += 1;
-    if (hsState.file) {
-        hsDisk.dirty.add(hsState.file);
+    if (file) {
+        hsDisk.dirty.add(file);
     }
     hsShowSaveStatus();
 }
@@ -2541,6 +2616,7 @@ async function hsLoadPicked(picked) {
         hsDisk.dirty.delete(name);
         if (picked.handle) await hsRecentAdd(name, picked.handle);
         await hsRefreshFileList(name);
+        hsUndoForget(name); // may have replaced a workbook of the same name
         await hsOpenFile(name);
         hsShowMessage(picked.handle
             ? `Opened ${picked.file.name} from your computer.`
@@ -2601,7 +2677,9 @@ async function hsSaveToDisk(asNew) {
                 delete hsDisk.handles[hsState.file];
                 // same workbook, new name: the open groups stay open
                 hsGroups.key = hsGroups.key.replace(hsState.file + HS_SEP, () => name + HS_SEP);
+                hsUndoRename(hsState.file, name);
                 hsState.file = name;
+                [hsState.lastResult, hsState.rawResult].forEach(r => { if (r) r.file = name; });
                 await hsRefreshFileList(name);
                 if (typeof setPageTitle === "function") setPageTitle(name);
             }
@@ -2657,17 +2735,19 @@ function hsSetupSaving() {
 // - "recent": file handles of workbooks opened/saved here (names + where they are, no data)
 // - "stash": open workbooks kept for a moment while you visit Market Data and come back;
 //   deleted as soon as they are restored.
+// - "bench": the Workbench sheets, kept the same way (one record per browser tab).
 // ---------------------------------------------------------------------------
 
 const HS_RECENT_MAX = 10;
 
 function hsIdb() {
     return new Promise((resolve, reject) => {
-        const request = indexedDB.open("hypersheet", 1);
+        const request = indexedDB.open("hypersheet", 2);
         request.onupgradeneeded = () => {
             const db = request.result;
             if (!db.objectStoreNames.contains("recent")) db.createObjectStore("recent", { keyPath: "name" });
             if (!db.objectStoreNames.contains("stash")) db.createObjectStore("stash", { keyPath: "name" });
+            if (!db.objectStoreNames.contains("bench")) db.createObjectStore("bench", { keyPath: "id" });
         };
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
@@ -2738,8 +2818,8 @@ async function hsStashAndGo(url) {
             store.clear();
             items.forEach(item => store.put(item));
         });
+        await hsStashBench();
         hsDisk.dirty.clear(); // kept in the stash, so no "unsaved changes" warning
-        hsStashBench();
     } catch (error) {
         console.error(error);
         if (!confirm(`Could not keep your open workbooks while you leave (${error.message || error}). Leave anyway? Unsaved changes will be lost.`)) {
@@ -2808,7 +2888,9 @@ function hsSetupMarketLinks() {
 // A file the user already has never comes here: Import data -> Workbook directly.
 // ---------------------------------------------------------------------------
 
-const hsBench = { rows: null, lastFile: null, leaving: false };
+// Sheets: { name, rows, numbers, align, styles, cond, columns, report }. The one you see is
+// sheets[active]; its rows are in hsBench.rows and its formats in hsBlankNumber / hsBlankAlign / …
+const hsBench = { rows: null, lastFile: null, leaving: false, sheets: [{ name: "Sheet 1" }], active: 0 };
 const HS_BENCH_HINT = "Workbench: type or paste a table into the sheet. <b>Make a Model</b> turns it into a workbook.<br><br>"
     + "Have a file already? Use <b>Import data</b>: it goes straight to the Workbook.";
 window.hsView = "workbook";
@@ -2823,20 +2905,142 @@ function hsRowsHaveData(rows) {
 
 function hsCaptureBench() {
     if (window.hsView !== "workbench" || window.hsPivotMode || !gridApi) return;
+    gridApi.stopEditing(); // what is being typed is part of the sheet too
     const rows = [];
     gridApi.forEachNode(node => rows.push({ ...node.data }));
     hsBench.rows = rows;
 }
 
-function hsBenchHasData() {
+function hsActiveSheetHasData() {
     hsCaptureBench();
     return hsRowsHaveData(hsBench.rows);
+}
+
+function hsBenchHasData() {
+    return hsActiveSheetHasData() || hsBench.sheets.some((s, i) => i !== hsBench.active && hsRowsHaveData(s.rows));
+}
+
+function hsBenchFormatMaps() {
+    return { numbers: hsBlankNumber, align: hsBlankAlign, styles: window.hsBlankStyle || {}, cond: window.hsBlankCond || {} };
+}
+
+// Put what you see into its sheet
+function hsStoreSheet() {
+    hsCaptureBench();
+    const sheet = hsBench.sheets[hsBench.active];
+    sheet.rows = hsBench.rows;
+    Object.entries(hsBenchFormatMaps()).forEach(([key, map]) => { sheet[key] = { ...map }; });
+    return sheet;
+}
+
+// Make sheets[index] the one you see (hsShowBlankGrid draws it)
+function hsLoadSheet(index) {
+    hsBench.active = index;
+    const sheet = hsBench.sheets[index];
+    hsBench.rows = sheet.rows || null;
+    Object.entries(hsBenchFormatMaps()).forEach(([key, map]) => {
+        Object.keys(map).forEach(k => delete map[k]);
+        Object.assign(map, sheet[key] || {});
+    });
+    EMPTY_COLUMN_COUNT = Math.max(DEFAULT_COLUMN_COUNT, sheet.columns || 0);
+}
+
+function hsDrawSheet() {
+    selectionStartCell = null;
+    selectionEndCell = null;
+    if (window.hsView === "workbench") {
+        hsShowBlankGrid(hsBench.rows, HS_BENCH_HINT);
+        hsRenderSheetTabs();
+        gridApi.ensureIndexVisible(0);
+        focusFirstEditableCell();
+    } else {
+        hsShowWorkbench();
+    }
+}
+
+function hsSwitchSheet(index) {
+    if (index === hsBench.active) return;
+    hsStoreSheet();
+    hsLoadSheet(index);
+    hsDrawSheet();
+}
+
+function hsSheetName(wanted) {
+    const taken = new Set(hsBench.sheets.map(s => s.name.toLocaleLowerCase("tr-TR")));
+    let name = wanted || "";
+    for (let n = wanted ? 2 : 1; !name || taken.has(name.toLocaleLowerCase("tr-TR")); n++) {
+        name = wanted ? `${wanted} (${n})` : `Sheet ${n}`;
+    }
+    return name;
+}
+
+// A new sheet beside the others; nothing that is already there is replaced.
+function hsAddSheet(sheet) {
+    hsStoreSheet();
+    hsBench.sheets.push({ ...sheet, name: hsSheetName(sheet.name) });
+    hsLoadSheet(hsBench.sheets.length - 1);
+    hsDrawSheet();
+}
+
+function hsRemoveSheet(index) {
+    hsStoreSheet();
+    hsBench.sheets.splice(index, 1);
+    if (!hsBench.sheets.length) hsBench.sheets.push({ name: "Sheet 1" });
+    hsLoadSheet(Math.min(index < hsBench.active ? hsBench.active - 1 : hsBench.active, hsBench.sheets.length - 1));
+    hsDrawSheet();
+}
+
+async function hsCloseSheet(index) {
+    hsStoreSheet();
+    const sheet = hsBench.sheets[index];
+    if (hsRowsHaveData(sheet.rows) && !(await hsDialog({
+        title: `Close "${sheet.name}"?`, text: "What is on this sheet will be lost.", okText: "Close sheet", danger: true,
+    }))) return;
+    hsRemoveSheet(hsBench.sheets.indexOf(sheet));
+}
+
+async function hsRenameSheet(index) {
+    const sheet = hsBench.sheets[index];
+    const name = await hsDialog({ title: "Rename sheet", input: { value: sheet.name }, okText: "Rename" });
+    if (!name || name === sheet.name) return;
+    sheet.name = "";
+    sheet.name = hsSheetName(name);
+    hsRenderSheetTabs();
+}
+
+function hsRenderSheetTabs() {
+    const box = document.querySelector("#benchTabs");
+    box.hidden = window.hsView !== "workbench";
+    box.innerHTML = hsBench.sheets.map((s, i) => `
+        <span class="bench-tab ${i === hsBench.active ? "active" : ""}">
+            <button type="button" class="bench-tab-name" data-sheet="${i}" aria-pressed="${i === hsBench.active}" title="Double-click to rename">${hsEscape(s.name)}</button>
+            <button type="button" class="bench-tab-close" data-close="${i}" aria-label="Close ${hsEscape(s.name)}" title="Close sheet">×</button>
+        </span>`).join("") + '<button type="button" class="bench-tab-add" title="New sheet" aria-label="New sheet">+</button>';
+    if (window.hsShowUntangleReport) {
+        window.hsShowUntangleReport(window.hsView === "workbench" ? hsBench.sheets[hsBench.active].report : null);
+    }
+}
+
+function hsSetupSheetTabs() {
+    const box = document.querySelector("#benchTabs");
+    box.addEventListener("click", event => {
+        const button = event.target.closest("button");
+        if (!button) return;
+        if (button.dataset.close !== undefined) hsCloseSheet(Number(button.dataset.close));
+        else if (button.dataset.sheet !== undefined) hsSwitchSheet(Number(button.dataset.sheet));
+        else hsAddSheet({});
+    });
+    box.addEventListener("dblclick", event => {
+        const button = event.target.closest("[data-sheet]");
+        if (button) hsRenameSheet(Number(button.dataset.sheet));
+    });
 }
 
 function hsSetView(view) {
     window.hsView = view;
     document.querySelectorAll(".main-menu a[data-view]").forEach(a => a.classList.toggle("active", a.dataset.view === view));
     document.querySelector("#benchBar").hidden = view !== "workbench";
+    hsRenderSheetTabs();
     const hash = view === "workbench" ? "#workbench" : "";
     if (window.location.hash !== hash) {
         window.history.replaceState(null, "", window.location.pathname + hash);
@@ -2845,6 +3049,7 @@ function hsSetView(view) {
 
 // Blank Excel-like sheet (Workbench, or Workbook with nothing open)
 function hsShowBlankGrid(rows, hint) {
+    gridApi.stopEditing(); // a number still being typed is saved in the table it was typed in
     window.hsPivotMode = false;
     hsPivotRequestId += 1; // a table still on its way must not cover this sheet
     hsState.file = null;
@@ -2859,12 +3064,22 @@ function hsShowBlankGrid(rows, hint) {
     document.querySelector("#dimensionList").innerHTML = `<p class="hint">${hint}</p>`;
     gridApi.setGridOption("columnDefs", createGridColumns(createEmptyColumns()));
     gridApi.setGridOption("rowData", rows || createEmptyRows(EMPTY_ROW_COUNT));
+    if (rows) { // the new columns start at 64 px again; wait until the cells are drawn
+        setTimeout(() => {
+            if (window.hsPivotMode || hsBench.rows !== rows) return; // another table came meanwhile
+            const used = new Set();
+            rows.forEach(row => Object.keys(row).forEach(f => { if (String(row[f] ?? "") !== "") used.add(f); }));
+            hsFitColumns([...used].filter(f => gridApi.getColumn(f)), 0, rows.length - 1);
+        }, 0);
+    }
+    if (window.hsView !== "workbench") hsUndoForget(""); // this sheet always starts empty
     hsShowSaveStatus();
 }
 
 function hsShowWorkbench() {
     if (window.hsView === "workbench") return;
     if (hsState.file) hsBench.lastFile = hsState.file;
+    gridApi.stopEditing(); // before the view changes: Ctrl+Z keeps each table's steps apart
     hsSetView("workbench");
     hsShowBlankGrid(hsBench.rows, HS_BENCH_HINT);
     hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
@@ -2893,18 +3108,20 @@ async function hsShowWorkbook() {
 }
 
 function hsNewWorkbench() {
-    if (hsBenchHasData() && !confirm("Clear the Workbench and start a new blank sheet? What you typed there will be lost.")) {
-        return;
-    }
-    hsBench.rows = null;
-    Object.keys(hsBlankNumber).forEach(k => delete hsBlankNumber[k]);
-    Object.keys(hsBlankAlign).forEach(k => delete hsBlankAlign[k]);
-    if (window.hsClearBlankStyles) window.hsClearBlankStyles();
-    if (window.hsView === "workbench") {
-        hsShowBlankGrid(null, HS_BENCH_HINT);
-    } else {
-        hsShowWorkbench();
-    }
+    if (hsActiveSheetHasData()) hsAddSheet({}); else hsShowWorkbench();
+}
+
+// "1,000" and nothing in the table says whether that is a thousand or one: the decimal mark, or null (Cancel)
+async function hsAskMark({ text, mark, column }) {
+    const name = mark === "," ? "comma" : "point", other = mark === "," ? "." : ",";
+    const whole = text.replace(mark, "");
+    const answer = await hsDialog({
+        title: `What does the ${name} mean in "${text}"?`,
+        text: `${column ? `Column "${column}". ` : ""}The table does not show it clearly. `
+            + `Thousands: "${text}" is read as ${whole}. Decimals: the digits after the ${name} are a fraction.`,
+        okText: "Thousands", altText: "Decimals",
+    });
+    return answer === "alt" ? mark : answer ? other : null;
 }
 
 async function hsBenchToModel() {
@@ -2927,16 +3144,26 @@ async function hsBenchToModel() {
     button.disabled = true;
     hsShowMessage("Reading the Workbench…", false);
     try {
-        const preview = await hsFetchJson(`${HS_API}/import/workbench`, {
+        const send = decimal => hsFetchJson(`${HS_API}/import/workbench`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                name: "Workbench",
+                decimal,
+                name: /^Sheet \d+$/.test(hsBench.sheets[hsBench.active].name) ? "Workbench" : hsBench.sheets[hsBench.active].name,
                 rows: rows.slice(0, last).map(r => r.slice(0, width)),
                 formats: hsBenchFormats(fields, last, width),
                 ...(window.hsBenchStyles ? window.hsBenchStyles(fields, last, width) : {}),
             }),
         });
+        let preview = await send(null);
+        if (preview.ask_mark) {
+            const decimal = await hsAskMark(preview.ask_mark);
+            if (!decimal) {
+                hsShowMessage("", false);
+                return;
+            }
+            preview = await send(decimal);
+        }
         hsState.importSession = preview;
         hsRenderImportDialog(preview, null);
         hsShowMessage("", false);
@@ -3046,22 +3273,13 @@ const HS_TEMPLATE_NAMES = { budget: "Budget, 12 months", cashflow: "Cash flow, 1
 function hsLoadTemplate(kind) {
     const t = hsTemplate(kind);
     if (!t.rows.length) return;
-    if (hsBenchHasData() && !confirm("Replace what is in the Workbench with this template?")) return;
     const fields = hsBenchFields();
     const rows = createEmptyRows(EMPTY_ROW_COUNT);
     t.rows.forEach((r, i) => r.forEach((v, j) => { rows[i][fields[j]] = v; }));
-    hsBench.rows = rows;
-    Object.keys(hsBlankNumber).forEach(k => delete hsBlankNumber[k]);
-    Object.assign(hsBlankNumber, t.formats);
-    Object.keys(hsBlankAlign).forEach(k => delete hsBlankAlign[k]);
-    if (window.hsClearBlankStyles) window.hsClearBlankStyles();
-    if (window.hsBlankStyle) Object.assign(window.hsBlankStyle, t.styles);
-    if (window.hsView === "workbench") {
-        hsShowBlankGrid(rows, HS_BENCH_HINT);
-        hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
-    } else {
-        hsShowWorkbench();
-    }
+    const sheet = { name: HS_TEMPLATE_NAMES[kind], rows, numbers: t.formats, styles: t.styles };
+    const replace = hsActiveSheetHasData() ? -1 : hsBench.active;    // an empty sheet makes room for the template
+    hsAddSheet(sheet);
+    if (replace >= 0) hsRemoveSheet(replace);
     const widths = [{ key: "col_1", newWidth: 190 }];
     for (let j = 2; j <= t.rows[0].length; j++) widths.push({ key: `col_${j}`, newWidth: 96 });
     gridApi.setColumnWidths(widths);
@@ -3080,53 +3298,50 @@ function hsBenchFormats(fields, rowCount, width) {
     return out;
 }
 
-// Visiting Market Data: keep the Workbench in this browser tab (sessionStorage), sparse.
-function hsStashBench() {
-    try {
-        hsCaptureBench();
-        const fields = hsBenchFields();
+// Visiting Market Data: keep the Workbench sheets in this browser (IndexedDB: a big sheet does
+// not fit in sessionStorage). An error here stops the visit (hsStashAndGo), nothing is dropped.
+async function hsStashBench() {
+    hsStoreSheet();
+    const id = String(Date.now()) + Math.random();
+    const sheets = hsBench.sheets.map(sheet => {
         const cells = [];
-        (hsBench.rows || []).forEach((r, i) => fields.forEach((f, j) => {
-            const v = r && r[f];
-            if (v !== undefined && v !== null && String(v) !== "") cells.push([i, j, v]);
+        (sheet.rows || []).forEach((r, i) => Object.entries(r || {}).forEach(([field, v]) => {
+            if (field.startsWith("col_") && v !== undefined && v !== null && String(v) !== "") cells.push([i, field, v]);
         }));
-        window.sessionStorage.setItem("hs-bench", JSON.stringify({
-            view: window.hsView, lastFile: hsBench.lastFile, rows: (hsBench.rows || []).length, cells,
-            numbers: hsBlankNumber,
-            align: hsBlankAlign,
-            styles: window.hsBlankStyle || {},
-            cond: window.hsBlankCond || {},
-        }));
-    } catch (error) {
-        console.warn("Workbench not kept", error);
-    }
+        return { ...sheet, rows: null, rowCount: (sheet.rows || []).length, cells };
+    });
+    await hsIdbRun("bench", "readwrite", store => {
+        store.delete(IDBKeyRange.upperBound(String(Date.now() - 7 * 86400000)));   // left behind by a closed tab
+        store.put({ id, view: window.hsView, lastFile: hsBench.lastFile, active: hsBench.active, sheets });
+    });
+    window.sessionStorage.setItem("hs-bench-id", id);
 }
 
-function hsRestoreBench() {
-    let saved = null;
+async function hsRestoreBench() {
+    const id = window.sessionStorage.getItem("hs-bench-id");
+    if (!id) return;
     try {
-        saved = JSON.parse(window.sessionStorage.getItem("hs-bench") || "null");
-        window.sessionStorage.removeItem("hs-bench");
+        const saved = await hsIdbRun("bench", "readonly", store => store.get(id));
+        if (saved) {
+            hsBench.sheets = saved.sheets.map(({ cells, rowCount, ...sheet }) => {
+                if (!cells.length) return { ...sheet, rows: null };
+                const rows = Array.from({ length: Math.max(EMPTY_ROW_COUNT, rowCount) }, () => ({}));
+                cells.forEach(([i, field, v]) => { rows[i][field] = v; });
+                return { ...sheet, rows };
+            });
+            if (saved.lastFile) hsBench.lastFile = saved.lastFile;
+            hsLoadSheet(saved.active);
+        }
+        window.sessionStorage.removeItem("hs-bench-id");
+        await hsIdbRun("bench", "readwrite", store => { store.delete(id); });
     } catch (error) {
-        saved = null;
+        hsShowMessage(`Could not bring back your Workbench: ${error.message || error}`, true);
     }
-    if (!saved) return {};
-    if (saved.cells && saved.cells.length) {
-        const fields = hsBenchFields();
-        const rows = createEmptyRows(Math.max(EMPTY_ROW_COUNT, saved.rows || 0));
-        saved.cells.forEach(([i, j, v]) => { if (rows[i] && fields[j]) rows[i][fields[j]] = v; });
-        hsBench.rows = rows;
-    }
-    if (saved.lastFile) hsBench.lastFile = saved.lastFile;
-    Object.assign(hsBlankNumber, saved.numbers || {});
-    Object.assign(hsBlankAlign, saved.align || {});
-    if (window.hsBlankStyle) Object.assign(window.hsBlankStyle, saved.styles || {});
-    if (window.hsBlankCond) Object.assign(window.hsBlankCond, saved.cond || {});
-    return saved;
 }
 
 function hsSetupWorkbench() {
     document.querySelector("#benchToModel").addEventListener("click", hsBenchToModel);
+    hsSetupSheetTabs();
     document.querySelectorAll(".main-menu a[data-view]").forEach(link => {
         link.addEventListener("click", event => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
@@ -3194,7 +3409,7 @@ function hsSetupExport() {
 // Small dialog: hsDialog({title, text, input, okText, danger}) -> value / true / null
 // ---------------------------------------------------------------------------
 
-function hsDialog({ title, text, input = null, okText = "OK", danger = false, validate = null }) {
+function hsDialog({ title, text, input = null, okText = "OK", altText = "", danger = false, validate = null }) {
     const box = document.querySelector("#hsDialog");
     const field = document.querySelector("#hsDialogInput");
     const ok = document.querySelector("#hsDialogOk");
@@ -3209,12 +3424,21 @@ function hsDialog({ title, text, input = null, okText = "OK", danger = false, va
     ok.textContent = okText;
     ok.classList.toggle("danger", danger);
     ok.classList.toggle("primary", !danger);
+    let alt = null;     // a second answer beside OK: resolves "alt"
+    if (altText) {
+        alt = document.createElement("button");
+        alt.type = "button";
+        alt.className = ok.className;
+        alt.textContent = altText;
+        ok.before(alt);
+    }
     box.hidden = false;
     (input ? field : cancel).focus();
 
     return new Promise(resolve => {
         const close = value => {
             box.hidden = true;
+            if (alt) alt.remove();
             ok.removeEventListener("click", onOk);
             cancel.removeEventListener("click", onCancel);
             box.removeEventListener("keydown", onKey);
@@ -3243,6 +3467,7 @@ function hsDialog({ title, text, input = null, okText = "OK", danger = false, va
                 onOk();
             }
         };
+        if (alt) alt.addEventListener("click", () => close("alt"));
         ok.addEventListener("click", onOk);
         cancel.addEventListener("click", onCancel);
         box.addEventListener("keydown", onKey);
@@ -3393,6 +3618,7 @@ async function hsDelete(kind) {
     }
     try {
         const result = await hsFetchJson(`${base}?${query}`, { method: "DELETE" });
+        hsUndoForget(hsState.file); // older steps may name a deleted item
         await hsReloadModel();
         hsShowMessage(`Deleted ${item.dim} “${item.member}”${result.deleted_cells ? ` and ${result.deleted_cells.toLocaleString("tr-TR")} cells` : ""}`, false);
     } catch (error) {
@@ -3403,6 +3629,7 @@ async function hsDelete(kind) {
 // --- blank sheet: shift cells like Excel (the blank sheet is not saved yet)
 
 function hsBlankInsert(kind, count) {
+    hsUndoForget(hsUndoTable()); // the cells move: older steps would go to the wrong place
     const focused = hsFocusOrFirst();
     if (kind === "row") {
         const b = getSelectionBounds();
@@ -3431,6 +3658,7 @@ function hsBlankInsert(kind, count) {
 }
 
 function hsBlankDelete(kind, count) {
+    hsUndoForget(hsUndoTable());
     const focused = hsFocusOrFirst();
     if (kind === "row") {
         const b = getSelectionBounds();
@@ -3492,6 +3720,10 @@ function hsRunAction(action) {
         // Import data: Excel / CSV, SQL Server, Market Data
         if (kind === "market") {
             hsStashAndGo("/market-network");
+            return;
+        }
+        if (kind === "untangle") {
+            window.hsUntangle.pick();
             return;
         }
         const target = { file: "#importExcelButton", sql: "#importSqlButton" }[kind];
@@ -3590,7 +3822,15 @@ function hsSetupImport() {
         }
     });
     document.querySelector("#importCancel").addEventListener("click", hsCloseImport);
-    document.querySelector("#importXray").addEventListener("click", hsOpenXray);
+    document.querySelector("#importXray").addEventListener("click", () => {
+        const session = hsState.importSession;
+        if (session.source !== "csv") {
+            hsOpenXray();
+            return;
+        }
+        hsCloseImport();        // a CSV has no formulas to read: clean it, question by question
+        window.hsUntangle.open(session.upload_id);
+    });
     document.querySelector("#xrayClose").addEventListener("click", () => {
         document.querySelector("#xrayModal").hidden = true;
     });
@@ -3618,6 +3858,39 @@ async function hsPreview({ file, uploadId, sheet }) {
     }
 }
 
+const HS_COLUMN_TYPES = { text: "Text", number: "Number", currency: "Currency", percent: "Percent", date: "Date" };
+const HS_TOTALS = { sum: "Sum", average: "Average", none: "No total" };
+const HS_ROLE_TYPES = { dimension: ["text", "number", "date"], measure: ["number", "currency", "percent"] };
+
+// Dimension / Measure, type and total of one column fit each other; the samples show what comes in
+function hsSetupColumnType(row, column) {
+    const type = row.querySelector(".col-type-box");
+    const total = row.querySelector(".col-total-box");
+    const samples = row.querySelector(".col-samples");
+    const role = () => row.querySelector('input[type="radio"]:checked').value;
+    let totalPicked = false;
+    const show = () => {
+        const list = column.samples_by_type[type.value] || column.samples;
+        samples.textContent = list.join(", ");
+        samples.title = samples.textContent;
+        total.hidden = role() !== "measure";
+        if (!totalPicked) total.value = type.value === "percent" ? "average" : "sum";
+    };
+    total.addEventListener("change", () => { totalPicked = true; });
+    type.addEventListener("change", () => {
+        if (!HS_ROLE_TYPES[role()].includes(type.value)) {
+            const other = role() === "measure" ? "dimension" : "measure";
+            row.querySelector(`input[type="radio"][value="${other}"]`).checked = true;
+        }
+        show();
+    });
+    row.querySelectorAll('input[type="radio"]').forEach(radio => radio.addEventListener("change", () => {
+        if (!HS_ROLE_TYPES[role()].includes(type.value)) type.value = column.types[role()];
+        show();
+    }));
+    show();
+}
+
 function hsRenderImportDialog(preview, keepName) {
     const modal = document.querySelector("#importModal");
     const fileLabel = document.querySelector("#importFileLabel");
@@ -3632,7 +3905,8 @@ function hsRenderImportDialog(preview, keepName) {
         .map(s => `<option ${s === preview.sheet ? "selected" : ""}>${hsEscape(s)}</option>`).join("");
     document.querySelector("#importName").value = keepName || preview.suggested_name;
 
-    // One row per column: tick to import it, then mark it as Dimension or Measure
+    // One row per column: tick to import it, mark it as Dimension or Measure, and correct
+    // the guessed type / total when it is wrong
     document.querySelector("#importColumns").innerHTML = preview.columns.map((c, i) => {
         const use = c.role !== "ignore";
         const kind = c.role === "measure" ? "measure" : "dimension";
@@ -3641,28 +3915,37 @@ function hsRenderImportDialog(preview, keepName) {
                 <input type="radio" name="role-${i}" value="${value}" ${kind === value ? "checked" : ""} ${use ? "" : "disabled"}>
                 <span>${label}</span>
             </label>`;
+        const options = (names, picked) => Object.entries(names)
+            .map(([value, label]) => `<option value="${value}" ${value === picked ? "selected" : ""}>${label}</option>`).join("");
         return `
         <tr class="${use ? "" : "col-skipped"}" data-col="${i}">
             <td class="col-use"><input type="checkbox" class="col-use-box" ${use ? "checked" : ""} aria-label="Import ${hsEscape(c.name)}"></td>
             <td class="col-name" title="${hsEscape(c.name)}">${hsEscape(c.name)}</td>
-            <td class="col-samples" title="${hsEscape(c.samples.join(", "))}">${c.samples.map(hsEscape).join(", ")}</td>
+            <td class="col-samples"></td>
             <td class="col-role"><div class="role-toggle">${radio("dimension", "Dimension")}${radio("measure", "Measure")}</div></td>
+            <td class="col-type"><select class="col-type-box" aria-label="Type of ${hsEscape(c.name)}" ${use ? "" : "disabled"}>${options(HS_COLUMN_TYPES, c.type)}</select></td>
+            <td class="col-total"><select class="col-total-box" aria-label="Total of ${hsEscape(c.name)}" ${use ? "" : "disabled"}>${options(HS_TOTALS, c.total)}</select></td>
         </tr>`;
     }).join("");
     document.querySelectorAll("#importColumns .col-use-box").forEach(box => {
         box.addEventListener("change", () => {
             const row = box.closest("tr");
             row.classList.toggle("col-skipped", !box.checked);
-            row.querySelectorAll('input[type="radio"]').forEach(r => { r.disabled = !box.checked; });
+            row.querySelectorAll('input[type="radio"], select').forEach(r => { r.disabled = !box.checked; });
         });
     });
+    document.querySelectorAll("#importColumns tr").forEach(row => hsSetupColumnType(row, preview.columns[row.dataset.col]));
 
     const warnings = document.querySelector("#importWarnings");
     warnings.innerHTML = preview.warnings.map(w => `<li>${hsEscape(w)}</li>`).join("");
     warnings.hidden = preview.warnings.length === 0;
     document.querySelector("#importError").textContent = "";
-    // Untangle Data (eski adı Röntgen) yalnızca Excel dosyalarında anlamlı
-    document.querySelector("#importXray").hidden = (preview.source || "excel") !== "excel";
+    // Untangle Data: Excel -> what the file calculates; CSV -> clean it. Not for SQL rows.
+    const xray = document.querySelector("#importXray");
+    xray.hidden = preview.source === "sql";
+    xray.title = preview.source === "csv"
+        ? "Untangle Data: tabloyu temizler, emin olmadığını sorar, temiz sayfayı Workbench'te açar"
+        : "Untangle Data: bu dosya ne hesaplıyor? Sayfa yapısı, okunur formüller, kalıbı bozan hücreler";
     modal.hidden = false;
 }
 
@@ -3823,6 +4106,7 @@ async function hsCommitXray(box, overwrite) {
         hsDisk.dirty.add(body.file);
         delete hsDisk.handles[body.file];
         await hsRefreshFileList(body.file);
+        hsUndoForget(body.file); // may have replaced a workbook of the same name
         await hsOpenFile(body.file);
         const formulas = Object.entries(body.formulas).map(([k, v]) => `${k} = ${v}`).join(", ");
         const head = `${body.cells} hücre aktarıldı` + (formulas ? ` · formüller: ${formulas}` : "")
@@ -3961,6 +4245,8 @@ async function hsCommitImport(event, overwrite) {
     const columns = session.columns.map((c, i) => ({
         name: c.name,
         role: hsImportRole(i),
+        type: document.querySelector(`#importColumns tr[data-col="${i}"] .col-type-box`).value,
+        total: document.querySelector(`#importColumns tr[data-col="${i}"] .col-total-box`).value,
     }));
     if (!name) {
         errorBox.textContent = "Please enter a file name.";
@@ -3998,12 +4284,19 @@ async function hsCommitImport(event, overwrite) {
         hsDisk.dirty.add(body.file);
         delete hsDisk.handles[body.file];
         await hsRefreshFileList(body.file);
+        hsUndoForget(body.file); // may have replaced a workbook of the same name
         await hsOpenFile(body.file);
         const skipped = body.skipped_text_values
             ? ` · ${body.skipped_text_values} non-numeric values in measure columns were skipped`
             : "";
+        const undated = body.unread_dates
+            ? ` · ${body.unread_dates} values in Date columns are not full dates and were kept as text`
+            : "";
+        const differing = body.no_total_conflicts
+            ? ` · ${body.no_total_conflicts} No total cells were left empty: the file has different values for them`
+            : "";
         const linked = (body.calendar_linked || []).length ? ` · on the calendar: ${body.calendar_linked.join(", ")}` : "";
-        hsShowMessage(`Imported ${body.source_rows} rows into ${body.cells} cells${skipped}${linked}`, false);
+        hsShowMessage(`Imported ${body.source_rows} rows into ${body.cells} cells${skipped}${undated}${differing}${linked}`, false);
     } catch (error) {
         errorBox.textContent = error.message;
     } finally {

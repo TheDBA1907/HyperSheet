@@ -23,11 +23,12 @@
         <svg viewBox="0 0 64 64" class="logo-mark" aria-hidden="true"><defs><clipPath id="hs-logo-wave"><path d="M5 50 C13 50 19 41 25 33 C31 24 40 16.5 50 19 C58 21 60.5 31 54 35.5 C49 38.5 43.5 35 45.5 30 C41.5 31 38.5 37 40.5 42 C43 47.5 50 50 59 50 Z"/></clipPath></defs><rect width="64" height="64" rx="15" fill="#4f46e5"/><path d="M5 50 C13 50 19 41 25 33 C31 24 40 16.5 50 19 C58 21 60.5 31 54 35.5 C49 38.5 43.5 35 45.5 30 C41.5 31 38.5 37 40.5 42 C43 47.5 50 50 59 50 Z" fill="#fff"/><g clip-path="url(#hs-logo-wave)" stroke="#4f46e5" stroke-width="1.5"><path d="M14 30 V52"/><path d="M22 30 V52"/><path d="M30 30 V52"/><path d="M38 30 V52"/><path d="M0 36 H41"/><path d="M0 44 H41"/></g><path d="M5 55.5 H59" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity="0.55"/></svg>
         HyperSheet
     </div>
+    <span class="app-version" title="HyperSheet version">{{ app_version }}</span>
 
     <nav class="main-menu">
-        <a href="/#workbench" data-view="workbench" title="Prepare your data: type or paste a table">Workbench</a>
-        <a href="/" class="active" data-view="workbook">Workbook</a>
-        <a href="/market-network">Market Data</a>
+        <a href="/#workbench" data-view="workbench" title="Workbench: a blank sheet to prepare your data. Type or paste a table, then Make a Model turns it into a workbook">Workbench</a>
+        <a href="/" class="active" data-view="workbook" title="Workbook: your data as rows, columns and filters. Move them around, open totals and enter numbers">Workbook</a>
+        <a href="/market-network" title="Market Data: exchange rates, gold, stock markets and interest rates. End-of-day values, not live prices">Market Data</a>
     </nav>
     <script>
         // Highlight the right tab from the first paint (the app loads a few seconds later).
@@ -86,6 +87,7 @@
         <div class="menu-dropdown source-dropdown" role="menu" hidden>
             <div class="menu-heading">Files</div>
             <button type="button" role="menuitem" data-action="source-file">Excel or CSV file…</button>
+            <button type="button" role="menuitem" data-action="source-untangle" title="Clean a messy CSV first: it asks what is not sure and opens a clean Workbench sheet">Untangle a messy CSV…</button>
             <button type="button" role="menuitem" disabled title="Coming soon">Parquet file <kbd>soon</kbd></button>
             <button type="button" role="menuitem" disabled title="Coming soon">JSON file <kbd>soon</kbd></button>
             <div class="menu-heading">Databases</div>
@@ -121,6 +123,7 @@
         <div class="menu-dropdown source-dropdown" role="menu" hidden>
                 <div class="menu-heading">Files</div>
                 <button type="button" role="menuitem" data-action="source-file">Excel or CSV file…</button>
+            <button type="button" role="menuitem" data-action="source-untangle" title="Clean a messy CSV first: it asks what is not sure and opens a clean Workbench sheet">Untangle a messy CSV…</button>
                 <button type="button" role="menuitem" disabled title="Coming soon">Parquet file <kbd>soon</kbd></button>
                 <button type="button" role="menuitem" disabled title="Coming soon">JSON file <kbd>soon</kbd></button>
                 <div class="menu-heading">Databases</div>
@@ -149,6 +152,7 @@
 
     <button id="importExcelButton" type="button" hidden></button>
     <button id="importSqlButton" type="button" hidden></button>
+    <input type="file" id="untangleFileInput" accept=".csv,.txt,.tsv" hidden>
 
     <div class="menu-item source-menu">
         <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="Download the table you see">Export ▾</button>
@@ -230,9 +234,9 @@
     </div>
 
     <div class="menu-item source-menu">
-        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="How numbers are shown (the value does not change). In a workbook the format follows the measure.">Number format ▾</button>
+        <button class="btn menu-button" type="button" aria-haspopup="true" aria-expanded="false" title="How numbers are shown (the value does not change). In a workbook the format follows the measure.">Format ▾</button>
         <div class="menu-dropdown source-dropdown" role="menu" hidden>
-            <div class="menu-heading">Number format</div>
+            <div class="menu-heading">Format</div>
             <button type="button" role="menuitem" data-action="numfmt-general">General <kbd>1234,5</kbd></button>
             <button type="button" role="menuitem" data-action="numfmt-int">Number <kbd>1.235</kbd></button>
             <button type="button" role="menuitem" data-action="numfmt-dec2">Number, 2 decimals <kbd>1.234,50</kbd></button>
@@ -347,11 +351,14 @@
             class="ag-theme-quartz"
         ></div>
 
+        <div id="benchTabs" class="bench-tabs" role="group" aria-label="Workbench sheets" hidden></div>
+
     </main>
 
     <aside class="rightbar">
         <h3>Measures</h3>
         <div id="measureList"></div>
+        <div id="untangleReport" class="untangle-report" hidden></div>
     </aside>
 
 </div>
@@ -364,18 +371,18 @@
 </div>
 
 <div id="importModal" class="modal-backdrop" hidden>
-    <div class="modal">
+    <div class="modal modal-wide">
         <h2>Import Data File</h2>
         <p class="modal-file" id="importFileLabel"></p>
         <div class="modal-fields">
             <label>Sheet <select id="importSheet"></select></label>
             <label>Save as <input id="importName" type="text" maxlength="100"></label>
         </div>
-        <p class="hint">Tick the columns to import and mark each one. <b>Dimension</b> describes the data (region, product, month); <b>Measure</b> is a number to add up (revenue, cost, quantity).</p>
+        <p class="hint">Tick the columns to import and mark each one. <b>Dimension</b> describes the data (region, product, month); <b>Measure</b> is a number to calculate with (revenue, cost, quantity). <b>Type</b> is our guess: change it if it is wrong.</p>
         <div class="modal-table-wrap">
             <table class="import-table">
-                <colgroup><col class="c-use"><col class="c-name"><col class="c-samples"><col class="c-role"></colgroup>
-                <thead><tr><th></th><th>Column</th><th>Sample values</th><th>Type</th></tr></thead>
+                <colgroup><col class="c-use"><col class="c-name"><col class="c-samples"><col class="c-role"><col class="c-type"><col class="c-total"></colgroup>
+                <thead><tr><th></th><th>Column</th><th>Sample values</th><th>Use as</th><th>Type</th><th>Total</th></tr></thead>
                 <tbody id="importColumns"></tbody>
             </table>
         </div>
@@ -497,6 +504,20 @@
     </div>
 </div>
 
+<div id="untangleModal" class="modal-backdrop" hidden>
+    <div class="modal modal-wide untangle-modal" role="dialog" aria-modal="true" aria-labelledby="untangleTitle">
+        <h2 id="untangleTitle">Untangle Data</h2>
+        <p class="modal-file" id="untangleFile"></p>
+        <div id="untangleBody" class="xray-body" tabindex="-1" aria-live="polite"></div>
+        <p id="untangleError" class="import-error" role="alert"></p>
+        <div class="modal-actions">
+            <button id="untangleBack" class="btn untangle-back" type="button">← Back</button>
+            <button id="untangleCancel" class="btn" type="button">Cancel</button>
+            <button id="untangleNext" class="btn primary" type="button" hidden></button>
+        </div>
+    </div>
+</div>
+
 <div id="hsDialog" class="modal-backdrop" hidden>
     <div class="modal dialog-small" role="dialog" aria-modal="true" aria-labelledby="hsDialogTitle">
         <h2 id="hsDialogTitle"></h2>
@@ -515,10 +536,14 @@
 <script src="{{ asset('js/cell-editor.js') }}"></script>
 <script src="{{ asset('js/hypersheet.js') }}"></script>
 <script src="{{ asset('js/sheet-formula.js') }}"></script>
+<script src="{{ asset('js/cell-undo.js') }}"></script>
 <script src="{{ asset('js/pivot.js') }}"></script>
+<script src="{{ asset('js/cell-fill.js') }}"></script>
 <script src="{{ asset('js/cell-style.js') }}"></script>
+<script src="{{ asset('js/untangle.js') }}"></script>
 <script src="{{ asset('js/cell-menu.js') }}"></script>
 <script src="{{ asset('js/point-mode.js') }}"></script>
+<script src="{{ asset('js/hover-help.js') }}"></script>
 
 </body>
 </html>

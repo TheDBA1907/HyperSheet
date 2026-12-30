@@ -421,6 +421,29 @@ th {
 .hypersheet-selection-right {
     border-right: 2px solid #217346 !important;
 }
+/* the square to drag for filling (cell-fill.js), and the cells the drag would fill */
+.hypersheet-fill-corner::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    z-index: 2;
+    width: 5px;
+    height: 5px;
+    border: solid #ffffff;
+    border-width: 1px 0 0 1px;
+    background-color: var(--hs-accent, #217346);
+    cursor: crosshair;
+}
+
+.hypersheet-fill-corner.ag-cell-inline-editing::after {
+    display: none;
+}
+
+.hypersheet-fill-target {
+    outline: 1px dashed var(--hs-accent, #217346);
+    outline-offset: -1px;
+}
 /* =========================================================
    HYPERSHEET - PIVOT VIEW (pivot.js)
    ========================================================= */
@@ -1425,8 +1448,25 @@ body {
 }
 
 .import-table .c-use { width: 34px; }
-.import-table .c-name { width: 30%; }
-.import-table .c-role { width: 196px; }
+.import-table .c-name { width: 23%; }
+.import-table .c-role { width: 188px; }
+.import-table .c-type { width: 112px; }
+.import-table .c-total { width: 112px; }
+
+.import-table .col-type select,
+.import-table .col-total select {
+    width: 100%;
+}
+
+.import-table .col-total select[hidden] {
+    display: none;
+}
+
+.total-badge {
+    margin-left: auto;
+    font-size: 11px;
+    opacity: 0.7;
+}
 
 .import-table .col-use {
     text-align: center;
@@ -2197,3 +2237,192 @@ body {
     user-select: text !important;
     -webkit-user-select: text !important;
 }
+
+/* Workbench sheets (tabs under the grid) */
+.bench-tabs {
+    display: flex;
+    gap: 4px;
+    margin-top: 6px;
+    overflow-x: auto;
+}
+
+.bench-tabs[hidden] {
+    display: none;
+}
+
+.bench-bar:not([hidden]) ~ #hypersheet-grid {
+    height: calc(100vh - 264px);
+}
+
+.bench-bar:not([hidden]) ~ #hsMessage:not([hidden]) ~ #hypersheet-grid {
+    height: calc(100vh - 290px);
+}
+
+.bench-tab {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    border: 1px solid var(--hs-line, #2b3440);
+    border-radius: 6px;
+    background: var(--hs-surface-2, #1d2630);
+}
+
+.bench-tab.active {
+    border-color: var(--hs-accent, #4f46e5);
+    background: var(--hs-surface, #202a35);
+    font-weight: 600;
+}
+
+.bench-tabs button {
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    padding: 4px 4px 4px 10px;
+    cursor: pointer;
+}
+
+.bench-tabs .bench-tab-close,
+.bench-tabs .bench-tab-add {
+    padding: 4px 8px;
+}
+
+/* Untangle Data: questions and report */
+.untangle-back {
+    margin-right: auto;
+}
+
+.untangle-busy .modal {
+    cursor: progress;
+}
+
+.untangle-busy .modal button {
+    pointer-events: none;
+    opacity: 0.6;
+}
+
+#untangleBody:focus {
+    outline: none;
+}
+
+.untangle-modal [hidden] {
+    display: none;
+}
+
+.untangle-progress {
+    margin: 0;
+    font-size: 12px;
+    color: var(--hs-muted, #9ca3af);
+}
+
+.untangle-question {
+    margin: 4px 0 12px;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.untangle-answers,
+.untangle-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.untangle-form label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+}
+
+.untangle-form input {
+    padding: 6px 8px;
+    border: 1px solid var(--hs-line-strong, #3b4654);
+    border-radius: 5px;
+    background: var(--hs-surface, #202a35);
+    color: inherit;
+    font: inherit;
+}
+
+.untangle-rows {
+    max-height: 38vh;
+    min-height: 0;
+}
+
+.untangle-rows td {
+    white-space: nowrap;
+}
+
+.untangle-rows tr:not(.affected) td {
+    opacity: 0.6;
+}
+
+.untangle-rows .affected .asked,
+.untangle-rows .affected .num {
+    font-weight: 700;
+    color: var(--hs-accent-dark, #fbbf24);
+}
+
+.untangle-summary {
+    max-width: 420px;
+    font-size: 12.5px;
+}
+
+.untangle-summary h4 {
+    margin: 14px 0 4px;
+    font-size: 13px;
+}
+
+.untangle-summary table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.untangle-summary td {
+    padding: 2px 5px;
+    font-size: 12.5px;
+}
+
+.untangle-summary .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.untangle-summary .strong td {
+    font-weight: 700;
+    border-top: 1px solid var(--hs-line, #2b3440);
+}
+
+.untangle-summary summary {
+    cursor: pointer;
+    padding: 2px 0;
+}
+
+.untangle-summary ul {
+    margin: 2px 0 6px;
+    padding-left: 18px;
+}
+
+.untangle-summary li {
+    overflow-wrap: anywhere;
+}
+
+.untangle-cause {
+    color: #8a5200;
+}
+
+.rightbar.has-report > :not(.untangle-report) {
+    display: none;      /* Measures belong to a workbook; the report takes their place */
+}
+
+/* version, next to the logo */
+.app-version {
+    font-size: 11px;
+    white-space: nowrap;
+    opacity: 0.75;
+}
+
+:root[data-theme="mor"] .app-version { color: #ffffff; }

@@ -166,8 +166,8 @@ def build_xlsx(
             if key_dim:
                 align = member_align.get(key_dim, {}).get(coords[key_dim])
                 code = member_numbers.get(key_dim, {}).get(coords[key_dim])
-                if code in numformats.TO_EXCEL:
-                    c.number_format = numformats.TO_EXCEL[code]
+                if numformats.to_excel(code):
+                    c.number_format = numformats.to_excel(code)
             c.alignment = Alignment(horizontal=_ALIGN.get(align, "right"))
             # the file is a snapshot: a conditional rule is written as the color it gives now
             hit = None

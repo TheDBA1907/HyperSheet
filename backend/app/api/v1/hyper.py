@@ -6,6 +6,9 @@ Uc noktalar (/api/v1/hyper):
   POST /import/sql              SQL Server'dan sorgu sonucu (sonra /import/commit)
   POST /import/xray             Excel rontgeni: dosya ne hesapliyor, kalibi bozan hucreler
   POST /import/xray/commit      Rontgenin buldugu yapiyla .hyper olustur
+  POST /untangle                CSV yukle: Untangle Data (satir sayisi, ilk soru)
+  POST /untangle/{id}           Cevaplarla kaynaktan yeniden temizle; sheet=true: temiz sayfa + rapor
+  DELETE /untangle/{id}         Yuklenen kopyayi sil
   GET  /files                   .hyper dosyalarini listele
   GET  /files/{name}/model      Boyutlar ve elemanlar
   POST /files/{name}/pivot      Pivot sorgusu
@@ -27,13 +30,14 @@ import re
 import threading
 import uuid
 from pathlib import Path
+from typing import Literal
 
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
-from app.services import cellstyles, xls_convert, excel_xray, export_service, import_service, market_feed, numformats, sql_source, workbench, xray_import
+from app.services import cellstyles, xls_convert, excel_xray, export_service, import_service, market_feed, numformats, sql_source, untangle_view, workbench, xray_import
 from app.storage import datelevels
 from app.storage.hyperfile import HyperFile, HyperFileError
 
@@ -183,17 +187,22 @@ class WorkbenchRequest(BaseModel):
     formats: dict[str, str] = {}      # {"row,col" (0-based): number format code}
     styles: dict[str, dict] = {}      # {"row,col": style}  (app/services/cellstyles.py)
     cond: dict[str, list[dict]] = {}  # {"row,col": [rule, ...]}
+    decimal: Literal[",", "."] | None = None    # the user's answer to ask_mark
 
 
 @router.post("/import/workbench")
 def import_workbench(req: WorkbenchRequest):
     """Workbench -> the same import / X-ray as an Excel file (the sheet is written as .xlsx)."""
     name = re.sub(r"[^\w\- .()]", "", req.name, flags=re.UNICODE).strip() or "Workbench"
+    try:
+        rows = workbench.settle_marks(req.rows, req.formats, req.decimal)
+    except workbench.UnsureMark as unsure:
+        return {"ask_mark": {"text": unsure.text, "mark": unsure.mark, "column": unsure.column}}
     UPLOADS_DIR.mkdir(exist_ok=True)
     upload_id = uuid.uuid4().hex
     path = UPLOADS_DIR / f"{upload_id}_{name}.xlsx"
     try:
-        workbench.write_xlsx(req.rows, path, name, req.formats, req.styles, req.cond)
+        workbench.write_xlsx(rows, path, name, req.formats, req.styles, req.cond)
         result = import_service.preview(path)
     except ValueError as error:
         path.unlink(missing_ok=True)
@@ -273,6 +282,8 @@ def import_xray_commit(req: XrayCommitRequest):
 class ColumnRole(BaseModel):
     name: str
     role: str
+    type: str | None = None      # text | number | currency | percent | date
+    total: str | None = None     # measures: sum | average | none
 
 
 class CommitRequest(BaseModel):
@@ -299,7 +310,9 @@ def _commit_locked(req: "CommitRequest", source: Path, target: Path):
         target.unlink()
     try:
         stats = import_service.import_to_hyper(
-            source, target, {c.name: c.role for c in req.columns}, req.sheet
+            source, target, {c.name: c.role for c in req.columns}, req.sheet,
+            types={c.name: c.type for c in req.columns if c.type and c.role != import_service.ROLE_IGNORE},
+            totals={c.name: c.total for c in req.columns if c.total and c.role == import_service.ROLE_MEASURE},
         )
     except HyperFileError as error:
         raise HTTPException(400, str(error))
@@ -326,6 +339,53 @@ def _auto_link(target: Path, year: int | None = None) -> list[str]:
 
 
 # ----------------------------------------------------------------------
+# Untangle Data (app/services/untangle.py): CSV -> questions -> clean Workbench sheet
+# ----------------------------------------------------------------------
+
+def _untangle_step(upload_id: str, **options) -> dict:
+    path = _upload_path(upload_id)
+    if import_service.source_kind(path) != "csv":
+        raise HTTPException(400, "Untangle şimdilik yalnızca CSV dosyalarını temizler (.csv, .txt, .tsv)")
+    try:
+        return {"upload_id": upload_id, **untangle_view.step(path, path.name.split("_", 1)[1], **options)}
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+
+
+@router.post("/untangle")
+async def untangle_start(file: UploadFile = File(...)):
+    name = Path(file.filename or "").name
+    if not name.lower().endswith(import_service.TABLE_SUFFIXES):
+        raise HTTPException(400, "Untangle şimdilik yalnızca CSV dosyalarını temizler (.csv, .txt, .tsv)")
+    UPLOADS_DIR.mkdir(exist_ok=True)
+    upload_id = uuid.uuid4().hex
+    path = UPLOADS_DIR / f"{upload_id}_{name}"
+    path.write_bytes(await file.read())
+    try:
+        return _untangle_step(upload_id)
+    except HTTPException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+class UntangleRequest(BaseModel):
+    answers: dict[str, str | dict] = {}
+    sha256: str | None = None
+    sheet: bool = False
+
+
+@router.post("/untangle/{upload_id}")
+def untangle_step(upload_id: str, req: UntangleRequest):
+    return _untangle_step(upload_id, answers=req.answers, sha256=req.sha256, sheet=req.sheet)
+
+
+@router.delete("/untangle/{upload_id}")
+def untangle_close(upload_id: str):
+    _upload_path(upload_id).unlink(missing_ok=True)
+    return {"closed": True}
+
+
+# ----------------------------------------------------------------------
 # Dosyalar
 # ----------------------------------------------------------------------
 
@@ -349,6 +409,7 @@ def file_model(name: str):
             "calendar_candidates": f.calendar_candidates(),
             "measure_dimension": f.get_meta("measure_dimension"),
             "formulas": f.formulas(),
+            "totals": f.totals(),
             "formats": json.loads(f.get_meta("formats") or "{}"),
             "layout": json.loads(f.get_meta("layout") or "null"),
             "source_file": f.get_meta("source_file"),

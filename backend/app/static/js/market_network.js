@@ -4,6 +4,7 @@
 (function () {
     const STRINGS = {
         en: {
+            tabWorkbenchTitle: "A blank sheet to prepare your data: type or paste a table", tabSpreadsheetTitle: "Your data as rows, columns and filters", tabMarketTitle: "Exchange rates, gold, stock markets and interest rates. End-of-day values, not live prices", searchTitle: "Show only the instruments with this name", langTitle: "Choose the language of this page", logoTitle: "Back to HyperSheet", groupTitle: "Choose which instruments of this group to show", itemTitle: "Show or hide this instrument", allTitle: "Show all of this group", noneTitle: "Hide all of this group", sourceTitle: "Open the website of this source",
             toSheet: "⇩ Copy to sheet", toSheetTitle: "Copy the selected instruments into a new HyperSheet file (a snapshot; also usable in formulas by code, e.g. USDTRY)", askName: "Name of the new file:", fileExists: "A file with this name already exists. Replace it?", toSheetError: "Could not create the file", codeTitle: "Code for formulas in the spreadsheet, e.g. Revenue / USDTRY",
             tabWorkbench: "Workbench", tabSpreadsheet: "Workbook", tabMarket: "Market Data",
             search: "Search instrument…", refresh: "⟳ Refresh", refreshTitle: "Fetch again from the sources",
@@ -18,6 +19,7 @@
             noProviderNote: "Greyed-out items have no free source yet (usually licensed data).",
         },
         de: {
+            tabWorkbenchTitle: "Ein leeres Blatt zum Vorbereiten Ihrer Daten: Tabelle eintippen oder einfügen", tabSpreadsheetTitle: "Ihre Daten als Zeilen, Spalten und Filter", tabMarketTitle: "Wechselkurse, Gold, Börsen und Zinsen. Tagesschlusswerte, keine Echtzeitkurse", searchTitle: "Nur Instrumente mit diesem Namen zeigen", langTitle: "Sprache dieser Seite wählen", logoTitle: "Zurück zu HyperSheet", groupTitle: "Instrumente dieser Gruppe auswählen", itemTitle: "Dieses Instrument ein- oder ausblenden", allTitle: "Alle dieser Gruppe zeigen", noneTitle: "Alle dieser Gruppe ausblenden", sourceTitle: "Website dieser Quelle öffnen",
             toSheet: "⇩ In Tabelle übernehmen", toSheetTitle: "Ausgewählte Instrumente in eine neue HyperSheet-Datei kopieren (Momentaufnahme; in Formeln per Code nutzbar, z. B. USDTRY)", askName: "Name der neuen Datei:", fileExists: "Eine Datei mit diesem Namen gibt es schon. Ersetzen?", toSheetError: "Datei konnte nicht erstellt werden", codeTitle: "Code für Formeln in der Tabelle, z. B. Umsatz / USDTRY",
             tabWorkbench: "Werkbank", tabSpreadsheet: "Arbeitsmappe", tabMarket: "Marktdaten",
             search: "Instrument suchen…", refresh: "⟳ Aktualisieren", refreshTitle: "Erneut von den Quellen abrufen",
@@ -32,6 +34,7 @@
             noProviderNote: "Ausgegraute Einträge haben noch keine kostenlose Quelle (meist lizenzierte Daten).",
         },
         es: {
+            tabWorkbenchTitle: "Una hoja en blanco para preparar sus datos: escriba o pegue una tabla", tabSpreadsheetTitle: "Sus datos en filas, columnas y filtros", tabMarketTitle: "Tipos de cambio, oro, bolsas y tipos de interés. Valores de cierre, no en tiempo real", searchTitle: "Mostrar solo los instrumentos con este nombre", langTitle: "Elegir el idioma de esta página", logoTitle: "Volver a HyperSheet", groupTitle: "Elegir qué instrumentos de este grupo mostrar", itemTitle: "Mostrar u ocultar este instrumento", allTitle: "Mostrar todos los de este grupo", noneTitle: "Ocultar todos los de este grupo", sourceTitle: "Abrir el sitio web de esta fuente",
             toSheet: "⇩ Copiar a la hoja", toSheetTitle: "Copiar los instrumentos seleccionados a un nuevo archivo HyperSheet (una instantánea; también se usan en fórmulas por su código, p. ej. USDTRY)", askName: "Nombre del nuevo archivo:", fileExists: "Ya existe un archivo con ese nombre. ¿Reemplazarlo?", toSheetError: "No se pudo crear el archivo", codeTitle: "Código para fórmulas en la hoja, p. ej. Ingresos / USDTRY",
             tabWorkbench: "Banco de trabajo", tabSpreadsheet: "Libro", tabMarket: "Datos de mercado",
             search: "Buscar instrumento…", refresh: "⟳ Actualizar", refreshTitle: "Volver a consultar las fuentes",
@@ -46,6 +49,7 @@
             noProviderNote: "Los elementos en gris aún no tienen una fuente gratuita (suelen ser datos con licencia).",
         },
         tr: {
+            tabWorkbenchTitle: "Verini hazırladığın boş sayfa: tablo yaz ya da yapıştır", tabSpreadsheetTitle: "Verin satır, kolon ve filtre olarak", tabMarketTitle: "Döviz, altın, borsa ve faiz. Gün sonu değerleri, anlık fiyat değil", searchTitle: "Yalnızca bu ada uyan araçları göster", langTitle: "Bu sayfanın dilini seç", logoTitle: "HyperSheet'e dön", groupTitle: "Bu gruptan hangi araçların görüneceğini seç", itemTitle: "Bu aracı göster ya da gizle", allTitle: "Bu grubun hepsini göster", noneTitle: "Bu grubun hepsini gizle", sourceTitle: "Bu kaynağın sitesini aç",
             toSheet: "⇩ Tabloya aktar", toSheetTitle: "Seçili araçları yeni bir HyperSheet dosyasına kopyala (anlık görüntü; formüllerde koduyla da kullanılır, örn. USDTRY)", askName: "Yeni dosyanın adı:", fileExists: "Bu adda bir dosya zaten var. Üzerine yazılsın mı?", toSheetError: "Dosya oluşturulamadı", codeTitle: "Tablodaki formüllerde kullanılacak kod, örn. Gelir / USDTRY",
             tabWorkbench: "Tezgâh", tabSpreadsheet: "Çalışma kitabı", tabMarket: "Piyasa Verileri",
             search: "Araç ara…", refresh: "⟳ Yenile", refreshTitle: "Kaynaklardan yeniden çek",
@@ -311,6 +315,7 @@
             const button = document.createElement("button");
             button.type = "button";
             button.className = "menu-button";
+            button.title = t("groupTitle");
             button.setAttribute("aria-haspopup", "true");
             button.setAttribute("aria-expanded", state.openMenu === group.id ? "true" : "false");
             button.textContent = nameOf(group.name);
@@ -346,6 +351,7 @@
             const b = document.createElement("button");
             b.type = "button";
             b.textContent = t(key);
+            b.title = t(key + "Title");
             b.addEventListener("click", function () {
                 group.items.forEach(function (it) {
                     if (keep(it)) state.selected.add(it.code); else state.selected.delete(it.code);
@@ -362,6 +368,7 @@
         group.items.forEach(function (it) {
             const label = document.createElement("label");
             label.className = "menu-option" + (it.available ? "" : " unavailable");
+            if (it.available) label.title = t("itemTitle");
             const box = document.createElement("input");
             box.type = "checkbox";
             box.checked = state.selected.has(it.code);
@@ -482,6 +489,7 @@
             link.target = "_blank";
             link.rel = "noopener";
             link.textContent = src.name;
+            link.title = t("sourceTitle");
             line.appendChild(document.createTextNode(t("source") + ": "));
             line.appendChild(link);
             line.appendChild(document.createTextNode(" — " + nameOf(src.note)));

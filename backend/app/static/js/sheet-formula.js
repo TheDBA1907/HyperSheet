@@ -62,6 +62,7 @@
         const raw = rawAt(row, col);
         if (raw === undefined || raw === null || String(raw).trim() === "") return "";
         const text = String(raw);
+        if (window.hsBlankNumberOf && window.hsBlankNumberOf(row, `col_${col}`) === "text") return text;   // a text cell is never a formula
         if (text.trim().startsWith("=") && text.trim().length > 1) {
             if (evaluating.has(key)) throw new FormulaError(ERR.cycle);
             evaluating.add(key);
@@ -333,6 +334,10 @@
             case "try": return `${sign}₺${fixed(a, 0)}`;
             case "usd": return `${sign}$${fixed(a, 0)}`;
             case "eur": return `${sign}€${fixed(a, 0)}`;
+            case "try2": return `${sign}₺${fixed(a, 2)}`;
+            case "usd2": return `${sign}$${fixed(a, 2)}`;
+            case "eur2": return `${sign}€${fixed(a, 2)}`;
+            case "pctv": return `${sign}%${fixed(a, 2)}`;   // 7.92 in the file is 7.92%
             case "acc": return n === 0 ? "-" : n < 0 ? `(${fixed(a, 0)})` : fixed(n, 0);
             case "k": return `${fixed(n / 1000, 1)} B`;
             case "m": return `${fixed(n / 1e6, 1)} Mn`;
@@ -350,6 +355,7 @@
         const row = params.node ? params.node.rowIndex : null;
         if (!col || row === null || row === undefined) return raw;
         const code = window.hsBlankNumberOf ? window.hsBlankNumberOf(row, field) : null;
+        if (code === "text" || code === "date") return raw;
         const isFormula = typeof raw === "string" && raw.trim().startsWith("=") && raw.trim().length > 1;
         if (!isFormula) {
             if (!code || raw === undefined || raw === null || String(raw).trim() === "") return raw;

@@ -31,6 +31,7 @@
             if (key && key.length === 1) start = key;                     // typing over the cell
             else if (key === "Backspace" || key === "Delete") start = "";
             ta.value = start;
+            this.openedByTab = Boolean(window.event && window.event.key === "Tab");   // AG Grid gives no eventKey for Tab
             this.cellWidth = params.column.getActualWidth();
             this.cellHeight = params.node.rowHeight || 20;
             const cellEl = params.eGridCell;
@@ -58,7 +59,8 @@
             const ta = this.ta;
             ta.focus();
             const end = ta.value.length;
-            ta.setSelectionRange(end, end);
+            // Came with Tab: the old value is selected, so typing replaces it (Excel, and the Workbook)
+            ta.setSelectionRange(this.openedByTab ? 0 : end, end);
             this.resize();
         }
 

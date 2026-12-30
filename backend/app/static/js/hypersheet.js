@@ -5,7 +5,8 @@ let selectionEndCell = null;
 let isSelectingCells = false;
 
 const EMPTY_ROW_COUNT = 1000;
-const EMPTY_COLUMN_COUNT = 100;
+const DEFAULT_COLUMN_COUNT = 100;
+let EMPTY_COLUMN_COUNT = DEFAULT_COLUMN_COUNT;   // a Workbench sheet with a wider table has more
 
 document.addEventListener("DOMContentLoaded", function () {
     const gridElement = document.querySelector("#hypersheet-grid");
@@ -78,7 +79,8 @@ document.addEventListener(
 
 document.addEventListener(
     "mouseup",
-    handleDocumentMouseUp
+    handleDocumentMouseUp,
+    true   // before anything that stops the event, such as the ▸ / ▾ arrows
 );
 // Excel import is handled by pivot.js (HyperSheet files)
 });
@@ -243,6 +245,7 @@ function createEmptyColumns() {
 
             // =B3/B2 shows its result; the cell keeps the formula (sheet-formula.js)
             valueFormatter: params => (window.hsSheetFormat ? window.hsSheetFormat(params) : params.value),
+            valueSetter: params => hsUndoValueSetter(params),   // remembers the change for Ctrl+Z (cell-undo.js)
             // the typing box grows with the text; long text spills over empty cells (cell-editor.js)
             cellEditor: window.HsGrowEditor || undefined,
             cellClass: params => [getCellSelectionClass(params), window.hsSpillClass ? window.hsSpillClass(params) : ""].join(" "),
@@ -343,8 +346,33 @@ function hasEditableCellAfter(cell, backwards) {
     return false;
 }
 
+// The cell where Tab saved a number and had nowhere to go. The next digit was meant for a next
+// cell: typed here it would replace the number that was just saved.
+let tabStoppedAt = null;
+
+function typedAfterLastTab(event) {
+    if (!tabStoppedAt || event.key === "Tab" || event.key === "Shift") {
+        return false;
+    }
+    const cell = gridApi.getFocusedCell();
+    const typed = event.key.length === 1 && !event.ctrlKey && !event.metaKey;
+    if (typed && cell && cell.rowIndex === tabStoppedAt.rowIndex && cell.column === tabStoppedAt.column) {
+        return true;
+    }
+    tabStoppedAt = null; // any other key: the user goes on on purpose
+    return false;
+}
+
 function handleGridNavigationKey(event) {
     if (!gridApi) {
+        return;
+    }
+
+    if (typedAfterLastTab(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        hsShowMessage("There is no next cell: the number before Tab is saved, this key was not typed. Click the cell to change it.", true);
         return;
     }
 
@@ -372,11 +400,16 @@ function handleGridNavigationKey(event) {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
+        const cell = gridApi.getFocusedCell();
         gridApi.stopEditing();
         if (event.shiftKey) {
             gridApi.tabToPreviousCell();
         } else {
             gridApi.tabToNextCell();
+        }
+        const now = gridApi.getFocusedCell();
+        if (now && now.rowIndex === cell.rowIndex && now.column === cell.column) {
+            tabStoppedAt = cell;
         }
         return;
     }
@@ -492,6 +525,8 @@ function handleGridNavigationKey(event) {
     );
 }
 function handleCellMouseDown(params) {
+    tabStoppedAt = null;
+
     if (!params.column || params.column.getColId() === "rowNumber") {
         return;
     }
@@ -526,6 +561,12 @@ function handleCellMouseDown(params) {
 
 function handleCellMouseOver(params) {
     if (!isSelectingCells) {
+        return;
+    }
+
+    if (params.event && !(params.event.buttons & 1)) {
+        // The button is up, but its mouseup never came (let go outside the window, for example)
+        isSelectingCells = false;
         return;
     }
 
@@ -662,8 +703,11 @@ function getCellSelectionClass(params) {
         columnIndex >= bounds.firstColumn &&
         columnIndex <= bounds.lastColumn;
 
+    // the square to drag, and the cells it would fill (cell-fill.js)
+    const fillClass = window.hsFillClass ? window.hsFillClass(params, bounds, rowIndex, columnIndex) : "";
+
     if (!isSelected) {
-        return alignClass;
+        return fillClass ? `${alignClass} ${fillClass}` : alignClass;
     }
 
     const classes = [
@@ -672,6 +716,10 @@ function getCellSelectionClass(params) {
 
     if (alignClass) {
         classes.push(alignClass);
+    }
+
+    if (fillClass) {
+        classes.push(fillClass);
     }
 
     if (rowIndex === bounds.firstRow) {
@@ -729,6 +777,13 @@ function handleClipboardKeyDown(event) {
     if (controlPressed && key === "x") {
         event.preventDefault();
         copySelectedCells(true);
+        return;
+    }
+
+    // Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z). Not with Alt: AltGr is Ctrl+Alt.
+    if (controlPressed && !event.altKey && (key === "z" || key === "y")) {
+        event.preventDefault();
+        window.hsUndoCells(key === "y" || event.shiftKey);
         return;
     }
 
@@ -806,6 +861,37 @@ async function copySelectedCells(clearAfterCopy) {
     }
 }
 
+// The numbers behind the text copied last. As text 1.234 can be read as 1234 (Turkish thousands),
+// so a number copied here is pasted as the number itself.
+const copiedCells = { text: null, rows: [] };
+
+function rememberCopied(text, rows) {
+    copiedCells.text = text;
+    copiedCells.rows = rows;
+    return text;
+}
+
+// The number copied from this place of the text; undefined: the text comes from somewhere else, or was no number
+function copiedNumber(text, row, column) {
+    const value = copiedCells.text === text && copiedCells.rows[row] ? copiedCells.rows[row][column] : undefined;
+    return typeof value === "number" ? value : undefined;
+}
+
+// One copied value and several selected cells: every selected cell gets it, as in Excel.
+// null: paste as a block from one cell. (The arrow keys leave the old selection behind.)
+function getPasteFillBounds(text) {
+    const bounds = getSelectionBounds();
+    const focused = gridApi.getFocusedCell();
+    if (!bounds || !focused || /[\t\n]/.test(text.replace(/\n$/, "")) ||
+        (bounds.firstRow === bounds.lastRow && bounds.firstColumn === bounds.lastColumn)) {
+        return null;
+    }
+    const column = bounds.displayedColumns.findIndex(c => c.getColId() === focused.column.getColId());
+    const inside = focused.rowIndex >= bounds.firstRow && focused.rowIndex <= bounds.lastRow &&
+        column >= bounds.firstColumn && column <= bounds.lastColumn;
+    return inside ? bounds : null;
+}
+
 function buildSelectedCellsClipboardText() {
     const bounds = getSelectionBounds();
 
@@ -814,6 +900,7 @@ function buildSelectedCellsClipboardText() {
     }
 
     const clipboardRows = [];
+    const copiedRows = [];
 
     for (
         let rowIndex = bounds.firstRow;
@@ -830,6 +917,7 @@ function buildSelectedCellsClipboardText() {
         }
 
         const clipboardColumns = [];
+        const copiedColumns = [];
 
         for (
             let columnIndex = bounds.firstColumn;
@@ -850,14 +938,16 @@ function buildSelectedCellsClipboardText() {
             clipboardColumns.push(
                 normalizeClipboardValue(value)
             );
+            copiedColumns.push(value);
         }
 
         clipboardRows.push(
             clipboardColumns.join("\t")
         );
+        copiedRows.push(copiedColumns);
     }
 
-    return clipboardRows.join("\n");
+    return rememberCopied(clipboardRows.join("\n"), copiedRows);
 }
 
 function buildFocusedCellClipboardText() {
@@ -887,7 +977,7 @@ function buildFocusedCellClipboardText() {
             colKey: focusedCell.column
         });
 
-    return normalizeClipboardValue(value);
+    return rememberCopied(normalizeClipboardValue(value), [[value]]);
 }
 
 function normalizeClipboardValue(value) {
@@ -1035,13 +1125,41 @@ function pasteClipboardText(text) {
         clipboardRows.pop();
     }
 
+    const fill = getPasteFillBounds(clipboardRows.join("\n"));
+    if (fill) {
+        hsUndoGroup(() => {
+            for (let row = fill.firstRow; row <= fill.lastRow; row++) {
+                const rowNode = gridApi.getDisplayedRowAtIndex(row);
+                for (let column = fill.firstColumn; rowNode && column <= fill.lastColumn; column++) {
+                    rowNode.setDataValue(displayedColumns[column], clipboardRows[0]);
+                }
+            }
+        });
+        gridApi.refreshCells({ force: true });
+        return;
+    }
+
+    // More rows than the sheet has: the sheet grows. More columns: refuse, never drop them silently.
+    const pastedColumns = clipboardRows.reduce(
+        (most, row) => Math.max(most, row.split("\t").length), 0);
+    if (startColumnIndex + pastedColumns > displayedColumns.length) {
+        if (typeof hsShowMessage === "function") {
+            hsShowMessage(`Nothing pasted: the table has ${pastedColumns} columns, there is room for ${displayedColumns.length - startColumnIndex} from this cell.`, true);
+        }
+        return;
+    }
+    const missingRows = startCell.rowIndex + clipboardRows.length - gridApi.getDisplayedRowCount();
+    if (missingRows > 0) {
+        gridApi.applyTransaction({ add: createEmptyRows(missingRows) });
+    }
+
     let lastRowIndex =
         startCell.rowIndex;
 
     let lastColumnIndex =
         startColumnIndex;
 
-    clipboardRows.forEach(
+    hsUndoGroup(() => clipboardRows.forEach(
         function (clipboardRow, rowOffset) {
             const targetRowIndex =
                 startCell.rowIndex +
@@ -1096,7 +1214,7 @@ function pasteClipboardText(text) {
                 }
             );
         }
-    );
+    ));
 
     selectionStartCell = {
         rowIndex: startCell.rowIndex,
@@ -1114,6 +1232,10 @@ function pasteClipboardText(text) {
             ].getColId()
     };
 
+    hsFitColumns(
+        displayedColumns.slice(startColumnIndex, lastColumnIndex + 1).map(column => column.getColId()),
+        startCell.rowIndex, lastRowIndex);
+
     gridApi.refreshCells({
         force: true
     });
@@ -1122,6 +1244,48 @@ function pasteClipboardText(text) {
         startCell.rowIndex,
         startCell.columnId
     );
+}
+
+// Columns grow until the text and numbers in these rows can be read, up to their maxWidth. They
+// never get narrower. All rows count, not only those on screen (AG Grid's autosize sees only these).
+function hsFitColumns(fields, firstRow, lastRow) {
+    const cell = document.querySelector('#hypersheet-grid .ag-cell[col-id^="col_"]');
+    if (!cell || !fields.length) {
+        return;
+    }
+    const pen = document.createElement("canvas").getContext("2d");
+    const style = getComputedStyle(cell);
+    pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const columns = fields.map(field => ({ field, colDef: { field }, width: 0, seen: 0 }));
+
+    for (let row = firstRow; row <= lastRow; row++) {
+        const node = gridApi.getDisplayedRowAtIndex(row);
+        if (!node) {
+            break;
+        }
+        const filled = Object.values(node.data).filter(v => String(v ?? "") !== "").length;
+        columns.forEach(column => {
+            const value = node.data[column.field];
+            // a title alone in its row spills over the empty cells next to it, as in Excel
+            if (String(value ?? "") === "" || (filled === 1 && !/^[-+=\d]/.test(String(value)))) {
+                return;
+            }
+            const shown = String(window.hsSheetFormat({ value, colDef: column.colDef, node }) ?? "");
+            if (shown.length * 2 > column.seen) { // a text half as long cannot be the widest
+                column.width = Math.max(column.width, pen.measureText(shown).width);
+                column.seen = Math.max(column.seen, shown.length);
+            }
+        });
+    }
+
+    const wider = columns.map(({ field, width }) => {
+        const column = gridApi.getColumn(field);
+        const newWidth = Math.min(Math.ceil(width) + 12, column.getColDef().maxWidth || 400);
+        return newWidth > column.getActualWidth() ? { key: field, newWidth } : null;
+    }).filter(Boolean);
+    if (wider.length) {
+        gridApi.setColumnWidths(wider);
+    }
 }
 
 function clearSelectedCells() {
@@ -1140,38 +1304,40 @@ function clearSelectedCells() {
         return;
     }
 
-    for (
-        let rowIndex = bounds.firstRow;
-        rowIndex <= bounds.lastRow;
-        rowIndex++
-    ) {
-        const rowNode =
-            gridApi.getDisplayedRowAtIndex(
-                rowIndex
-            );
-
-        if (!rowNode) {
-            continue;
-        }
-
+    hsUndoGroup(() => {
         for (
-            let columnIndex =
-                bounds.firstColumn;
-            columnIndex <=
-                bounds.lastColumn;
-            columnIndex++
+            let rowIndex = bounds.firstRow;
+            rowIndex <= bounds.lastRow;
+            rowIndex++
         ) {
-            const column =
-                bounds.displayedColumns[
-                    columnIndex
-                ];
+            const rowNode =
+                gridApi.getDisplayedRowAtIndex(
+                    rowIndex
+                );
 
-            rowNode.setDataValue(
-                column,
-                ""
-            );
+            if (!rowNode) {
+                continue;
+            }
+
+            for (
+                let columnIndex =
+                    bounds.firstColumn;
+                columnIndex <=
+                    bounds.lastColumn;
+                columnIndex++
+            ) {
+                const column =
+                    bounds.displayedColumns[
+                        columnIndex
+                    ];
+
+                rowNode.setDataValue(
+                    column,
+                    ""
+                );
+            }
         }
-    }
+    });
 
     gridApi.refreshCells({
         force: true
