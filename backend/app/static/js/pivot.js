@@ -1759,6 +1759,18 @@ window.hsPasteText = async function (text) {
         return;
     }
     gridApi.setFocusedCell(focused.rowIndex, focused.column.getColId());
+    let extra = skipped ? ` · ${skipped} values were outside the table and skipped` : "";
+    if (formulaSkipped) {
+        extra += ` · ${formulaSkipped} formula cells were left unchanged`;
+    }
+    if (totalSkipped) {
+        extra += ` · ${totalSkipped} total cells were left unchanged`;
+    }
+    await hsWriteBlock(cells, undoCells, "pasted", extra);
+};
+
+// Many cells in one write and one Ctrl+Z step (paste, fill). verb: "pasted" / "filled".
+async function hsWriteBlock(cells, undoCells, verb, extra) {
     hsRefresh.writes += 1;
     const file = hsState.file;
     const undoStep = hsUndoAdd(file, undoCells);
@@ -1769,21 +1781,14 @@ window.hsPasteText = async function (text) {
             body: JSON.stringify({ cells }),
         });
         hsShowWritten(file, undoCells, body.values);
-        let extra = skipped ? ` · ${skipped} values were outside the table and skipped` : "";
-        if (formulaSkipped) {
-            extra += ` · ${formulaSkipped} formula cells were left unchanged`;
-        }
-        if (totalSkipped) {
-            extra += ` · ${totalSkipped} total cells were left unchanged`;
-        }
-        hsShowMessage(`Pasted ${cells.length} cells${extra}`, false);
+        hsShowMessage(`${verb[0].toUpperCase()}${verb.slice(1)} ${cells.length} cells${extra}`, false);
     } catch (error) {
         hsUndoRemove(file, undoStep);
-        hsShowMessage(`Nothing pasted: ${error.message}`, true);
+        hsShowMessage(`Nothing ${verb}: ${error.message}`, true);
     } finally {
         hsWriteFinished();
     }
-};
+}
 
 // Called from hypersheet.js when Delete / Backspace is pressed in pivot mode
 window.hsClearFocused = function () {

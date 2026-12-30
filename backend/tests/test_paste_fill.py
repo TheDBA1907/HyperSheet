@@ -34,7 +34,7 @@ const HS_API = "", hsState = { writable: true, file: "T" }, hsRefresh = { writes
 const hsCellCoords = (r, field) => ({ r, field }), hsCoordsFormula = c => c.field === "c2";
 const hsUndoAdd = (file, cells) => { undo.push(cells.length); }, hsUndoRemove = () => {}, hsShowWritten = () => {}, hsWriteFinished = () => {};
 const hsFetchJson = async (url, o) => { sent = JSON.parse(o.body).cells.map(c => [c.coords.r + c.coords.field, c.value]); return { values: [] }; };
-""" + re.search(r"^window\.hsPasteText = .*?\n};\n", (JS / "pivot.js").read_text(encoding="utf-8"), re.S | re.M).group(0)
+""" + re.search(r"^window\.hsPasteText = .*?\n};\n", (JS / "pivot.js").read_text(encoding="utf-8"), re.S | re.M).group(0) + function("pivot.js", "hsWriteBlock")
 
 
 def book(body):

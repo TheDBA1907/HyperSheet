@@ -703,8 +703,11 @@ function getCellSelectionClass(params) {
         columnIndex >= bounds.firstColumn &&
         columnIndex <= bounds.lastColumn;
 
+    // the square to drag, and the cells it would fill (cell-fill.js)
+    const fillClass = window.hsFillClass ? window.hsFillClass(params, bounds, rowIndex, columnIndex) : "";
+
     if (!isSelected) {
-        return alignClass;
+        return fillClass ? `${alignClass} ${fillClass}` : alignClass;
     }
 
     const classes = [
@@ -713,6 +716,10 @@ function getCellSelectionClass(params) {
 
     if (alignClass) {
         classes.push(alignClass);
+    }
+
+    if (fillClass) {
+        classes.push(fillClass);
     }
 
     if (rowIndex === bounds.firstRow) {

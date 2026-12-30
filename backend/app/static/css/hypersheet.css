@@ -421,6 +421,29 @@ th {
 .hypersheet-selection-right {
     border-right: 2px solid #217346 !important;
 }
+/* the square to drag for filling (cell-fill.js), and the cells the drag would fill */
+.hypersheet-fill-corner::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    z-index: 2;
+    width: 6px;
+    height: 6px;
+    border: solid #ffffff;
+    border-width: 1px 0 0 1px;
+    background-color: var(--hs-accent, #217346);
+    cursor: crosshair;
+}
+
+.hypersheet-fill-corner.ag-cell-inline-editing::after {
+    display: none;
+}
+
+.hypersheet-fill-target {
+    outline: 1px dashed var(--hs-accent, #217346);
+    outline-offset: -1px;
+}
 /* =========================================================
    HYPERSHEET - PIVOT VIEW (pivot.js)
    ========================================================= */
