@@ -35,7 +35,7 @@ from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.services import cellstyles, xls_convert, excel_xray, export_service, import_service, market_feed, numformats, sql_source, untangle_view, workbench, xray_import
 from app.storage import datelevels
@@ -111,6 +111,7 @@ async def import_preview(
     file: UploadFile | None = File(default=None),
     upload_id: str | None = Form(default=None),
     sheet: str | None = Form(default=None),
+    header_row: int | None = Form(default=None, ge=1),
 ):
     """Ilk cagrida dosyayi yukler; sayfa degistirirken upload_id ile tekrar yukleme yapilmaz."""
     if file is not None and file.filename:
@@ -138,7 +139,7 @@ async def import_preview(
         raise HTTPException(400, "Dosya seçilmedi")
 
     try:
-        result = import_service.preview(path, sheet)
+        result = import_service.preview(path, sheet, header_row)
     except HyperFileError as error:
         raise HTTPException(400, str(error))
 
@@ -291,6 +292,7 @@ class CommitRequest(BaseModel):
     sheet: str | None = None
     name: str
     columns: list[ColumnRole]
+    header_row: int | None = Field(default=None, ge=1)     # the row with the column names
     overwrite: bool = False
 
 
@@ -313,6 +315,7 @@ def _commit_locked(req: "CommitRequest", source: Path, target: Path):
             source, target, {c.name: c.role for c in req.columns}, req.sheet,
             types={c.name: c.type for c in req.columns if c.type and c.role != import_service.ROLE_IGNORE},
             totals={c.name: c.total for c in req.columns if c.total and c.role == import_service.ROLE_MEASURE},
+            header_row=req.header_row,
         )
     except HyperFileError as error:
         raise HTTPException(400, str(error))
@@ -399,8 +402,14 @@ def list_files():
 
 @router.get("/files/{name}/model")
 def file_model(name: str):
+    with _WRITE_LOCK:
+        return _model(name)
+
+
+def _model(name: str) -> dict:
     f = _open(name)
     try:
+        f.rename_old_measure_dimension()
         return {
             "name": _hyper_path(name).stem,
             "dimensions": f.dimensions(),
@@ -692,7 +701,7 @@ def export_pivot(name: str, req: PivotRequest, format: str = "xlsx"):
     try:
         _check_pivot_size(f, req)
         filters = {k: v for k, v in req.filters.items() if v}
-        pivot = f.pivot(rows=req.rows, columns=req.columns, filters=filters, max_cells=MAX_PIVOT_CELLS)
+        pivot = f.pivot(rows=req.rows, columns=req.columns, filters=filters, max_cells=MAX_PIVOT_CELLS, totals=False)
         if format != "xlsx":
             stem = _hyper_path(name).stem
             data = export_service.build_delimited(

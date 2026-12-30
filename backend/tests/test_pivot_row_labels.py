@@ -26,7 +26,7 @@ def test_date_column_summed_with_three_row_dimensions(tmp_path):
              "Kategori": "dimension", "Tutar (TL)": "measure"}
     import_to_hyper(tmp_path / "s.xlsx", tmp_path / "s.hyper", roles)
     with HyperFile.open(tmp_path / "s.hyper") as f:
-        piv = f.pivot(rows=["Şehir", "Kategori", "Müşteri"], columns=["Ölçü"])
+        piv = f.pivot(rows=["Şehir", "Kategori", "Müşteri"], columns=["Measures"])
     assert len(piv["values"]) == 12
     assert sum(v[0] for v in piv["values"]) == sum(100.0 + i for i in range(12))
     assert [h[0] for h in piv["row_subtotals"][0]["row_headers"]] == cities
@@ -56,13 +56,13 @@ def test_hidden_filter_on_row_dimensions_gives_zero_rows(tmp_path):
     with HyperFile.create(tmp_path / "f.hyper") as f:
         f.add_dimension("Şehir", ["Bursa", "Antalya"])
         f.add_dimension("Müşteri", ["Kaya", "Yıldız"])
-        f.add_dimension("Ölçü", ["Tutar"])
-        f.set_cells([({"Şehir": "Bursa", "Müşteri": "Kaya", "Ölçü": "Tutar"}, 1.0),
-                     ({"Şehir": "Antalya", "Müşteri": "Yıldız", "Ölçü": "Tutar"}, 2.0)])
-        piv = f.pivot(rows=["Şehir", "Müşteri"], columns=["Ölçü"],
+        f.add_dimension("Measures", ["Tutar"])
+        f.set_cells([({"Şehir": "Bursa", "Müşteri": "Kaya", "Measures": "Tutar"}, 1.0),
+                     ({"Şehir": "Antalya", "Müşteri": "Yıldız", "Measures": "Tutar"}, 2.0)])
+        piv = f.pivot(rows=["Şehir", "Müşteri"], columns=["Measures"],
                       filters={"Şehir": ["Antalya"], "Müşteri": ["Kaya"]})
         assert piv["values"] == []
-        assert len(f.pivot(rows=["Şehir", "Müşteri"], columns=["Ölçü"])["values"]) == 2
+        assert len(f.pivot(rows=["Şehir", "Müşteri"], columns=["Measures"])["values"]) == 2
 
 
 def test_group_rows_use_arrows_not_boxes():

@@ -639,47 +639,6 @@ th {
 
 /* Import dialog */
 
-/* Long work on the sheet (js/busy.js): covers the page, the bar fills */
-.hs-busy {
-    position: fixed;
-    inset: 0;
-    z-index: 1100;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: rgba(0, 0, 0, 0.15);
-    cursor: progress;
-}
-
-.hs-busy[hidden] {
-    display: none;
-}
-
-.hs-busy-box {
-    width: 300px;
-    padding: 16px 20px;
-    border-radius: 10px;
-    background: var(--hs-surface, #fff);
-    color: var(--hs-ink, #222);
-    border: 1px solid var(--hs-line, #ccc);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
-    font-size: 13px;
-}
-
-.hs-busy-track {
-    height: 8px;
-    margin-top: 10px;
-    border-radius: 4px;
-    overflow: hidden;
-    background: var(--hs-line, #ddd);
-}
-
-.hs-busy-fill {
-    height: 100%;
-    width: 0;
-    background: var(--hs-accent, #83394c);
-}
-
 .modal-backdrop {
     position: fixed;
     inset: 0;
@@ -2084,6 +2043,27 @@ body {
     background: #202a35; color: #f3f4f6; border: 1px solid #3b4654; border-radius: 5px; padding: 6px 8px; font: inherit;
 }
 .cond-values input { flex: 1; min-width: 0; }
+
+.cond-rules { margin: 0 0 12px; font-size: 13px; max-height: 240px; overflow: auto; }
+.cond-rules h3 { margin: 0 0 6px; font-size: 13px; }
+.cond-rules .hint { margin: 6px 0 0; }
+.cond-rule { display: flex; align-items: center; gap: 10px; padding: 4px 0; border-top: 1px solid var(--hs-line); }
+.cond-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cond-count { color: var(--hs-muted); font-size: 12px; }
+.cond-sample { padding: 1px 8px; border-radius: 3px; font-size: 12px; }
+.cond-sample-red { background: #FFC7CE; color: #9C0006; }
+.cond-sample-green { background: #C6EFCE; color: #006100; }
+.cond-sample-yellow { background: #FFEB9C; color: #9C5700; }
+.cond-sample-redtext { color: #C00000; }
+
+#importHeaderBox { flex: 1; min-width: 240px; }
+#importHeaderBox[hidden] { display: none; }
+#importHeaderRow { width: 100%; }
+
+.ag-theme-quartz .ag-cell.hs-grand-total {
+    font-weight: 700;
+    border-top: 2px solid var(--hs-line-strong);
+}
 
 /* Top menu as one segmented control (Yuri, 7 Dec): Workbench | Workbook | Market Data */
 .main-menu {

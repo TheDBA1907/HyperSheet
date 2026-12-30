@@ -30,17 +30,17 @@ def test_clean_style_and_rule():
 
 def test_formats_api_styles(client):  # noqa: F811
     import_file(client)
-    body = {"styles": {"Ölçü": {"Gelir": {"b": True, "f": "yellow", "bd": "b"}}},
-            "cond": {"Ölçü": {"Gider": [{"op": "gt", "v": 100, "s": "red"}]}}}
+    body = {"styles": {"Measures": {"Gelir": {"b": True, "f": "yellow", "bd": "b"}}},
+            "cond": {"Measures": {"Gider": [{"op": "gt", "v": 100, "s": "red"}]}}}
     r = client.put("/api/v1/hyper/files/test/formats", json=body)
     assert r.status_code == 200, r.text
     saved = client.get("/api/v1/hyper/files/test/model").json()["formats"]
     assert saved["styles"] == body["styles"]
-    assert saved["cond"]["Ölçü"]["Gider"] == [{"op": "gt", "v": 100.0, "s": "red"}]
+    assert saved["cond"]["Measures"]["Gider"] == [{"op": "gt", "v": 100.0, "s": "red"}]
     assert client.put("/api/v1/hyper/files/test/formats",
-                      json={"styles": {"Ölçü": {"Gelir": {"c": "pink"}}}}).status_code == 400
+                      json={"styles": {"Measures": {"Gelir": {"c": "pink"}}}}).status_code == 400
     # empty styles are dropped
-    r = client.put("/api/v1/hyper/files/test/formats", json={"styles": {"Ölçü": {"Gelir": {}}}}).json()
+    r = client.put("/api/v1/hyper/files/test/formats", json={"styles": {"Measures": {"Gelir": {}}}}).json()
     assert "styles" not in r
 
 
@@ -89,12 +89,12 @@ def test_excel_styles_are_read(tmp_path):
 def test_export_carries_styles(client):  # noqa: F811
     import_file(client)
     client.put("/api/v1/hyper/files/test/formats", json={
-        "styles": {"Ölçü": {"Gelir": {"b": True, "f": "green"}}},
-        "cond": {"Ölçü": {"Gider": [{"op": "gt", "v": -1e18, "s": "yellow"}]}},
-        "numbers": {"Ölçü": {"Gelir": "k"}},
+        "styles": {"Measures": {"Gelir": {"b": True, "f": "green"}}},
+        "cond": {"Measures": {"Gider": [{"op": "gt", "v": -1e18, "s": "yellow"}]}},
+        "numbers": {"Measures": {"Gelir": "k"}},
     })
     r = client.post("/api/v1/hyper/files/test/export",
-                    json={"rows": ["Bölge"], "columns": ["Ölçü"], "filters": {}})
+                    json={"rows": ["Bölge"], "columns": ["Measures"], "filters": {}})
     assert r.status_code == 200, r.text
     ws = load_workbook(io.BytesIO(r.content)).active
     heads = {ws.cell(row=5, column=c).value: c for c in range(2, 8)}

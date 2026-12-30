@@ -9,6 +9,7 @@
     <link rel="icon" type="image/svg+xml" href="{{ asset('favicon.svg') }}">
     <link rel="stylesheet" href="{{ asset('css/hypersheet.css') }}">
     <link rel="stylesheet" href="{{ asset('css/themes.css') }}">
+    <link rel="stylesheet" href="{{ asset('css/busy.css') }}">
     <script src="{{ asset('js/theme-switch.js') }}"></script>
 
     <!-- AG Grid Community 36.3.0 (MIT), kept inside the project: no internet needed, updates only when we choose -->
@@ -266,6 +267,7 @@
             <div class="menu-separator" role="separator"></div>
             <button type="button" role="menuitem" data-action="cond-neg">Negative numbers red</button>
             <div class="menu-separator" role="separator"></div>
+            <button type="button" role="menuitem" data-action="cond-list">Rules on these cells…</button>
             <button type="button" role="menuitem" data-action="cond-clear">Clear rules</button>
         </div>
     </div>
@@ -345,12 +347,6 @@
             <button id="benchToModel" class="btn bench-button" type="button" title="Turns this table into a workbook you can turn and total any way (rows ↔ columns, by quarter, by region …)">Make a Model ▸</button>
         </div>
         <div id="hsMessage" class="hs-message" hidden></div>
-        <div id="hsBusy" class="hs-busy" hidden>
-            <div class="hs-busy-box">
-                <div class="hs-busy-label" id="hsBusyLabel"></div>
-                <div class="hs-busy-track" role="progressbar" aria-labelledby="hsBusyLabel" aria-valuemin="0" aria-valuemax="100"><div class="hs-busy-fill"></div></div>
-            </div>
-        </div>
 
         <div
             id="hypersheet-grid"
@@ -382,6 +378,7 @@
         <p class="modal-file" id="importFileLabel"></p>
         <div class="modal-fields">
             <label>Sheet <select id="importSheet"></select></label>
+            <label id="importHeaderBox">Column names are in <select id="importHeaderRow" title="Our guess. If the names are in another row, pick it: the rows above it are not imported."></select></label>
             <label>Save as <input id="importName" type="text" maxlength="100"></label>
         </div>
         <p class="hint">Tick the columns to import and mark each one. <b>Dimension</b> describes the data (region, product, month); <b>Measure</b> is a number to calculate with (revenue, cost, quantity). <b>Type</b> is our guess: change it if it is wrong.</p>
@@ -426,6 +423,8 @@
     <div class="modal dim-modal" role="dialog" aria-modal="true" aria-labelledby="condTitle">
         <h2 id="condTitle">Highlight cells</h2>
         <p id="condTarget" class="modal-file"></p>
+        <div id="condRules" class="cond-rules" role="group" aria-label="Rules on the selected cells"></div>
+        <div id="condForm">
         <label class="dim-field">Format cells that are
             <select id="condOp">
                 <option value="gt">greater than</option>
@@ -445,6 +444,7 @@
                 <option value="yellow">Yellow fill, dark yellow text</option>
                 <option value="redtext">Red text</option>
             </select></label>
+        </div>
         <p id="condError" class="import-error"></p>
         <div class="modal-actions">
             <button id="condCancel" class="btn" type="button">Cancel</button>

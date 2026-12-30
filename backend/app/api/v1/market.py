@@ -20,7 +20,7 @@ SHEET_NAMES = {
     "en": {"instrument": "Instrument", "measure": "Measure", "values": ["Last", "1D", "1M", "YTD"]},
     "de": {"instrument": "Instrument", "measure": "Kennzahl", "values": ["Letzter", "1T", "1M", "Lfd. J."]},
     "es": {"instrument": "Instrumento", "measure": "Medida", "values": ["Último", "1D", "1M", "En el año"]},
-    "tr": {"instrument": "Araç", "measure": "Ölçü", "values": ["Son", "1G", "1A", "Yılbaşı"]},
+    "tr": {"instrument": "Araç", "measure": "Measures", "values": ["Son", "1G", "1A", "Yılbaşı"]},
 }
 VALUE_KEYS = ["last", "ch_1d", "ch_1m", "ch_ytd"]
 

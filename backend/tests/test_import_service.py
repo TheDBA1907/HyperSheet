@@ -49,18 +49,18 @@ def test_import_aggregates_and_keeps_empty_vs_zero(tmp_path):
     p = make_xlsx(tmp_path / "a.xlsx", SALES)
     roles = {c["name"]: c["role"] for c in svc.preview(p)["columns"]}
     stats = svc.import_to_hyper(p, tmp_path / "a.hyper", roles)
-    assert stats["measure_dimension"] == "Ölçü"
+    assert stats["measure_dimension"] == "Measures"
     assert stats["source_rows"] == 5
     with HyperFile.open(tmp_path / "a.hyper") as f:
-        assert f.get_meta("measure_dimension") == "Ölçü"
+        assert f.get_meta("measure_dimension") == "Measures"
         assert f.members("Yıl") == ["2025", "2026"]
-        assert f.members("Ölçü") == ["Gelir", "Gider"]
+        assert f.members("Measures") == ["Gelir", "Gider"]
         ege = {"Bölge": "Ege", "Ürün": "Kredi", "Yıl": "2025"}
-        assert f.get_cell({**ege, "Ölçü": "Gelir"}) == 100  # 80 + 20
-        assert f.get_cell({**ege, "Ölçü": "Gider"}) == 0     # bos + 0 = 0 (veri var)
-        assert f.get_cell({"Bölge": "Ege", "Ürün": "Kart", "Yıl": "2025", "Ölçü": "Gelir"}) is None
-        assert f.get_cell({"Bölge": "Marmara", "Ürün": "Kredi", "Yıl": "2026", "Ölçü": "Gelir"}) == 1250.5
-        p2 = f.pivot(rows=["Bölge"], columns=["Ölçü"])
+        assert f.get_cell({**ege, "Measures": "Gelir"}) == 100  # 80 + 20
+        assert f.get_cell({**ege, "Measures": "Gider"}) == 0     # bos + 0 = 0 (veri var)
+        assert f.get_cell({"Bölge": "Ege", "Ürün": "Kart", "Yıl": "2025", "Measures": "Gelir"}) is None
+        assert f.get_cell({"Bölge": "Marmara", "Ürün": "Kredi", "Yıl": "2026", "Measures": "Gelir"}) == 1250.5
+        p2 = f.pivot(rows=["Bölge"], columns=["Measures"])
         assert p2["values"] == [[1400.5, 150], [100, 0]]
 
 
@@ -69,7 +69,7 @@ def test_ignore_role_and_text_in_measure(tmp_path):
     stats = svc.import_to_hyper(p, tmp_path / "a.hyper", {"Bölge": "dimension", "Not": "ignore", "Tutar": "measure"})
     assert stats["skipped_text_values"] == 1
     with HyperFile.open(tmp_path / "a.hyper") as f:
-        assert [d["name"] for d in f.dimensions()] == ["Bölge", "Ölçü"]
+        assert [d["name"] for d in f.dimensions()] == ["Bölge", "Measures"]
         assert f.pivot(rows=["Bölge"])["values"] == [[10], [5]]
 
 
@@ -82,9 +82,9 @@ def test_empty_dimension_value_and_dates(tmp_path):
 
 
 def test_measure_dimension_name_clash(tmp_path):
-    p = make_xlsx(tmp_path / "a.xlsx", [["Ölçü", "Tutar"], ["kg", 1]])
-    stats = svc.import_to_hyper(p, tmp_path / "a.hyper", {"Ölçü": "dimension", "Tutar": "measure"})
-    assert stats["measure_dimension"] == "Ölçüler"
+    p = make_xlsx(tmp_path / "a.xlsx", [["Measures", "Tutar"], ["kg", 1]])
+    stats = svc.import_to_hyper(p, tmp_path / "a.hyper", {"Measures": "dimension", "Tutar": "measure"})
+    assert stats["measure_dimension"] == "Measure names"
 
 
 def test_requires_a_measure(tmp_path):

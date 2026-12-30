@@ -119,7 +119,7 @@ def test_sql_endpoint_preview_and_commit(client, tmp_path):
     model = client.get("/api/v1/hyper/files/satis/model").json()
     dims = {d["name"]: d["members"] for d in model["dimensions"]}
     assert dims["Ülke"] == ["Germany", "France"]
-    assert dims["Ölçü"] == ["Satış", "Maliyet"]
+    assert dims["Measures"] == ["Satış", "Maliyet"]
 
 
 def test_sql_endpoint_refuses_write_query(client):

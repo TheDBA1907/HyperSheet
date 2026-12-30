@@ -3,12 +3,12 @@ import pytest
 
 from tests.test_hyper_api import client, import_file  # noqa: F401  (fixture)
 
-BODY = {"rows": ["Bölge"], "columns": ["Senaryo", "Ölçü"], "filters": {}}
+BODY = {"rows": ["Bölge"], "columns": ["Senaryo", "Measures"], "filters": {}}
 
 
 def _export(client, fmt):
     client.post("/api/v1/hyper/files/test/formulas",
-                json={"dimension": "Ölçü", "name": "Kâr Marjı", "expression": "(Gelir - Gider) / Gelir"})
+                json={"dimension": "Measures", "name": "Kâr Marjı", "expression": "(Gelir - Gider) / Gelir"})
     r = client.post(f"/api/v1/hyper/files/test/export?format={fmt}", json=BODY)
     assert r.status_code == 200, r.text
     return r

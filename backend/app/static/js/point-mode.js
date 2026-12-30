@@ -84,6 +84,7 @@
             const node = gridApi.getDisplayedRowAtIndex(from.row);
             const res = hsState.lastResult;
             if (!node || !node.data || !res) return null;
+            if (node.data._sub < 0) return null;    // Grand Total is not an item
             const h = res.row_headers[node.data._r];
             const label = h ? h[Number(from.colId.slice(1))] : null;
             return label || null;

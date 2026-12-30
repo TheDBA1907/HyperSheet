@@ -26,7 +26,7 @@
         $("untangleError").textContent = "";
         $("untangleModal").classList.add("untangle-busy");
         try {
-            return await hsFetchJson(url, options);
+            return await hsWait("Untangling…", () => hsFetchJson(url, options));
         } finally {
             busy = false;
             $("untangleModal").classList.remove("untangle-busy");
@@ -44,7 +44,7 @@
     }
 
     async function start(request) {
-        hsShowMessage("Reading the CSV file…", false);
+        hsShowMessage("", false);
         try {
             const first = await request();
             if (!first) return;

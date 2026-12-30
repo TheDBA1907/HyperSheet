@@ -21,7 +21,8 @@ def test_filter_or_workbook_change_saves_the_open_edit_in_its_own_place():
     # the edit ends before the layout, the workbook or the table changes
     assert before(function("hsChangeLayout"), "gridApi.stopEditing()", "hsState.layout = next")
     assert before(function("hsUndoLayout"), "gridApi.stopEditing()", "hsState.layout = ")
-    assert before(function("hsOpenFile"), "gridApi.stopEditing()", "hsState.file = name")
+    assert before(function("hsOpenFile"), "gridApi.stopEditing()", "hsOpenFileNow(name)")
+    assert "hsState.file = name" in function("hsOpenFileNow")
     assert before(function("hsRenderPivotGrid"), "gridApi.stopEditing()", "hsState.rawResult = rawResult")
     # AG Grid reports the edit a moment later: workbook and filters come from the table it was typed in
     assert "Object.assign(result, { layoutKey, layout, file });" in function("hsFetchPivot")

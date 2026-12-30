@@ -52,7 +52,7 @@ def test_import_and_pivot(client):
     stats = import_file(client)
     assert stats["cells"] == 6
     assert [f["name"] for f in client.get("/api/v1/hyper/files").json()] == ["test"]
-    p = pivot(client, rows=["Bölge"], columns=["Ölçü"], filters={"Senaryo": ["Bütçe"]})
+    p = pivot(client, rows=["Bölge"], columns=["Measures"], filters={"Senaryo": ["Bütçe"]})
     assert p["values"] == [[100, 60], [200, 120]]
 
 
@@ -68,27 +68,27 @@ def test_duplicate_name_needs_overwrite(client):
 
 def test_write_cells(client):
     import_file(client)
-    ege_butce_gelir = {"Bölge": "Ege", "Senaryo": "Bütçe", "Ölçü": "Gelir"}
-    marmara_gercek_gelir = {"Bölge": "Marmara", "Senaryo": "Gerçek", "Ölçü": "Gelir"}  # bos hucre
+    ege_butce_gelir = {"Bölge": "Ege", "Senaryo": "Bütçe", "Measures": "Gelir"}
+    marmara_gercek_gelir = {"Bölge": "Marmara", "Senaryo": "Gerçek", "Measures": "Gelir"}  # bos hucre
     r = client.post("/api/v1/hyper/files/test/cells", json={"cells": [
         {"coords": ege_butce_gelir, "value": "1.250,5"},   # Turkce bicim
         {"coords": marmara_gercek_gelir, "value": 0},      # gercek sifir
     ]})
     assert r.status_code == 200, r.text
     assert r.json()["values"] == [1250.5, 0]
-    p = pivot(client, rows=["Bölge"], columns=["Senaryo"], filters={"Ölçü": ["Gelir"]})
+    p = pivot(client, rows=["Bölge"], columns=["Senaryo"], filters={"Measures": ["Gelir"]})
     assert p["values"] == [[1250.5, 90], [200, 0]]
 
     # Bos deger = hucreyi temizle (0 degil)
     r = client.post("/api/v1/hyper/files/test/cells", json={"cells": [{"coords": marmara_gercek_gelir, "value": ""}]})
     assert r.json()["values"] == [None]
-    p = pivot(client, rows=["Bölge"], columns=["Senaryo"], filters={"Ölçü": ["Gelir"]})
+    p = pivot(client, rows=["Bölge"], columns=["Senaryo"], filters={"Measures": ["Gelir"]})
     assert p["values"][1] == [200, None]
 
 
 def test_write_rejects_bad_input(client):
     import_file(client)
-    coords = {"Bölge": "Ege", "Senaryo": "Bütçe", "Ölçü": "Gelir"}
+    coords = {"Bölge": "Ege", "Senaryo": "Bütçe", "Measures": "Gelir"}
     r = client.post("/api/v1/hyper/files/test/cells", json={"cells": [{"coords": coords, "value": "abc"}]})
     assert r.status_code == 400 and "Sayı değil" in r.json()["detail"]
     r = client.post("/api/v1/hyper/files/test/cells", json={"cells": [{"coords": {"Bölge": "Ege"}, "value": 1}]})
@@ -96,7 +96,7 @@ def test_write_rejects_bad_input(client):
     r = client.post("/api/v1/hyper/files/yok/cells", json={"cells": [{"coords": coords, "value": 1}]})
     assert r.status_code == 404
     # Hicbir sey degismedi
-    p = pivot(client, rows=["Bölge"], filters={"Senaryo": ["Bütçe"], "Ölçü": ["Gelir"]})
+    p = pivot(client, rows=["Bölge"], filters={"Senaryo": ["Bütçe"], "Measures": ["Gelir"]})
     assert p["values"] == [[100], [200]]
 
 
@@ -109,7 +109,7 @@ def test_concurrent_writes_do_not_conflict(client):
     from concurrent.futures import ThreadPoolExecutor
 
     import_file(client)
-    coords = {"Bölge": "Ege", "Senaryo": "Bütçe", "Ölçü": "Gelir"}
+    coords = {"Bölge": "Ege", "Senaryo": "Bütçe", "Measures": "Gelir"}
 
     def write(i):
         return client.post("/api/v1/hyper/files/test/cells", json={"cells": [{"coords": coords, "value": i}]}).status_code
@@ -117,54 +117,54 @@ def test_concurrent_writes_do_not_conflict(client):
     with ThreadPoolExecutor(max_workers=8) as pool:
         codes = list(pool.map(write, range(40)))
     assert codes == [200] * 40
-    p = pivot(client, rows=["Bölge"], filters={"Senaryo": ["Bütçe"], "Ölçü": ["Gelir"]})
+    p = pivot(client, rows=["Bölge"], filters={"Senaryo": ["Bütçe"], "Measures": ["Gelir"]})
     assert p["values"][0][0] in range(40)  # tek hucre, cift kayit yok
 
 
 def test_formula_api(client):
     import_file(client)
     r = client.post("/api/v1/hyper/files/test/formulas",
-                    json={"dimension": "Ölçü", "name": "Kâr", "expression": "=Gelir - Gider"})
+                    json={"dimension": "Measures", "name": "Kâr", "expression": "=Gelir - Gider"})
     assert r.status_code == 200, r.text
-    assert r.json()["formulas"] == {"Ölçü": {"Kâr": "Gelir - Gider"}}
+    assert r.json()["formulas"] == {"Measures": {"Kâr": "Gelir - Gider"}}
     model = client.get("/api/v1/hyper/files/test/model").json()
-    assert model["formulas"] == {"Ölçü": {"Kâr": "Gelir - Gider"}}
-    assert "Kâr" in [d for d in model["dimensions"] if d["name"] == "Ölçü"][0]["members"]
-    p = pivot(client, rows=["Bölge"], columns=["Ölçü"], filters={"Senaryo": ["Bütçe"]})
+    assert model["formulas"] == {"Measures": {"Kâr": "Gelir - Gider"}}
+    assert "Kâr" in [d for d in model["dimensions"] if d["name"] == "Measures"][0]["members"]
+    p = pivot(client, rows=["Bölge"], columns=["Measures"], filters={"Senaryo": ["Bütçe"]})
     assert [row[-1] for row in p["values"]] == [40, 80]
 
-    bad = client.post("/api/v1/hyper/files/test/formulas", json={"dimension": "Ölçü", "name": "X", "expression": "Gelir - Vergi"})
+    bad = client.post("/api/v1/hyper/files/test/formulas", json={"dimension": "Measures", "name": "X", "expression": "Gelir - Vergi"})
     assert bad.status_code == 400 and "Bilinmeyen ad" in bad.json()["detail"]
     w = client.post("/api/v1/hyper/files/test/cells", json={"cells": [
-        {"coords": {"Bölge": "Ege", "Senaryo": "Bütçe", "Ölçü": "Kâr"}, "value": 1}]})
+        {"coords": {"Bölge": "Ege", "Senaryo": "Bütçe", "Measures": "Kâr"}, "value": 1}]})
     assert w.status_code == 400 and "hesaplanır" in w.json()["detail"]
     w = client.post("/api/v1/hyper/files/test/cells", json={"cells": [
-        {"coords": {"Bölge": "Ege", "Senaryo": "Bütçe", "Ölçü": "Gelir"}, "value": "=A1+B1"}]})
+        {"coords": {"Bölge": "Ege", "Senaryo": "Bütçe", "Measures": "Gelir"}, "value": "=A1+B1"}]})
     assert w.status_code == 400 and "Hücreye formül yazılmaz" in w.json()["detail"]
 
-    d = client.delete("/api/v1/hyper/files/test/formulas", params={"dimension": "Ölçü", "member": "Kâr"})
+    d = client.delete("/api/v1/hyper/files/test/formulas", params={"dimension": "Measures", "member": "Kâr"})
     assert d.status_code == 200 and d.json()["formulas"] == {}
 
 
 def test_formats_api(client):
     import_file(client)
-    body = {"members": {"Ölçü": {"Gelir": "center"}}, "dims": {"Bölge": "right"}}
+    body = {"members": {"Measures": {"Gelir": "center"}}, "dims": {"Bölge": "right"}}
     r = client.put("/api/v1/hyper/files/test/formats", json=body)
     assert r.status_code == 200 and r.json() == {**body, "numbers": {}}
     assert client.get("/api/v1/hyper/files/test/model").json()["formats"] == {**body, "numbers": {}}
     bad = client.put("/api/v1/hyper/files/test/formats", json={"dims": {"Bölge": "justify"}})
     assert bad.status_code == 400
     # sayı biçimi ölçüye bağlı; "general" kaydedilmez
-    nums = {**body, "numbers": {"Ölçü": {"Gelir": "pct1", "Gider": "general"}}}
+    nums = {**body, "numbers": {"Measures": {"Gelir": "pct1", "Gider": "general"}}}
     r = client.put("/api/v1/hyper/files/test/formats", json=nums)
-    assert r.json()["numbers"] == {"Ölçü": {"Gelir": "pct1"}}
-    assert client.put("/api/v1/hyper/files/test/formats", json={"numbers": {"Ölçü": {"Gelir": "xyz"}}}).status_code == 400
+    assert r.json()["numbers"] == {"Measures": {"Gelir": "pct1"}}
+    assert client.put("/api/v1/hyper/files/test/formats", json={"numbers": {"Measures": {"Gelir": "xyz"}}}).status_code == 400
 
 
 def test_layout_is_saved_with_the_file(client):
     import_file(client)
     assert client.get("/api/v1/hyper/files/test/model").json()["layout"] is None
-    layout = {"rows": ["Senaryo"], "columns": ["Ölçü"], "filterDims": ["Bölge"], "filters": {"Bölge": ["Ege"]}}
+    layout = {"rows": ["Senaryo"], "columns": ["Measures"], "filterDims": ["Bölge"], "filters": {"Bölge": ["Ege"]}}
     r = client.put("/api/v1/hyper/files/test/layout", json=layout)
     assert r.status_code == 200
     assert client.get("/api/v1/hyper/files/test/model").json()["layout"] == layout
@@ -176,9 +176,9 @@ def test_export_xlsx(client):
     from openpyxl import load_workbook
 
     import_file(client)
-    client.post("/api/v1/hyper/files/test/formulas", json={"dimension": "Ölçü", "name": "Kâr", "expression": "Gelir - Gider"})
+    client.post("/api/v1/hyper/files/test/formulas", json={"dimension": "Measures", "name": "Kâr", "expression": "Gelir - Gider"})
     r = client.post("/api/v1/hyper/files/test/export",
-                    json={"rows": ["Bölge"], "columns": ["Senaryo", "Ölçü"], "filters": {}})
+                    json={"rows": ["Bölge"], "columns": ["Senaryo", "Measures"], "filters": {}})
     assert r.status_code == 200, r.text
     assert "spreadsheetml" in r.headers["content-type"]
     wb = load_workbook(io.BytesIO(r.content))
@@ -206,10 +206,10 @@ def test_insert_and_delete_members_api(client):
     d = client.delete("/api/v1/hyper/files/test/members", params={"dimension": "Bölge", "member": "Ege"})
     assert d.status_code == 200 and d.json()["deleted_cells"] == 4
     assert d.json()["members"] == ["Akdeniz", "Marmara"]
-    p = pivot(client, rows=["Bölge"], filters={"Ölçü": ["Gelir"]})
+    p = pivot(client, rows=["Bölge"], filters={"Measures": ["Gelir"]})
     assert p["values"] == [[None], [200]]  # Akdeniz bos, Ege silindi
-    client.post("/api/v1/hyper/files/test/formulas", json={"dimension": "Ölçü", "name": "Kâr", "expression": "Gelir - Gider"})
-    blocked = client.delete("/api/v1/hyper/files/test/members", params={"dimension": "Ölçü", "member": "Gider"})
+    client.post("/api/v1/hyper/files/test/formulas", json={"dimension": "Measures", "name": "Kâr", "expression": "Gelir - Gider"})
+    blocked = client.delete("/api/v1/hyper/files/test/members", params={"dimension": "Measures", "member": "Gider"})
     assert blocked.status_code == 400 and "formüllerde kullanılıyor" in blocked.json()["detail"]
-    f = client.delete("/api/v1/hyper/files/test/members", params={"dimension": "Ölçü", "member": "Kâr"})
+    f = client.delete("/api/v1/hyper/files/test/members", params={"dimension": "Measures", "member": "Kâr"})
     assert f.status_code == 200 and "Kâr" not in f.json()["members"]

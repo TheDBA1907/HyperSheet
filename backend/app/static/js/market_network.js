@@ -563,7 +563,9 @@
         refreshBtn.disabled = true;
         renderStatus();
         try {
-            const res = await fetch("/api/v1/market/quotes?codes=" + encodeURIComponent(codes.join(",")) + (refresh ? "&refresh=true" : ""));
+            const res = await hsWait(t(refresh ? "refreshing" : "loading"), function () {
+                return fetch("/api/v1/market/quotes?codes=" + encodeURIComponent(codes.join(",")) + (refresh ? "&refresh=true" : ""));
+            }, { block: false });       // more instruments can be ticked meanwhile
             if (!res.ok) throw new Error("HTTP " + res.status);
             const data = await res.json();
             // briefly mark values that moved since the last load
@@ -593,7 +595,7 @@
         applyStaticTexts();
         statusEl.textContent = t("loading");
         try {
-            const res = await fetch("/api/v1/market/catalog");
+            const res = await hsWait(t("loading"), function () { return fetch("/api/v1/market/catalog"); });
             if (!res.ok) throw new Error("HTTP " + res.status);
             state.catalog = await res.json();
         } catch (err) {

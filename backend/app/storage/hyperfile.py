@@ -51,6 +51,12 @@ TOTALS = ("sum", "average", "none")
 NO_TOTAL = float("nan")
 
 
+# The name of the measure dimension. Files made before 30 Dec 2026 have a Turkish one.
+MEASURE_DIMENSION_NAMES = ("Measures", "Measure names", "HyperSheet Measures")
+OLD_MEASURE_DIMENSION_NAMES = ("Ölçü", "Ölçüler", "HyperSheet Ölçü")
+GRAND_TOTAL = "Grand Total"
+
+
 class HyperFileError(Exception):
     """Kullaniciya gosterilebilecek anlasilir hata."""
 
@@ -278,6 +284,33 @@ class HyperFile:
         if clash:
             raise HyperFileError(f"Bu isimde bir boyut zaten var: {new}")
         self._con.execute("UPDATE hs_dimensions SET name = ? WHERE id = ?", [new, dim_id])
+
+    def rename_old_measure_dimension(self) -> str | None:
+        """"Ölçü" (the name given before) -> "Measures", with the formats and the view that mention it.
+        Only the name changes: cells, formulas and totals are kept by id. Returns the new name, or None."""
+        old = self.get_meta("measure_dimension")
+        names = [n for _, n in self._con.execute("SELECT id, name FROM hs_dimensions").fetchall()]
+        if old not in OLD_MEASURE_DIMENSION_NAMES or old not in names:
+            return None
+        taken = {n.lower() for n in names}
+        new = next((n for n in MEASURE_DIMENSION_NAMES if n.lower() not in taken), None)
+        if new is None:
+            return None
+
+        def renamed(value):
+            if isinstance(value, dict):
+                return {new if k == old else k: v for k, v in value.items()}
+            return [new if v == old else v for v in value] if isinstance(value, list) else value
+
+        with self._transaction():
+            self.rename_dimension(old, new)
+            for key in ("formats", "layout"):       # {"numbers": {dimension: ...}}, {"rows": [dimension, ...]}
+                saved = json.loads(self.get_meta(key) or "null")
+                if isinstance(saved, dict):
+                    text = json.dumps({part: renamed(v) for part, v in saved.items()}, ensure_ascii=False)
+                    self._con.execute("UPDATE hs_meta SET value = ? WHERE key = ?", [text, key])
+            self._con.execute("UPDATE hs_meta SET value = ? WHERE key = 'measure_dimension'", [new])
+        return new
 
     def delete_dimension(self, name: str, keep_member: str | None = None) -> None:
         """Boyutu siler.
@@ -733,6 +766,7 @@ class HyperFile:
         columns: Sequence[str] = (),
         filters: Mapping[str, str | Sequence[str]] | None = None,
         max_cells: int | None = None,
+        totals: bool = True,
     ) -> dict:
         """Satir/sutun boyutlarina gore toplam tablosu.
 
@@ -744,7 +778,10 @@ class HyperFile:
 
         Donus:
           {"row_headers": [[...], ...], "column_headers": [[...], ...],
-           "values": [[...], ...]}
+           "values": [[...], ...],
+           "row_subtotals": gruplarin toplamlari (satirda birden cok boyut varsa),
+           "grand_total": {"row_headers", "values"}: en alttaki satir(lar)}
+        totals=False: yalniz tablo, toplam satirlari yok.
         """
         filters = {k: ([v] if isinstance(v, str) else list(v)) for k, v in (filters or {}).items()}
         used = list(rows) + list(columns)
@@ -944,16 +981,39 @@ class HyperFile:
             "column_headers": [[m[1] for m in ca] for ca in col_axis],
             "values": values,
         }
-        if n_rows > 1:
+        if totals and rows and row_axis:
+            out["grand_total"] = self._grand_total(list(rows), columns, filters, out["column_headers"])
+        if totals and n_rows > 1:
             # Subtotals for the ▸ / ▾ groups: the same table with only the first k row
             # dimensions (formulas such as a margin are computed on the totals, not summed).
             out["row_subtotals"] = []
             for k in range(1, n_rows):
-                sub = self.pivot(rows=list(rows)[:k], columns=columns, filters=filters)
+                sub = self.pivot(rows=list(rows)[:k], columns=columns, filters=filters, totals=False)
                 keep = [(h, v) for h, v in zip(sub["row_headers"], sub["values"])
                         if any(x is not None for x in v)]
                 out["row_subtotals"].append({"row_headers": [h for h, _ in keep], "values": [v for _, v in keep]})
         return out
+
+    def _grand_total(self, rows: list[str], columns, filters, column_headers) -> dict:
+        """The last row of the table: the same table without its row dimensions, so an average, a
+        No total measure and a formula (a margin) keep their own rule; nothing is summed from the rows.
+
+        Different measures on the rows are never added together: one row for each of them. When they
+        come first on the rows, their own rows are already the totals, so there is none.
+        """
+        measure = next((r for r in rows if r.lower() == (self.get_meta("measure_dimension") or "").lower()), None)
+        if measure is not None and len(filters.get(measure) or self.members(measure)) > 1:
+            if measure == rows[0]:
+                return {"row_headers": [], "values": []}
+            total = self.pivot(rows=[measure], columns=columns, filters=filters, totals=False)
+            labels = [[GRAND_TOTAL] + [h[0] if r == measure else "" for r in rows[1:]] for h in total["row_headers"]]
+        else:
+            total = self.pivot(rows=[], columns=columns, filters=filters, totals=False)
+            labels = [[GRAND_TOTAL] + [""] * (len(rows) - 1)]
+        at = {tuple(h): i for i, h in enumerate(total["column_headers"])}
+        lines = [[line[at[tuple(h)]] if tuple(h) in at else None for h in column_headers]
+                 for line in total["values"]]
+        return {"row_headers": labels, "values": lines}
 
     def _pivot_with_formulas(self, lookup, row_axis, col_axis, extra, filter_ids, formulas):
         """Formul iceren pivot: once toplanir, sonra formul hesaplanir.

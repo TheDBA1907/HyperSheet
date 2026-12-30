@@ -7,8 +7,11 @@ from test_tab_and_formula_save import JS, function, run
 
 PAGE = """
 let refreshes = 0, bars = [], hidden = true, breaths = 0; const steps = [], listeners = {};
-const parts = { ".hs-busy-label": {}, "[role=progressbar]": { setAttribute() {} }, ".hs-busy-fill": { style: { set width(w) { bars.push(parseInt(w)); } } } };
-const document = { querySelector: () => ({ set hidden(v) { hidden = v; }, querySelector: s => parts[s] }) };
+const lights = Array.from({ length: 9 }, () => ({ style: {} })), label = {};
+const parts = { ".hs-busy-label": label, ".hs-busy-percent": { set textContent(t) { bars.push(parseInt(t)); } } };
+const card = { set hidden(v) { hidden = v; }, get hidden() { return hidden; }, querySelector: s => parts[s], querySelectorAll: () => lights };
+const document = { querySelector: () => card };
+const requestAnimationFrame = f => setTimeout(f, 0);
 const window = { hsSheetRecalc: () => { refreshes += 1; }, addEventListener: (type, f) => { listeners[type] = f; } };
 let rows = [{}], selectionStartCell = null, selectionEndCell = null; const hsUpdateFormulaBar = () => {};
 const createEmptyRows = n => Array.from({ length: n }, () => ({}));
@@ -35,8 +38,8 @@ const stopped = []; const key = { preventDefault() {}, stopImmediatePropagation(
 const work = paste(5000); listeners.keydown(key);
 work.then(() => { clearInterval(timer); listeners.keydown(key);
     console.log(JSON.stringify([rows.length, rows[4999].col_10, refreshes, steps.length, steps[0].length, stopped.length,
-        breaths > 5, bars.length > 5, bars.every((b, i) => !i || b >= bars[i - 1]), hidden])); });
-""") == [5000, "v49999", 1, 1, 50000, 1, True, True, True, True]
+        breaths > 5, bars.length > 5, bars.every((b, i) => !i || b >= bars[i - 1]), hidden, bars.at(-1), lights.every(l => l.style.opacity === 1)])); });
+""") == [5000, "v49999", 1, 1, 50000, 1, True, True, True, True, 100, True]
 
 
 def test_an_error_takes_the_bar_away_and_what_was_written_can_be_undone():
@@ -55,3 +58,22 @@ const gridApi = { refreshCells: () => { refreshes += 1; }, addEventListener: (ty
 for (let i = 0; i < 2000; i++) on.cellValueChanged();
 setTimeout(() => { const first = refreshes; on.cellValueChanged(); setTimeout(() => console.log(JSON.stringify([first, refreshes])), 5); }, 5);
 """) == [1, 2]
+
+
+def test_an_unknown_wait_shows_the_card_without_a_number_and_the_outer_text():
+    assert run(PAGE + """
+const seen = [];
+const inner = () => hsWait("Opening…", async () => { seen.push([label.textContent, hidden, card.className]); return 7; });
+hsWait("Importing…", inner).then(async result => {
+    const between = hidden;
+    await hsWait("Saving…", async () => { throw Error("x"); }).catch(() => 0);
+    await hsWait("Loading…", async () => { seen.push(card.className); }, { block: false });
+    console.log(JSON.stringify([result, seen, between, hidden, bars.every(Number.isNaN), lights[0].style.opacity]));
+});""") == [7, [["Importing…", False, "hs-busy"], "hs-busy hs-busy-open"], True, True, True, ""]
+
+
+def test_the_cells_fill_one_by_one():
+    assert run(PAGE + """
+hsWaits.push({ label: "Pasting…", block: true, share: 0.5 }); hsBusyDraw();
+console.log(JSON.stringify([bars, lights.map(l => Math.round(l.style.opacity * 100) / 100)]));
+""") == [[50], [1, 1, 1, 1, 0.58, 0.16, 0.16, 0.16, 0.16]]

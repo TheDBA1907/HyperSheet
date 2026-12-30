@@ -24,7 +24,7 @@ from app.services import cellstyles, excel_xray, numformats
 from app.storage.formula import _NEEDS_BRACKETS
 from app.storage.hyperfile import HyperFile, HyperFileError
 
-DEFAULT_MEASURE_DIMENSION = "Ölçü"
+DEFAULT_MEASURE_DIMENSION = "Measures"
 
 # EĞER(x=0;0;ifade) ve EĞERHATA(ifade;0): HyperSheet'te sıfıra bölme zaten "veri yok" verir.
 _IF_ZERO = re.compile(r"IF\((?P<cond>[^,]+)=0,\s*0\s*,(?P<expr>.+)\)", re.IGNORECASE)

@@ -1,0 +1,84 @@
+/* The waiting sign (js/busy.js), on every page: a card with 3x3 cells of the theme's colour.
+   Only opacity moves: the browser keeps that going while the page itself is busy working. */
+.hs-busy {
+    position: fixed;
+    inset: 0;
+    z-index: 1100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: progress;
+}
+
+.hs-busy[hidden] {
+    display: none;
+}
+
+/* the user can go on working meanwhile */
+.hs-busy.hs-busy-open {
+    pointer-events: none;
+}
+
+.hs-busy-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    min-width: 168px;
+    padding: 26px 28px 20px;
+    border-radius: 18px;
+    background: var(--hs-surface, #fff);
+    color: var(--hs-ink, #242241);
+    box-shadow: 0 14px 44px rgba(var(--hs-shadow-rgb, 0, 0, 0), 0.26);
+    font-size: 14px;
+    animation: hs-busy-in 0.15s 0.5s both;      /* a wait under half a second shows nothing */
+}
+
+.hs-busy-cells {
+    display: grid;
+    grid-template-columns: repeat(3, 18px);
+    gap: 6px;
+}
+
+.hs-busy-cells i {
+    height: 18px;
+    border-radius: 5px;
+    background: var(--hs-accent, #4f46e5);
+    opacity: 0.16;
+    animation: hs-busy-wave 1.4s calc(var(--at) * 0.14s) infinite ease-in-out;
+}
+
+/* the share done is known: the cells fill one by one (busy.js), nothing loops */
+.hs-busy-known .hs-busy-cells i {
+    animation: none;
+}
+
+.hs-busy-percent {
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+
+.hs-busy-percent:empty {
+    display: none;
+}
+
+.hs-busy-label {
+    max-width: 260px;
+    text-align: center;
+}
+
+@keyframes hs-busy-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes hs-busy-wave {
+    0%, 60%, 100% { opacity: 0.16; }
+    25% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .hs-busy-cells i { animation: none; opacity: 0.6; }
+}

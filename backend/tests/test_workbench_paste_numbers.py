@@ -64,7 +64,7 @@ def test_pasted_sales_table_to_model_and_pivot(client, fmt):
     model = client.get("/api/v1/hyper/files/Satış/model").json()
     assert [d["name"] for d in model["date_dimensions"]] == ["Tarih"]
     p = client.post("/api/v1/hyper/files/Satış/pivot",
-                    json={"rows": ["Şehir", "Kategori", "Müşteri"], "columns": ["Ölçü"]}).json()
+                    json={"rows": ["Şehir", "Kategori", "Müşteri"], "columns": ["Measures"]}).json()
     assert len(p["values"]) == len(SALES)
     assert sum(v[0] for v in p["values"]) == pytest.approx(sum(t for *_, t in SALES))
 

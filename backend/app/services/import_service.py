@@ -24,12 +24,13 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 from app.services import numformats
-from app.storage.hyperfile import TOTALS, HyperFile, HyperFileError
+from app.storage.hyperfile import MEASURE_DIMENSION_NAMES, TOTALS, HyperFile, HyperFileError
 
 PREVIEW_ROWS = 200
 SAMPLE_VALUES = 5
+TOP_ROWS = 50               # the rows where the column names can be
+TOP_ROW_CELLS = 8           # shown of each, so the user can recognise it
 EMPTY_MEMBER = "(Boş)"
-MEASURE_DIMENSION_NAMES = ("Ölçü", "Ölçüler", "HyperSheet Ölçü")
 
 ROLE_DIMENSION = "dimension"
 ROLE_MEASURE = "measure"
@@ -112,19 +113,31 @@ def _decode(raw: bytes) -> str:
 
 
 def _sniff_delimiter(text: str) -> str:
-    sample = [line for line in text.splitlines()[:50] if line.strip()]
-    if not sample:
-        return ","
+    return _delimiter_of([line for line in text.splitlines()[:50] if line.strip()])[0]
+
+
+def _delimiter_of(sample: list[str]) -> tuple[str, int]:
+    """(the delimiter, how many of the lines have as many of it as the first line)"""
     best, best_score = ",", -1
     for d in _CSV_DELIMITERS:
         counts = [line.count(d) for line in sample]
-        if not counts[0]:
+        if not counts or not counts[0]:
             continue
         # ayni sayida gecen (tutarli) ve en sik ayrac
         score = sum(1 for c in counts if c == counts[0]) * 100 + counts[0]
         if score > best_score:
             best, best_score = d, score
-    return best
+    return best, max(best_score, 0) // 100
+
+
+def _table_delimiter(text: str) -> str:
+    """As _sniff_delimiter, but lines above the table (a title, a date) do not decide."""
+    sample = [line for line in text.splitlines()[:50] if line.strip()]
+    for start in range(len(sample)):
+        delimiter, alike = _delimiter_of(sample[start:])
+        if alike * 2 >= len(sample) - start and alike > 1:
+            return delimiter
+    return _sniff_delimiter(text)
 
 
 def _csv_value(raw: str, decimal_comma: bool):
@@ -145,27 +158,42 @@ def _csv_value(raw: str, decimal_comma: bool):
     return s
 
 
-def read_csv(path: str | Path, max_rows: int | None = None, as_written=()):
-    """(basliklar, satirlar). Kodlama (UTF-8 / Windows-1254) ve ayrac otomatik bulunur.
-    as_written: sayiya cevrilmeyecek sutunlar (Text / Date): 1.10 ve 13.04 oldugu gibi kalir."""
+def _csv_reader(path: str | Path):
+    """(csv reader, True when the file writes 1.234,56)"""
     try:
         text = _decode(Path(path).read_bytes())
     except OSError as error:
         raise ExcelImportError(f"CSV dosyası okunamadı: {error}")
-    delimiter = _sniff_delimiter(text)
-    decimal_comma = delimiter == ";"
-    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    header_row = None
-    for row in reader:
-        if any(v.strip() for v in row):
-            header_row = row
+    delimiter = _table_delimiter(text)
+    return csv.reader(io.StringIO(text), delimiter=delimiter), delimiter == ";"
+
+
+def _find_header(rows, header_row: int | None) -> list | None:
+    """Moves on to the column names: row number header_row (1 = the first row of the sheet),
+    or the first row that is not empty. None: there is no such row, or it is empty."""
+    for n, row in enumerate(rows, start=1):
+        if header_row is not None and n < header_row:
+            continue
+        if any(not _is_blank(v) for v in row):
+            return list(row)
+        if header_row is not None:
             break
-    if header_row is None:
+    if header_row is not None:
+        raise ExcelImportError(f"{header_row}. satır boş; kolon isimlerinin olduğu satırı seçin")
+    return None
+
+
+def read_csv(path: str | Path, max_rows: int | None = None, as_written=(), header_row: int | None = None):
+    """(basliklar, satirlar). Kodlama (UTF-8 / Windows-1254) ve ayrac otomatik bulunur.
+    as_written: sayiya cevrilmeyecek sutunlar (Text / Date): 1.10 ve 13.04 oldugu gibi kalir."""
+    reader, decimal_comma = _csv_reader(path)
+    header = _find_header(reader, header_row)
+    if header is None:
         return [], []
-    while header_row and not header_row[-1].strip():
-        header_row.pop()
-    width = len(header_row)
-    headers = _unique_headers(header_row)
+    while header and not header[-1].strip():
+        header.pop()
+    width = len(header)
+    headers = _unique_headers(header)
     rows = []
     for row in reader:
         values = [(v.strip() or None) if h in as_written else _csv_value(v, decimal_comma)
@@ -186,17 +214,19 @@ def read_sql_rows(path: str | Path, max_rows: int | None = None):
     return _unique_headers(data["headers"]), rows
 
 
-def read_table(path: str | Path, sheet: str | None = None, max_rows: int | None = None, as_written=()):
+def read_table(path: str | Path, sheet: str | None = None, max_rows: int | None = None, as_written=(),
+               header_row: int | None = None):
     """Kaynak turunden bagimsiz: (sayfa_adlari, secilen_sayfa, basliklar, satirlar)."""
     kind = source_kind(path)
     if kind == "excel":
-        return read_sheet(path, sheet, max_rows)
+        return read_sheet(path, sheet, max_rows, header_row)
     name = Path(path).stem.split("_", 1)[-1] if "_" in Path(path).stem else Path(path).stem
-    headers, rows = read_csv(path, max_rows, as_written) if kind == "csv" else read_sql_rows(path, max_rows)
+    headers, rows = read_csv(path, max_rows, as_written, header_row) if kind == "csv" else read_sql_rows(path, max_rows)
     return [name], name, headers, rows
 
 
-def read_sheet(path: str | Path, sheet: str | None = None, max_rows: int | None = None):
+def read_sheet(path: str | Path, sheet: str | None = None, max_rows: int | None = None,
+               header_row: int | None = None):
     """(sayfa_adlari, secilen_sayfa, basliklar, satirlar) dondurur."""
     wb = _open(path)
     try:
@@ -209,18 +239,14 @@ def read_sheet(path: str | Path, sheet: str | None = None, max_rows: int | None 
             raise ExcelImportError(f"Sayfa bulunamadı: {sheet}")
         ws = wb[sheet]
         it = ws.iter_rows(values_only=True)
-        header_row = None
-        for row in it:
-            if row and any(v is not None and str(v).strip() != "" for v in row):
-                header_row = list(row)
-                break
-        if header_row is None:
+        header = _find_header(it, header_row)
+        if header is None:
             return names, sheet, [], []
         # Sondaki bos basliklari at
-        while header_row and (header_row[-1] is None or str(header_row[-1]).strip() == ""):
-            header_row.pop()
-        width = len(header_row)
-        headers = _unique_headers(header_row)
+        while header and _is_blank(header[-1]):
+            header.pop()
+        width = len(header)
+        headers = _unique_headers(header)
         rows = []
         for row in it:
             values = list(row[:width]) + [None] * (width - len(row[:width]))
@@ -234,12 +260,67 @@ def read_sheet(path: str | Path, sheet: str | None = None, max_rows: int | None 
         wb.close()
 
 
-def column_formats(path: str | Path, sheet: str, width: int, max_rows: int = PREVIEW_ROWS) -> list[str | None]:
+def top_rows(path: str | Path, sheet: str | None = None) -> list[tuple[int, list]]:
+    """The first rows that are not empty, with their number in the sheet (1 = the first row)."""
+    def pick(rows):
+        out = []
+        for n, row in enumerate(rows, start=1):
+            if any(not _is_blank(v) for v in row):
+                out.append((n, list(row)))
+                if len(out) >= TOP_ROWS:
+                    break
+        return out
+
+    kind = source_kind(path)
+    if kind == "csv":
+        return pick(_csv_reader(path)[0])
+    if kind != "excel":
+        return []
+    wb = _open(path)
+    try:
+        return pick(wb[sheet or wb.sheetnames[0]].iter_rows(values_only=True))
+    finally:
+        wb.close()
+
+
+def guess_header_row(top: list[tuple[int, list]]) -> int | None:
+    """The row with the column names: the first row, unless the table clearly starts below it
+    (a title above: few cells, then a row of names as wide as the table)."""
+    if not top:
+        return None
+    filled = [[v for v in row if not _is_blank(v)] for _, row in top]
+    widths = Counter(len(f) for f in filled if len(f) > 1)
+    if not widths:
+        return top[0][0]
+    usual = max(widths, key=lambda w: (widths[w], w))
+
+    def is_wide(cells):
+        return len(cells) > 1 and len(cells) >= 0.7 * usual
+
+    def is_name(v):     # a year or a date can name a column; another number cannot
+        n = None if isinstance(v, (dt.date, dt.time)) else to_number(v)
+        return n is None or (n.is_integer() and 1900 <= n <= 2100)
+
+    def is_text(v):
+        return isinstance(v, str) and to_number(v) is None
+
+    if not is_wide(filled[0]):
+        for (n, _), cells in zip(top[1:-1], filled[1:-1]):
+            if is_wide(cells):
+                if all(is_name(v) for v in cells) and any(is_text(v) for v in cells):
+                    return n
+                break           # numbers already: this is data, not names
+    return top[0][0]
+
+
+def column_formats(path: str | Path, sheet: str, width: int, max_rows: int = PREVIEW_ROWS,
+                   header_row: int | None = None) -> list[str | None]:
     """The most used Excel number format of each column's numbers (first rows)."""
     counts = [Counter() for _ in range(width)]
     wb = _open(path)
     try:
-        for row in wb[sheet].iter_rows(max_row=max_rows + 1):
+        first = (header_row or 0) + 1
+        for row in wb[sheet].iter_rows(min_row=first, max_row=first + max_rows):
             for i, cell in enumerate(row[:width]):
                 if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
                     counts[i][cell.number_format] += 1
@@ -248,7 +329,8 @@ def column_formats(path: str | Path, sheet: str, width: int, max_rows: int = PRE
     return [c.most_common(1)[0][0] if c else None for c in counts]
 
 
-def count_uncached_formulas(path: str | Path, sheet: str, max_rows: int = PREVIEW_ROWS) -> int:
+def count_uncached_formulas(path: str | Path, sheet: str, max_rows: int = PREVIEW_ROWS,
+                            header_row: int | None = None) -> int:
     """Formulu olup hesaplanmis degeri dosyada olmayan hucre sayisi (ornek satirlarda).
 
     openpyxl formul hesaplamaz; Excel'in dosyaya kaydettigi son sonucu okur.
@@ -258,8 +340,9 @@ def count_uncached_formulas(path: str | Path, sheet: str, max_rows: int = PREVIE
     values = _open(path, data_only=True)
     try:
         count = 0
-        f_rows = formulas[sheet].iter_rows(values_only=True, max_row=max_rows + 1)
-        v_rows = values[sheet].iter_rows(values_only=True, max_row=max_rows + 1)
+        rows = {"min_row": header_row or 1, "max_row": (header_row or 1) + max_rows, "values_only": True}
+        f_rows = formulas[sheet].iter_rows(**rows)
+        v_rows = values[sheet].iter_rows(**rows)
         for f_row, v_row in zip(f_rows, v_rows):
             for f, v in zip(f_row, v_row):
                 if isinstance(f, str) and f.startswith("=") and v is None:
@@ -535,23 +618,34 @@ def _preview_columns(headers, rows, written=None, formats=None) -> list[dict]:
     return columns
 
 
-def preview(path: str | Path, sheet: str | None = None) -> dict:
-    """Rol tahmini. Sayfa verilmezse ilk "veri sayfasi" secilir: sayisal (olcu) sutunu
+def _row_text(row: list) -> str:
+    cells = [to_member(v) for v in row if not _is_blank(v)]
+    return " · ".join(cells[:TOP_ROW_CELLS]) + (" …" if len(cells) > TOP_ROW_CELLS else "")
+
+
+def preview(path: str | Path, sheet: str | None = None, header_row: int | None = None) -> dict:
+    """header_row: the user's choice of the row with the column names; None = guessed.
+
+    Rol tahmini. Sayfa verilmezse ilk "veri sayfasi" secilir: sayisal (olcu) sutunu
     olan ilk sayfa (Aciklama / Not gibi yazi sayfalari atlanir); yoksa ilk sayfa."""
     kind = source_kind(path)
-    names, chosen, headers, rows = read_table(path, sheet, max_rows=PREVIEW_ROWS)
+    top = top_rows(path, sheet)
+    header_row = header_row or guess_header_row(top)
+    names, chosen, headers, rows = read_table(path, sheet, max_rows=PREVIEW_ROWS, header_row=header_row)
     columns = _preview_columns(headers, rows)
     if kind == "excel" and sheet is None and not any(c["role"] == ROLE_MEASURE for c in columns):
         for other in names[1:]:
-            _, _, h2, r2 = read_sheet(path, other, max_rows=PREVIEW_ROWS)
+            top2 = top_rows(path, other)
+            row2 = guess_header_row(top2)
+            _, _, h2, r2 = read_sheet(path, other, max_rows=PREVIEW_ROWS, header_row=row2)
             c2 = _preview_columns(h2, r2)
             if any(c["role"] == ROLE_MEASURE for c in c2):
-                chosen, headers, rows, columns = other, h2, r2, c2
+                chosen, headers, rows, columns, top, header_row = other, h2, r2, c2, top2, row2
                 break
     sheet = chosen
     if headers and kind != "sql":
-        written = read_csv(path, PREVIEW_ROWS, headers)[1] if kind == "csv" else None
-        formats = column_formats(path, sheet, len(headers)) if kind == "excel" else None
+        written = read_csv(path, PREVIEW_ROWS, headers, header_row)[1] if kind == "csv" else None
+        formats = column_formats(path, sheet, len(headers), header_row=header_row) if kind == "excel" else None
         columns = _preview_columns(headers, rows, written, formats)
 
     warnings = []
@@ -559,14 +653,15 @@ def preview(path: str | Path, sheet: str | None = None) -> dict:
         warnings.append("Bu sayfa boş görünüyor.")
     elif not any(c["role"] == ROLE_MEASURE for c in columns):
         warnings.append("Sayısal (ölçü) sütun bulunamadı. En az bir sütunu 'Ölçü' olarak işaretleyin.")
-    uncached = count_uncached_formulas(path, sheet) if headers and kind == "excel" else 0
+    uncached = count_uncached_formulas(path, sheet, header_row=header_row) if headers and kind == "excel" else 0
     if uncached:
         warnings.append(
             f"İlk {PREVIEW_ROWS} satırda hesaplanmış değeri olmayan {uncached} formül hücresi var. "
             "Dosyayı Excel'de açıp kaydederseniz değerleri gelir; aksi halde boş kalırlar."
         )
     return {"sheets": names, "sheet": sheet, "source": kind, "columns": columns,
-            "preview_row_count": len(rows), "warnings": warnings}
+            "preview_row_count": len(rows), "warnings": warnings, "header_row": header_row,
+            "top_rows": [{"row": n, "text": _row_text(row)} for n, row in top]}
 
 
 # ----------------------------------------------------------------------
@@ -580,11 +675,13 @@ def import_to_hyper(
     sheet: str | None = None,
     types: dict[str, str] | None = None,
     totals: dict[str, str] | None = None,
+    header_row: int | None = None,
 ) -> dict:
     """Excel sayfasini yeni bir .hyper dosyasina aktarir. Istatistik dondurur.
 
     types: {sutun: text / number / currency / percent / date}; totals: {olcu: sum / average / none}.
-    Verilmeyen sutunlar eskisi gibi aktarilir."""
+    Verilmeyen sutunlar eskisi gibi aktarilir. header_row: kolon isimlerinin satiri (1 = ilk satir);
+    ustundekiler alinmaz."""
     types, how = types or {}, totals or {}
     for h, kind in types.items():
         allowed = {ROLE_DIMENSION: DIMENSION_TYPES, ROLE_MEASURE: MEASURE_TYPES}.get(roles.get(h), TYPES)
@@ -593,10 +690,10 @@ def import_to_hyper(
     if any(t not in TOTALS for t in how.values()):
         raise ExcelImportError("Toplama yalnızca sum, average ya da none olabilir")
     names, sheet, headers, rows = read_table(
-        excel_path, sheet, as_written={h for h, kind in types.items() if kind in ("text", "date")})
+        excel_path, sheet, as_written={h for h, kind in types.items() if kind in ("text", "date")}, header_row=header_row)
     formats = [None] * len(headers)
     if types and headers and source_kind(excel_path) == "excel":
-        formats = column_formats(excel_path, sheet, len(headers))
+        formats = column_formats(excel_path, sheet, len(headers), header_row=header_row)
     unknown = set(roles) - set(headers)
     if unknown:
         raise ExcelImportError(f"Excel'de olmayan sütun: {', '.join(sorted(unknown))}")
@@ -696,7 +793,7 @@ def import_to_hyper(
         f.set_totals(measure_dim, {h: how[h] for _, h in measure_cols if h in how})
         written = rows
         if "currency" in types.values() and source_kind(excel_path) == "csv":
-            written = read_csv(excel_path, PREVIEW_ROWS, headers)[1]    # with their ₺ / $ / €
+            written = read_csv(excel_path, PREVIEW_ROWS, headers, header_row)[1]    # with their ₺ / $ / €
         codes = {h: _format_code(h, [r[i] for r in (written if types.get(h) == "currency" else rows)],
                                  types.get(h), formats[i]) for i, h in measure_cols}
         codes = {h: code for h, code in codes.items() if code}

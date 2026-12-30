@@ -51,6 +51,7 @@
         const i = Number(field.slice(1));
         const dim = hsState.layout.rows[i];
         const headers = res.row_headers[node.data._r];
+        if (node.data._sub < 0 && headers && !hsMembers(dim).includes(headers[i])) return null;   // Grand Total: not an item
         return dim && headers ? { dim, member: headers[i] } : null;
     }
 
@@ -293,22 +294,85 @@
         return `${OP_NAMES[r.op]} ${shown(r.v)}`;
     }
 
+    // The rules on the selected cells, one line each: Workbook {name, dim, member, rule};
+    // Workbench {rule, keys, of}: the same rule on many cells is one line
+    function ruleLines() {
+        const lines = new Map();
+        const cells = selection();
+        cells.forEach(c => {
+            let owner = null;
+            if (window.hsPivotMode) {
+                const t = c.field.startsWith("c") ? hsAlignTarget(c.rowIndex, c.field) : null;
+                if (!t || t.kind !== "member") return;
+                owner = t;
+            }
+            const k = key(c.rowIndex, c.field);
+            const rules = owner ? (fmt().cond[owner.dim] || {})[owner.member] : blankCond[k];
+            (rules || []).forEach(rule => {
+                const id = JSON.stringify([owner && owner.dim, owner && owner.member, rule]);
+                if (!lines.has(id)) lines.set(id, { rule, keys: [], of: cells.length, ...(owner && { dim: owner.dim, member: owner.member }) });
+                lines.get(id).keys.push(k);
+            });
+        });
+        return [...lines.values()];
+    }
+
+    async function removeRule(line) {
+        const same = r => JSON.stringify(r) === JSON.stringify(line.rule);
+        if (line.member === undefined) {
+            line.keys.forEach(k => {
+                const left = (blankCond[k] || []).filter(r => !same(r));
+                if (left.length) blankCond[k] = left; else delete blankCond[k];
+            });
+            gridApi.refreshCells({ force: true });
+            hsShowMessage(`Rule deleted: ${ruleText(line.rule)}`, false);
+            return;
+        }
+        const f = JSON.parse(JSON.stringify(fmt()));
+        f.cond[line.dim][line.member] = f.cond[line.dim][line.member].filter(r => !same(r));
+        await saveFormats(f, `Rule deleted: ${ruleText(line.rule)} on ${line.member}`);
+    }
+
+    function drawRules() {
+        const box = document.querySelector("#condRules");
+        const lines = ruleLines();
+        const measures = new Set(lines.map(l => l.member));
+        box.innerHTML = `<h3>${lines.length ? "Rules on these cells" : "No rules on these cells"}</h3>` + lines.map((l, i) => {
+            const text = ruleText(l.rule);
+            const where = l.member !== undefined ? `<b>${hsEscape(l.member)}</b> `
+                : l.keys.length < l.of ? `<span class="cond-count">${l.keys.length} of ${l.of} cells</span>` : "";
+            return `<div class="cond-rule"><span class="cond-sample cond-sample-${hsEscape(l.rule.s)}" title="${COND_NAMES[l.rule.s] || ""}">123</span>
+                <span class="cond-text">${l.member !== undefined ? where : ""}${hsEscape(text)}${l.member === undefined ? " " + where : ""}</span>
+                <button class="icon-button danger" type="button" data-rule="${i}" title="Delete this rule" aria-label="Delete rule: ${hsEscape(text)}">×</button></div>`;
+        }).join("") + (lines.length > measures.size ? '<p class="hint">When a number fits more than one rule, the upper one gives the color.</p>' : "");
+        box.querySelectorAll("[data-rule]").forEach(btn => btn.addEventListener("click", async () => {
+            await removeRule(lines[Number(btn.dataset.rule)]);
+            drawRules();
+            (box.querySelector("[data-rule]") || document.querySelector("#condCancel")).focus();
+        }));
+    }
+
+    // op null: only the list of rules, without the form for a new one
     function openRuleDialog(op) {
         const modal = document.querySelector("#condModal");
         if (!selection().length) {
             hsShowMessage("Select the number cells first.", true);
             return;
         }
+        modal.querySelector("#condForm").hidden = !op;
+        modal.querySelector("#condSave").hidden = !op;
+        modal.querySelector("#condCancel").textContent = op ? "Cancel" : "Close";
         modal.querySelector("#condOp").value = op || "gt";
         modal.querySelector("#condV1").value = "";
         modal.querySelector("#condV2").value = "";
         modal.querySelector("#condError").textContent = "";
         modal.querySelector("#condTarget").textContent = window.hsPivotMode
-            ? "The rule goes on the item (measure) of the selected cells and follows it everywhere."
-            : "The rule goes on the selected cells.";
+            ? "A rule goes on the item (measure) of the selected cells and follows it everywhere."
+            : "A rule goes on the selected cells.";
         syncDialog();
+        drawRules();
         modal.hidden = false;
-        modal.querySelector("#condV1").focus();
+        modal.querySelector(op ? "#condV1" : "#condCancel").focus();
     }
 
     function syncDialog() {
@@ -342,7 +406,7 @@
         modal.querySelector("#condCancel").addEventListener("click", () => { modal.hidden = true; });
         modal.addEventListener("keydown", e => {
             if (e.key === "Escape") modal.hidden = true;
-            if (e.key === "Enter") { e.preventDefault(); saveRuleDialog(); }
+            if (e.key === "Enter" && !e.target.closest("button")) { e.preventDefault(); saveRuleDialog(); }
         });
     }
 
@@ -405,6 +469,7 @@
         if (verb === "cond") {
             if (kind === "neg") addRule({ op: "neg", s: "redtext" });
             else if (kind === "clear") addRule(null);
+            else if (kind === "list") openRuleDialog(null);
             else openRuleDialog(kind);
             return true;
         }

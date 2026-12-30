@@ -35,20 +35,20 @@ def test_evaluate_market_value_and_missing_value():
 def test_hyperfile_formula_with_market_value(tmp_path):
     f = HyperFile.create(tmp_path / "t.hyper")
     f.add_dimension("Bölge", ["Ege", "Marmara"])
-    f.add_dimension("Ölçü", ["Gelir"])
-    f.set_cells([({"Bölge": "Ege", "Ölçü": "Gelir"}, 1000.0), ({"Bölge": "Marmara", "Ölçü": "Gelir"}, 3000.0)])
+    f.add_dimension("Measures", ["Gelir"])
+    f.set_cells([({"Bölge": "Ege", "Measures": "Gelir"}, 1000.0), ({"Bölge": "Marmara", "Measures": "Gelir"}, 3000.0)])
     with pytest.raises(HyperFileError, match="Bilinmeyen ad"):
-        f.set_formula("Ölçü", "Gelir USD", "Gelir / USDTRY")   # no market codes given
+        f.set_formula("Measures", "Gelir USD", "Gelir / USDTRY")   # no market codes given
     f.market_codes = frozenset({"USDTRY"})
     f.market_value = {"USDTRY": 50.0}.get
-    f.set_formula("Ölçü", "Gelir USD", "Gelir / USDTRY")
-    assert f.formulas()["Ölçü"]["Gelir USD"] == "Gelir / USDTRY"
+    f.set_formula("Measures", "Gelir USD", "Gelir / USDTRY")
+    assert f.formulas()["Measures"]["Gelir USD"] == "Gelir / USDTRY"
     assert f.market_codes_used() == {"USDTRY"}
-    p = f.pivot(rows=["Bölge"], columns=["Ölçü"])
+    p = f.pivot(rows=["Bölge"], columns=["Measures"])
     assert p["values"] == [[1000.0, 20.0], [3000.0, 60.0]]
-    total = f.pivot(rows=[], columns=["Ölçü"])
+    total = f.pivot(rows=[], columns=["Measures"])
     assert total["values"] == [[4000.0, 80.0]]       # aggregated first, then divided
-    assert f.get_cell({"Bölge": "Ege", "Ölçü": "Gelir USD"}) == 20.0
+    assert f.get_cell({"Bölge": "Ege", "Measures": "Gelir USD"}) == 20.0
     f.close()
 
 
@@ -74,13 +74,13 @@ def test_copy_market_data_to_sheet_and_use_it_in_formulas(client):
 
     model = client.get("/api/v1/hyper/files/Piyasa/model").json()
     dims = {d["name"]: d["members"] for d in model["dimensions"]}
-    assert set(dims) == {"Araç", "Ölçü"}
+    assert set(dims) == {"Araç", "Measures"}
     assert dims["Araç"] == ["USD/TRY", "Gram altın (TL)", "ABD 10 yıllık faiz"]
-    assert dims["Ölçü"] == ["Son", "1G", "1A", "Yılbaşı"]
-    assert model["measure_dimension"] == "Ölçü"
+    assert dims["Measures"] == ["Son", "1G", "1A", "Yılbaşı"]
+    assert model["measure_dimension"] == "Measures"
     assert model["layout"]["rows"] == ["Araç"]
 
-    p = client.post("/api/v1/hyper/files/Piyasa/pivot", json={"rows": ["Araç"], "columns": ["Ölçü"]}).json()
+    p = client.post("/api/v1/hyper/files/Piyasa/pivot", json={"rows": ["Araç"], "columns": ["Measures"]}).json()
     assert p["values"][0] == [50.0, 0.05, 1.95, 18.44]
     assert p["values"][1] == [5946.87, 0.53, None, None]   # no data stays empty
     assert p["values"][2] == [None, None, None, None]

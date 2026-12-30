@@ -36,6 +36,7 @@
         ['[data-action="numfmt-k"]', `Show in thousands. ${FORMAT_WHERE}`],
         ['[data-action="numfmt-m"]', `Show in millions. ${FORMAT_WHERE}`],
         ['[data-action^="numfmt-"]', `Show the selected numbers like this. ${FORMAT_WHERE}`],
+        ['[data-action="cond-list"]', "See the color rules of the selected cells and delete them one by one"],
         ['[data-action="cond-clear"]', "Remove the color rules of the selected cells"],
         ['[data-action="cond-neg"]', "Show negative numbers in red"],
         ['[data-action^="cond-"]', "Color the cells whose number fits this rule"],
