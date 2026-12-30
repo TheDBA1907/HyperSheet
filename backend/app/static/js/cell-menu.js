@@ -98,9 +98,7 @@
     function paste() {
         if (!canReadClipboard()) return;
         navigator.clipboard.readText().then(text => {
-            if (!text) return;
-            if (window.hsPivotMode && window.hsPasteText) window.hsPasteText(text);
-            else if (typeof pasteClipboardText === "function") pasteClipboardText(text);
+            if (text) hsPasteClipboard(text, "");
         }).catch(() => {
             if (typeof hsShowMessage === "function") {
                 hsShowMessage("The browser did not allow reading the clipboard. Use Ctrl+V.", true);

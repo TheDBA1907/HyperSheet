@@ -39,3 +39,9 @@ def test_xray_takes_percent_format_to_the_measure(tmp_path):
         numbers = json.loads(f.get_meta("formats"))["numbers"]
         dim = f.get_meta("measure_dimension")
     assert numbers[dim]["Marj"] == "pct1" and numbers[dim]["Gelir"] == "int"
+
+
+def test_the_bracket_of_a_currency_is_not_a_dollar():
+    for fmt, code in {"[$€-2] #,##0.00": "eur", "#,##0.00 [$€-1]": "eur", "[$€-407]#,##0;[Red]-[$€-407]#,##0": "eur", "[$$-409]#,##0": "usd",
+                      "[$₺-41F]#,##0.00": "try", "#,##0 [$TL-41F]": "try", "[$-409]#,##0": "int", "[$£-809]#,##0.00": "dec2"}.items():
+        assert numformats.from_excel(fmt) == code, fmt

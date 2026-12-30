@@ -15,16 +15,17 @@ const gridApi = { getAllDisplayedColumns: () => columns, getFocusedCell: () => f
     setFocusedCell: (rowIndex, id) => { focus = { rowIndex, column: column(id) }; } };
 const select = (r1, c1, r2 = r1, c2 = c1) => { selectionStartCell = { rowIndex: r1, columnId: c1 };
     selectionEndCell = { rowIndex: r2, columnId: c2 }; gridApi.setFocusedCell(r1, c1); };
-const getFocusedCellPosition = () => null;
+const getFocusedCellPosition = () => focus && { rowIndex: focus.rowIndex, columnId: focus.column.getColId() };
+window.hsSheetMark = () => null;
 const hsFitSteps = function* () {};   // test_paste_column_width.py
 const hsUndoTable = () => "S", hsUpdateFormulaBar = () => {}; window.hsSheetRecalc = () => {};
 const hsRunSteps = work => { while (!work.next().done); };   // test_busy_paste.py
 let steps = 0; const hsUndoGroup = work => { steps += 1; work(); };   // cell-fill.js
 """
 SHARED = (JS / "hypersheet.js").read_text(encoding="utf-8")
-SHARED = re.search(r"^const copiedCells = .*?;\n", SHARED, re.M).group(0) + "".join(function("hypersheet.js", name) for name in (
+SHARED = (JS / "number-marks.js").read_text(encoding="utf-8") + re.search(r"^const copiedCells = .*?;\n", SHARED, re.M).group(0) + "".join(function("hypersheet.js", name) for name in (
     "rememberCopied", "copiedNumber", "getSelectionBounds", "getPasteFillBounds", "buildSelectedCellsClipboardText",
-    "buildFocusedCellClipboardText", "normalizeClipboardValue", "pasteClipboardText", "hsPasteSteps")) + function("cell-undo.js", "hsWriteSheet")
+    "buildFocusedCellClipboardText", "normalizeClipboardValue", "pasteClipboardText", "getPasteStart", "hsPasteSettled", "hsPasteSteps")) + function("cell-undo.js", "hsWriteSheet")
 
 BENCH = 'const hsUndoAdd = () => { steps += 1; }; const ids = ["rowNumber", "a", "b", "c"]; const rows = Array.from({ length: 4 }, () => ({}));' + GRID + SHARED + """
 const text = () => rows.map(r => ["a", "b", "c"].map(c => r[c] ?? ".").join("")).join(" ");
@@ -56,7 +57,7 @@ const out = []; const go = (t) => { pasteClipboardText(t); out.push(text()); };
 select(0, "a"); go("1");                                  // one cell selected
 select(1, "a", 3, "c"); go("2\\t3");                      // a block is pasted once
 select(0, "a", 1, "a"); gridApi.setFocusedCell(3, "c"); go("7");   // the arrow keys left the selection
-console.log(JSON.stringify(out));""") == ["1.. ... ... ...", "1.. 23. ... ...", "7.. 23. ... ..."]
+console.log(JSON.stringify(out));""") == ["1.. ... ... ...", "1.. 23. ... ...", "1.. 23. ... ..7"]
 
 
 def test_workbook_fills_numbers_only_and_as_one_step():

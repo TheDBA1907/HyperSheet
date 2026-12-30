@@ -2105,6 +2105,7 @@ function hsSetupContextMenuClipboard() {
     catcher.addEventListener("paste", event => {
         event.preventDefault();
         const text = event.clipboardData ? event.clipboardData.getData("text/plain") : "";
+        const html = event.clipboardData ? event.clipboardData.getData("text/html") : "";
         hide();
         if (restoreCell) {
             gridApi.setFocusedCell(restoreCell.rowIndex, restoreCell.colId);
@@ -2112,11 +2113,7 @@ function hsSetupContextMenuClipboard() {
         if (!text) {
             return;
         }
-        if (window.hsPivotMode && window.hsPasteText) {
-            window.hsPasteText(text);
-        } else if (typeof pasteClipboardText === "function") {
-            pasteClipboardText(text);
-        }
+        hsPasteClipboard(text, html);
     });
 
     catcher.addEventListener("copy", () => {
@@ -2192,7 +2189,7 @@ async function hsApplyNumberFormat(code) {
             const key = `${c.rowIndex}:${c.field}`;
             if (code === "general") delete hsBlankNumber[key]; else hsBlankNumber[key] = code;
         });
-        gridApi.refreshCells({ force: true });
+        window.hsSheetRecalc();
         hsShowMessage(`${HS_NUMFMT_NAMES[code]}: ${cells.length} cell${cells.length > 1 ? "s" : ""}`, false);
         return;
     }
@@ -2304,6 +2301,17 @@ function hsUpdateAlignButtons() {
     });
 }
 
+// The measures in the rows of a closed group: they are selected with it, as hidden rows in Excel
+function hsHiddenMeasures(rowIndex) {
+    const shown = hsState.lastResult, raw = hsState.rawResult;
+    const at = hsState.layout.rows.indexOf(hsState.model.measure_dimension);
+    const node = gridApi.getDisplayedRowAtIndex(rowIndex);
+    const sub = node && node.data && node.data._sub;
+    if (!sub || at < sub || !raw || shown.open[node.data._r]) return [];
+    const group = shown.row_headers[node.data._r].slice(0, sub);
+    return [...new Set(raw.row_headers.filter(h => group.every((v, i) => v === h[i])).map(h => h[at]))];
+}
+
 async function hsApplyAlignment(align) {
     const cells = hsSelectedCells();
     if (cells.length === 0) {
@@ -2319,6 +2327,12 @@ async function hsApplyAlignment(align) {
     const f = JSON.parse(JSON.stringify(hsFormats()));
     const names = new Set();
     cells.forEach(c => {
+        hsHiddenMeasures(c.rowIndex).forEach(member => {
+            const dim = hsState.model.measure_dimension;
+            f.members[dim] = f.members[dim] || {};
+            f.members[dim][member] = align;
+            names.add(member);
+        });
         const t = hsAlignTarget(c.rowIndex, c.field);
         if (!t) {
             return;
@@ -2451,13 +2465,17 @@ function hsSetupSelectAll() {
             hsSelectRows(from, rowIndex);
         }
     });
-    gridElement.addEventListener("keydown", event => {
+    // On the whole page, as Ctrl+C (hypersheet.js): after a click on the toolbar the grid has no focus
+    document.addEventListener("keydown", event => {
         const ctrl = event.ctrlKey || event.metaKey;
-        if (!ctrl || event.key.toLowerCase() !== "a") {
+        if (!ctrl || event.altKey || event.key.toLowerCase() !== "a") {
             return;
         }
         if (typeof isTextEditorTarget === "function" && isTextEditorTarget(event.target)) {
             return; // inside a cell editor: select the text, not the sheet
+        }
+        if (document.querySelector(".modal-backdrop:not([hidden]), dialog[open]")) {
+            return;
         }
         event.preventDefault();
         hsSelectAll();
@@ -2888,7 +2906,7 @@ function hsSetupMarketLinks() {
 // A file the user already has never comes here: Import data -> Workbook directly.
 // ---------------------------------------------------------------------------
 
-// Sheets: { name, rows, numbers, align, styles, cond, columns, report }. The one you see is
+// Sheets: { name, rows, numbers, align, marks, styles, cond, columns, report }. The one you see is
 // sheets[active]; its rows are in hsBench.rows and its formats in hsBlankNumber / hsBlankAlign / …
 const hsBench = { rows: null, lastFile: null, leaving: false, sheets: [{ name: "Sheet 1" }], active: 0 };
 const HS_BENCH_HINT = "Workbench: type or paste a table into the sheet. <b>Make a Model</b> turns it into a workbook.<br><br>"
@@ -2921,7 +2939,7 @@ function hsBenchHasData() {
 }
 
 function hsBenchFormatMaps() {
-    return { numbers: hsBlankNumber, align: hsBlankAlign, styles: window.hsBlankStyle || {}, cond: window.hsBlankCond || {} };
+    return { numbers: hsBlankNumber, align: hsBlankAlign, marks: hsBlankMarks, styles: window.hsBlankStyle || {}, cond: window.hsBlankCond || {} };
 }
 
 // Put what you see into its sheet
@@ -3127,7 +3145,12 @@ async function hsAskMark({ text, mark, column }) {
 async function hsBenchToModel() {
     hsCaptureBench();
     const fields = hsBenchFields();
-    const rows = (hsBench.rows || []).map(r => fields.map(f => String((r || {})[f] ?? "")));
+    const rows = (hsBench.rows || []).map((r, i) => fields.map(f => {
+        const text = String((r || {})[f] ?? "");
+        const settled = hsBlankMarks[`${i}:${f}`];     // settled when it was pasted: not asked again
+        const thousands = settled && settled.text === text && !text.includes(settled.mark);
+        return thousands && window.hsBlankNumberOf(i, f) !== "text" ? hsUnmistakable(text, settled.mark) : text;
+    }));
     let last = rows.length;
     while (last > 0 && !rows[last - 1].some(v => v.trim())) last--;
     let width = 0;

@@ -320,7 +320,9 @@
     async function saveRuleDialog() {
         const modal = document.querySelector("#condModal");
         const op = modal.querySelector("#condOp").value;
-        const parse = id => window.hsParseNumber(modal.querySelector(id).value);
+        const first = selection()[0];
+        const parse = id => window.hsPivotMode || !first ? window.hsParseNumber(modal.querySelector(id).value)
+            : window.hsParseNumberLike(modal.querySelector(id).value, first.rowIndex, first.field);
         const v = parse("#condV1");
         const v2 = op === "between" ? parse("#condV2") : null;
         if (v === null || v === undefined || (op === "between" && (v2 === null || v2 === undefined))) {
@@ -357,7 +359,7 @@
                 delete hsBlankNumber[k];
                 delete hsBlankAlign[k];
             });
-            gridApi.refreshCells({ force: true });
+            window.hsSheetRecalc();
             updateButtons();
             hsShowMessage(`Formats cleared: ${cells.length} cell${cells.length > 1 ? "s" : ""}`, false);
             return;
@@ -456,7 +458,7 @@
 
     // Insert / Delete row or column on the Workbench: formats move with their cells
     window.hsShiftBlankFormats = function (kind, at, count, removing, cols) {
-        [hsBlankNumber, hsBlankAlign, blankStyle, blankCond].forEach(map => {
+        [hsBlankNumber, hsBlankAlign, hsBlankMarks, blankStyle, blankCond].forEach(map => {
             const moved = {};
             Object.entries(map).forEach(([k, v]) => {
                 const [r0, field] = k.split(":");

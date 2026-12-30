@@ -46,6 +46,7 @@ document.addEventListener("DOMContentLoaded", function () {
         onCellMouseDown: handleCellMouseDown,
         onCellMouseOver: handleCellMouseOver,
         onCellClicked: handleCellClicked,
+        onCellFocused: handleCellFocused,
 
         onGridReady: function (params) {
             gridApi = params.api;
@@ -76,6 +77,10 @@ document.addEventListener(
     handleNativePaste,
     true
 );
+
+window.addEventListener("keydown", event => { movingByKey = HS_MOVE_KEYS.includes(event.key); }, true);
+window.addEventListener("mousedown", () => { movingByKey = false; }, true);
+document.addEventListener("mousemove", hsDragMouse, true);
 
 document.addEventListener(
     "mouseup",
@@ -555,7 +560,83 @@ function handleCellMouseDown(params) {
     }
 
     isSelectingCells = true;
+    clearInterval(hsDrag.timer);
+    hsDrag.from = null;
+    hsDrag.timer = setInterval(hsDragScroll, 60);
 
+    refreshCellSelection();
+}
+
+// ---- Selecting past the edge: the table scrolls along, faster when the mouse is further away
+const hsDrag = { timer: null, from: null, moved: false, x: 0, y: 0 };
+
+function hsDragMouse(event) {
+    if (!isSelectingCells) {
+        return;
+    }
+    if (!(event.buttons & 1)) {     // let go where the page could not see it
+        handleDocumentMouseUp();
+        return;
+    }
+    hsDrag.x = event.clientX;
+    hsDrag.y = event.clientY;
+    hsDrag.from = hsDrag.from || { x: hsDrag.x, y: hsDrag.y };
+    // a click on the last row is not a drag
+    hsDrag.moved = Math.abs(hsDrag.x - hsDrag.from.x) + Math.abs(hsDrag.y - hsDrag.from.y) > 4;
+}
+
+function hsDragScroll() {
+    if (!isSelectingCells || !selectionEndCell) {
+        clearInterval(hsDrag.timer);
+        return;
+    }
+    if (!hsDrag.from || !hsDrag.moved) {
+        return;
+    }
+    const grid = document.querySelector("#hypersheet-grid");
+    const area = (grid.querySelector(".ag-grid-viewport, .ag-body-viewport") || grid).getBoundingClientRect();
+    const header = grid.querySelector(".ag-header");
+    const numbers = grid.querySelector('.ag-header-cell[col-id="rowNumber"]');
+    const top = Math.max(area.top, header ? header.getBoundingClientRect().bottom : area.top);
+    const left = Math.max(area.left, numbers ? numbers.getBoundingClientRect().right : area.left);
+    // how many rows / columns past the edge
+    const past = (at, low, high, size) => at > high - 4 ? 1 + Math.floor((at - high + 4) / size)
+        : at < low ? -1 - Math.floor((low - at) / size) : 0;
+    const rows = Math.max(-10, Math.min(10, past(hsDrag.y, top, area.bottom, 20)));
+    const columns = Math.max(-3, Math.min(3, past(hsDrag.x, left, area.right, 40)));
+    if (!rows && !columns) {
+        return;
+    }
+    const ids = gridApi.getAllDisplayedColumns().map(c => c.getColId()).filter(id => id !== "rowNumber");
+    const next = (at, step, count) => Math.max(0, Math.min(count - 1, at + step));
+    const rowIndex = next(selectionEndCell.rowIndex, rows, gridApi.getDisplayedRowCount());
+    const columnId = ids[next(ids.indexOf(selectionEndCell.columnId), columns, ids.length)];
+    if (rowIndex === selectionEndCell.rowIndex && columnId === selectionEndCell.columnId) {
+        return;
+    }
+    selectionEndCell = { rowIndex, columnId };
+    gridApi.ensureIndexVisible(rowIndex);
+    gridApi.ensureColumnVisible(columnId);
+    refreshCellSelection();
+}
+
+// ---- The selection follows the arrow keys, Tab and Enter, as in Excel. It used to stay behind, and
+// Ctrl+V, Ctrl+C and Delete then worked on the cells that were left.
+const HS_MOVE_KEYS = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab", "Enter", "Home", "End", "PageUp", "PageDown"];
+let movingByKey = false;
+
+function handleCellFocused(params) {
+    const columnId = params.column && (params.column.getColId ? params.column.getColId() : params.column);
+    if (!movingByKey || !columnId || columnId === "rowNumber" || params.rowIndex == null) {
+        return;
+    }
+    const only = selectionStartCell && selectionEndCell &&
+        [selectionStartCell, selectionEndCell].every(c => c.rowIndex === params.rowIndex && c.columnId === columnId);
+    if (only) {
+        return;
+    }
+    selectionStartCell = { rowIndex: params.rowIndex, columnId };
+    selectionEndCell = { rowIndex: params.rowIndex, columnId };
     refreshCellSelection();
 }
 
@@ -607,6 +688,7 @@ function handleCellClicked(params) {
 
 function handleDocumentMouseUp() {
     isSelectingCells = false;
+    clearInterval(hsDrag.timer);
 }
 
 function refreshCellSelection() {
@@ -863,9 +945,11 @@ async function copySelectedCells(clearAfterCopy) {
 
 // The numbers behind the text copied last. As text 1.234 can be read as 1234 (Turkish thousands),
 // so a number copied here is pasted as the number itself.
-const copiedCells = { text: null, rows: [] };
+// marks: "row,column" -> the decimal mark of a copied 1,000 (number-marks.js)
+const copiedCells = { text: null, rows: [], marks: {} };
 
-function rememberCopied(text, rows) {
+function rememberCopied(text, rows, marks = {}) {
+    copiedCells.marks = marks;
     copiedCells.text = text;
     copiedCells.rows = rows;
     return text;
@@ -901,6 +985,7 @@ function buildSelectedCellsClipboardText() {
 
     const clipboardRows = [];
     const copiedRows = [];
+    const marks = {};
 
     for (
         let rowIndex = bounds.firstRow;
@@ -938,6 +1023,10 @@ function buildSelectedCellsClipboardText() {
             clipboardColumns.push(
                 normalizeClipboardValue(value)
             );
+            const mark = window.hsPivotMode ? null : window.hsSheetMark(rowIndex, column.getColId(), value);
+            if (mark) {
+                marks[`${copiedRows.length},${copiedColumns.length}`] = mark;
+            }
             copiedColumns.push(value);
         }
 
@@ -947,7 +1036,7 @@ function buildSelectedCellsClipboardText() {
         copiedRows.push(copiedColumns);
     }
 
-    return rememberCopied(clipboardRows.join("\n"), copiedRows);
+    return rememberCopied(clipboardRows.join("\n"), copiedRows, marks);
 }
 
 function buildFocusedCellClipboardText() {
@@ -977,7 +1066,8 @@ function buildFocusedCellClipboardText() {
             colKey: focusedCell.column
         });
 
-    return rememberCopied(normalizeClipboardValue(value), [[value]]);
+    const mark = window.hsPivotMode ? null : window.hsSheetMark(focusedCell.rowIndex, focusedCell.column.getColId(), value);
+    return rememberCopied(normalizeClipboardValue(value), [[value]], mark ? { "0,0": mark } : {});
 }
 
 function normalizeClipboardValue(value) {
@@ -1036,12 +1126,19 @@ function handleNativePaste(event) {
         return;
     }
 
-    if (window.hsPivotMode && window.hsPasteText) {
-        window.hsPasteText(text);
+    hsPasteClipboard(text, event.clipboardData.getData("text/html"));
+}
+
+// Every paste goes through here. html: the same cells as Excel writes them for web pages ("" if none)
+async function hsPasteClipboard(text, html) {
+    const pivot = window.hsPivotMode;
+    const pasted = pivot ? await window.hsPasteText(text) : await pasteClipboardText(text, html);
+    if (pasted === false || !hsDecimalsHidden(html)) {
         return;
     }
-
-    pasteClipboardText(text);
+    const before = pivot ? document.querySelector("#hsMessage").textContent : "";
+    hsShowMessage(`${before ? `${before} · ` : ""}Excel hands over numbers as it shows them, and some of these cells show no decimals. `
+        + "If they have any, show them in Excel (Increase Decimal) and copy again, or use Import data: the file has the full numbers.", false);
 }
 
 async function pasteIntoSelectedCell() {
@@ -1072,20 +1169,19 @@ async function pasteIntoSelectedCell() {
     );
 }
 
-function pasteClipboardText(text) {
+// false: nothing was pasted
+function pasteClipboardText(text, html = "") {
     if (window.hsPivotMode) {
-        return; // multi-cell paste into the pivot view is not supported yet
+        return false; // hsPasteText (pivot.js)
     }
 
-    const startCell =
-        selectionStartCell ||
-        getFocusedCellPosition();
+    const startCell = getPasteStart();
 
     if (!startCell) {
         if (typeof hsShowMessage === "function") {
             hsShowMessage("Click the cell to paste into first, then press Ctrl+V.", true);
         }
-        return;
+        return false;
     }
 
     const displayedColumns = gridApi
@@ -1130,10 +1226,11 @@ function pasteClipboardText(text) {
         const cells = [];
         for (let row = fill.firstRow; row <= fill.lastRow; row++) {
             for (let column = fill.firstColumn; column <= fill.lastColumn; column++) {
-                cells.push({ rowIndex: row, field: displayedColumns[column].getColId(), value: clipboardRows[0] });
+                cells.push({ rowIndex: row, field: displayedColumns[column].getColId(), value: clipboardRows[0], from: "0,0" });
             }
         }
-        return hsRunSteps(hsPasteSteps(cells), cells.length, "Pasting…");
+        return hsPasteSettled(clipboardRows, html, text, cells,
+            () => hsRunSteps(hsPasteSteps(cells), cells.length, "Pasting…"));
     }
 
     // More rows than the sheet has: the sheet grows. More columns: refuse, never drop them silently.
@@ -1143,20 +1240,71 @@ function pasteClipboardText(text) {
         if (typeof hsShowMessage === "function") {
             hsShowMessage(`Nothing pasted: the table has ${pastedColumns} columns, there is room for ${displayedColumns.length - startColumnIndex} from this cell.`, true);
         }
-        return;
+        return false;
     }
     const cells = [];
     clipboardRows.forEach((clipboardRow, rowOffset) => clipboardRow.split("\t").forEach((value, columnOffset) => cells.push({
         rowIndex: startCell.rowIndex + rowOffset,
         field: displayedColumns[startColumnIndex + columnOffset].getColId(),
         value,
+        from: `${rowOffset},${columnOffset}`,
     })));
 
-    return hsRunSteps(hsPasteSteps(cells, {
+    return hsPasteSettled(clipboardRows, html, text, cells, () => hsRunSteps(hsPasteSteps(cells, {
         fields: displayedColumns.slice(startColumnIndex, startColumnIndex + pastedColumns).map(column => column.getColId()),
         firstRow: startCell.rowIndex,
         lastRow: startCell.rowIndex + clipboardRows.length - 1,
-    }), cells.length, "Pasting…");
+    }), cells.length, "Pasting…"));
+}
+
+// Top left of the selection when the focus is in it, else the focused cell
+function getPasteStart() {
+    const focused = getFocusedCellPosition();
+    const bounds = getSelectionBounds();
+    if (!bounds) {
+        return focused || selectionStartCell;
+    }
+    const column = focused && bounds.displayedColumns.findIndex(c => c.getColId() === focused.columnId);
+    const inside = !focused || (focused.rowIndex >= bounds.firstRow && focused.rowIndex <= bounds.lastRow &&
+        column >= bounds.firstColumn && column <= bounds.lastColumn);
+    return inside ? { rowIndex: bounds.firstRow, columnId: bounds.displayedColumns[bounds.firstColumn].getColId() } : focused;
+}
+
+// What does 1,000 mean in the pasted cells? (number-marks.js) Told by the table, by Excel's formats, by the
+// sheet, else by the user; kept for the formulas. Then write(). false: the user pressed Cancel.
+function hsPasteSettled(lines, html, text, cells, write) {
+    const rows = lines.map(line => line.split("\t"));
+    const copied = copiedCells.text === text ? copiedCells.marks : null;     // copied in HyperSheet itself
+    let targets = null;
+    const { marks, ask } = hsPastedMarks(rows, html, (r, c, value) => {
+        if (copied) {
+            return copied[`${r},${c}`] || null;
+        }
+        targets = targets || new Map(cells.map(cell => [cell.from, cell]));
+        const cell = targets.get(`${r},${c}`);
+        const mark = window.hsSheetMark(cell.rowIndex, cell.field, value);
+        return value.includes(",") && mark === "," ? null : mark;     // a 0,5 typed above is no proof about another file
+    });
+    const settle = answer => {
+        cells.forEach(({ rowIndex, field, value, from }) => {
+            const found = hsDecimalMark(value);
+            const mark = found && !found.mark ? marks.get(from) || (value.includes(",") && answer) : null;
+            if (mark) {
+                hsBlankMarks[`${rowIndex}:${field}`] = { text: value, mark };
+            }
+        });
+        return write();
+    };
+    if (!ask || copied) {
+        return settle(null);
+    }
+    return hsAskMark(ask).then(answer => {
+        if (!answer) {
+            hsShowMessage("Nothing pasted.", false);
+            return false;
+        }
+        return settle(answer);
+    });
 }
 
 // The paste in steps (busy.js). block: a table pasted from one cell; the sheet and its columns grow

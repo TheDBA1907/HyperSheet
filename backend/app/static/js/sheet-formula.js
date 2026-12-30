@@ -35,12 +35,47 @@
         let percent = false;
         if (t.endsWith("%") || t.startsWith("%")) { percent = true; t = t.replace(/%/g, ""); }
         let n;
-        if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) n = Number(t.replace(/\./g, "").replace(",", "."));   // 86.092.168 / 1.234,5
+        if (/^-?[1-9]\d{0,2}(\.\d{3})+(,\d+)?$/.test(t)) n = Number(t.replace(/\./g, "").replace(",", "."));   // 86.092.168 / 1.234,5
         else if (/^-?\d+,\d+$/.test(t)) n = Number(t.replace(",", "."));                                   // 0,5
         else if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t)) n = Number(t.replace(/,/g, ""));                  // 1,234.5
         else if (/^-?\d*\.?\d+(e-?\d+)?$/i.test(t)) n = Number(t);
         else return null;
         return percent ? n / 100 : n;
+    }
+
+    // ---- 1,000: a thousand or one? (number-marks.js) ----
+    let proofs = null, proofsFor = null;   // of the sheet on screen, as long as the cache lives
+    function sheetProofs() {
+        if (proofsFor === cache) return proofs;
+        const cells = [], codes = new Set();
+        gridApi.forEachNode(node => {
+            for (const field in node.data) {
+                const text = node.data[field];
+                if (typeof text !== "string" || text === "") continue;
+                if (node.rowIndex === 0 && HS_CODE_NAME.test(text)) codes.add(field);
+                if (!text.includes(",") && !text.includes(".")) continue;
+                const code = window.hsBlankNumberOf ? window.hsBlankNumberOf(node.rowIndex, field) : null;
+                if (code === "text" || code === "date") continue;
+                const settled = hsBlankMarks[`${node.rowIndex}:${field}`];
+                cells.push({ column: field, text, mark: settled && settled.text === text ? settled.mark : undefined });
+            }
+        });
+        proofs = hsMarkProofs(cells, codes);
+        proofsFor = cache;
+        return proofs;
+    }
+
+    // the decimal mark of a 1,000 / 1.000 in this cell; null: nothing says it, or it can be read in one way only
+    window.hsSheetMark = function (row, field, text) {
+        const found = hsDecimalMark(text);
+        if (!found || found.mark) return null;
+        const settled = hsBlankMarks[`${row}:${field}`];
+        return settled && settled.text === text ? settled.mark : hsProvenMark(sheetProofs(), field, text);
+    };
+
+    function parseCell(text, row, field) {
+        const mark = window.hsSheetMark(row, field, text);
+        return parseNumberText(mark ? hsUnmistakable(text, mark) : text);
     }
 
     // ---- reading cells -------------------------------------------------------
@@ -78,7 +113,7 @@
                 evaluating.delete(key);
             }
         }
-        const n = parseNumberText(text);
+        const n = parseCell(text, row, `col_${col}`);
         return n === null ? text : n;
     }
 
@@ -359,7 +394,7 @@
         const isFormula = typeof raw === "string" && raw.trim().startsWith("=") && raw.trim().length > 1;
         if (!isFormula) {
             if (!code || raw === undefined || raw === null || String(raw).trim() === "") return raw;
-            const n = typeof raw === "number" ? raw : parseNumberText(raw);
+            const n = typeof raw === "number" ? raw : parseCell(String(raw), row, field);
             const shown = n === null ? null : window.hsFormatCode(n, code);
             return shown === null ? raw : shown;
         }
@@ -390,6 +425,9 @@
         return null;
     };
     window.hsParseNumber = text => (String(text).trim() === "" ? null : parseNumberText(text));
+
+    // typed in a dialog about this cell: 1,000 means what it means in the cell's column
+    window.hsParseNumberLike = (text, row, field) => (String(text).trim() === "" ? null : parseCell(String(text), row, field));
 
     window.hsSheetIsFormula = raw => typeof raw === "string" && raw.trim().startsWith("=") && raw.trim().length > 1;
 

@@ -46,6 +46,7 @@ def from_excel(fmt: str | None) -> str | None:
     """Excel number format -> our code (None: nothing worth keeping)."""
     if not fmt or fmt == "General":
         return None
+    fmt = re.sub(r"\[\$([^\]\-]*)(?:-[^\]]*)?\]", r"\1", fmt)      # [$€-2] is a euro: its $ only opens the bracket
     f = fmt.split(";")[0]
     if "%" in f:
         decimals = len(re.search(r"0(?:\.(0+))?%", f).group(1) or "") if re.search(r"0(?:\.(0+))?%", f) else 0
