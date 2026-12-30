@@ -30,6 +30,7 @@ import re
 import threading
 import uuid
 from pathlib import Path
+from typing import Literal
 
 from urllib.parse import quote
 
@@ -186,17 +187,22 @@ class WorkbenchRequest(BaseModel):
     formats: dict[str, str] = {}      # {"row,col" (0-based): number format code}
     styles: dict[str, dict] = {}      # {"row,col": style}  (app/services/cellstyles.py)
     cond: dict[str, list[dict]] = {}  # {"row,col": [rule, ...]}
+    decimal: Literal[",", "."] | None = None    # the user's answer to ask_mark
 
 
 @router.post("/import/workbench")
 def import_workbench(req: WorkbenchRequest):
     """Workbench -> the same import / X-ray as an Excel file (the sheet is written as .xlsx)."""
     name = re.sub(r"[^\w\- .()]", "", req.name, flags=re.UNICODE).strip() or "Workbench"
+    try:
+        rows = workbench.settle_marks(req.rows, req.formats, req.decimal)
+    except workbench.UnsureMark as unsure:
+        return {"ask_mark": {"text": unsure.text, "mark": unsure.mark, "column": unsure.column}}
     UPLOADS_DIR.mkdir(exist_ok=True)
     upload_id = uuid.uuid4().hex
     path = UPLOADS_DIR / f"{upload_id}_{name}.xlsx"
     try:
-        workbench.write_xlsx(req.rows, path, name, req.formats, req.styles, req.cond)
+        workbench.write_xlsx(rows, path, name, req.formats, req.styles, req.cond)
         result = import_service.preview(path)
     except ValueError as error:
         path.unlink(missing_ok=True)

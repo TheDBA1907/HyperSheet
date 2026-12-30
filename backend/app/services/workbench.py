@@ -17,7 +17,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import IllegalCharacterError
 
 from app.services import cellstyles, numformats
-from app.services.import_service import to_number
+from app.services.import_service import DIMENSION_NAME_HINTS, to_number
 
 # What an Excel sheet can hold. A bigger table is refused: rows are never cut off silently.
 MAX_ROWS = 1_048_576
@@ -106,6 +106,93 @@ def cell_value(text, kind: str | None = None):
                 return number / 100
             return int(number) if number.is_integer() and "," not in s and "." not in s else number
     return s
+
+
+# What do the comma and the point mean? "1,000" is a thousand in an English Excel and one in a
+# Turkish one; the cell alone cannot tell, the rest of the table usually can ("4.0%", "1,234.50").
+_MARKED = re.compile(r"[-+]?(\d+)((?:[.,]\d+)+)")
+
+
+class UnsureMark(ValueError):
+    """The table does not say what the comma (or point) means: the user has to."""
+
+    def __init__(self, text: str, column: str):
+        super().__init__(f"'{text}' can be read in two ways.")
+        self.text, self.mark, self.column = text, "," if "," in text else ".", column
+
+
+def _decimal_mark(text: str) -> tuple[str, bool] | None:
+    """(decimal mark this number proves, is the proof strong?); ("", False): 1,000 or 1.000,
+    which proves nothing; None: not a number with a comma or a point."""
+    if not _NUMBERISH.match(text):
+        return None
+    m = _MARKED.fullmatch(re.sub(r"[\s()%₺$€]|TL", "", text))
+    if not m:
+        return None
+    whole, rest = m.groups()
+    marks = re.findall(r"[.,]", rest)
+    groups = re.split(r"[.,]", rest)[1:]
+    if len(marks) == 1:
+        if len(groups[0]) == 3 and len(whole) <= 3 and not whole.startswith("0"):
+            return "", False
+        return marks[0], "%" in text
+    grouped = len(whole) <= 3 and len(set(marks[:-1])) == 1 and all(len(g) == 3 for g in groups[:-1])
+    if not grouped:
+        return None
+    if marks[-1] != marks[0]:                              # 1,234.50
+        return marks[-1], True
+    return ("." if marks[0] == "," else ",", True) if len(groups[-1]) == 3 else None      # 1,234,567
+
+
+def settle_marks(rows: list[list], formats: dict[str, str] | None = None, decimal: str | None = None) -> list[list]:
+    """The same rows, with every 1,000 / 1.000 written so that it can be read in one way only.
+    Decided by the cell's own column, else by the whole table, else by the user's answer
+    (decimal: "," or "."). No answer yet -> UnsureMark."""
+    open_cells: dict[int, list[tuple[int, str]]] = {}      # column -> [(row, text)]
+    proofs: dict[int, dict[str, bool]] = {}                # column -> {decimal mark: strong?}
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            if not isinstance(text, str) or ("," not in text and "." not in text):
+                continue
+            if (formats or {}).get(f"{r},{c}") in (TEXT, DATE):
+                continue
+            found = _decimal_mark(text)
+            if found is None:
+                continue
+            mark, strong = found
+            if mark:
+                column = proofs.setdefault(c, {})
+                column[mark] = column.get(mark, False) or strong
+            else:
+                open_cells.setdefault(c, []).append((r, text))
+            if mark == "." and re.search(r"(?<!\d)0\.\d{3}(?!\d)", text):       # 0.125 is never 125
+                open_cells.setdefault(c, []).append((r, text))
+    names = [str(v or "").strip() for v in rows[0]] if rows else []
+    table: dict[str, bool] = {}
+    for c, column in proofs.items():
+        for mark, strong in column.items():
+            # 120.01 under "Hesap Kodu" is a code: it says nothing about the amounts
+            if strong or not (c < len(names) and DIMENSION_NAME_HINTS.search(names[c])):
+                table[mark] = table.get(mark, False) or strong
+    out = [list(row) for row in rows]
+    for c, cells in open_cells.items():
+        own = proofs.get(c, {})
+        for r, text in cells:
+            if re.search(r"(?<!\d)0\.", text):
+                mark = "."
+            elif len(own) == 1:
+                mark = next(iter(own))
+            elif len(table) == 1 and (next(iter(table)) not in text or next(iter(table.values()))):
+                mark = next(iter(table))
+            else:       # no proof, two opposite proofs, or only a 12.50 elsewhere to make 1.000 one
+                mark = decimal
+            if mark is None:
+                raise UnsureMark(text.strip(), names[c] if c < len(names) else "")
+            if mark == ".":                                # cell_value reads a comma as the decimal mark
+                out[r][c] = text.replace(",", "") if "," in text else text.replace(".", ",")
+            elif "." in text:
+                out[r][c] = text.replace(".", "")
+    return out
 
 
 def _blank(value) -> bool:

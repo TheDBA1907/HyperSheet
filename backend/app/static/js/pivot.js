@@ -3103,6 +3103,19 @@ function hsNewWorkbench() {
     if (hsActiveSheetHasData()) hsAddSheet({}); else hsShowWorkbench();
 }
 
+// "1,000" and nothing in the table says whether that is a thousand or one: the decimal mark, or null (Cancel)
+async function hsAskMark({ text, mark, column }) {
+    const name = mark === "," ? "comma" : "point", other = mark === "," ? "." : ",";
+    const whole = text.replace(mark, "");
+    const answer = await hsDialog({
+        title: `What does the ${name} mean in "${text}"?`,
+        text: `${column ? `Column "${column}". ` : ""}The table does not show it clearly. `
+            + `Thousands: "${text}" is read as ${whole}. Decimals: the digits after the ${name} are a fraction.`,
+        okText: "Thousands", altText: "Decimals",
+    });
+    return answer === "alt" ? mark : answer ? other : null;
+}
+
 async function hsBenchToModel() {
     hsCaptureBench();
     const fields = hsBenchFields();
@@ -3123,16 +3136,26 @@ async function hsBenchToModel() {
     button.disabled = true;
     hsShowMessage("Reading the Workbench…", false);
     try {
-        const preview = await hsFetchJson(`${HS_API}/import/workbench`, {
+        const send = decimal => hsFetchJson(`${HS_API}/import/workbench`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
+                decimal,
                 name: /^Sheet \d+$/.test(hsBench.sheets[hsBench.active].name) ? "Workbench" : hsBench.sheets[hsBench.active].name,
                 rows: rows.slice(0, last).map(r => r.slice(0, width)),
                 formats: hsBenchFormats(fields, last, width),
                 ...(window.hsBenchStyles ? window.hsBenchStyles(fields, last, width) : {}),
             }),
         });
+        let preview = await send(null);
+        if (preview.ask_mark) {
+            const decimal = await hsAskMark(preview.ask_mark);
+            if (!decimal) {
+                hsShowMessage("", false);
+                return;
+            }
+            preview = await send(decimal);
+        }
         hsState.importSession = preview;
         hsRenderImportDialog(preview, null);
         hsShowMessage("", false);
@@ -3378,7 +3401,7 @@ function hsSetupExport() {
 // Small dialog: hsDialog({title, text, input, okText, danger}) -> value / true / null
 // ---------------------------------------------------------------------------
 
-function hsDialog({ title, text, input = null, okText = "OK", danger = false, validate = null }) {
+function hsDialog({ title, text, input = null, okText = "OK", altText = "", danger = false, validate = null }) {
     const box = document.querySelector("#hsDialog");
     const field = document.querySelector("#hsDialogInput");
     const ok = document.querySelector("#hsDialogOk");
@@ -3393,12 +3416,21 @@ function hsDialog({ title, text, input = null, okText = "OK", danger = false, va
     ok.textContent = okText;
     ok.classList.toggle("danger", danger);
     ok.classList.toggle("primary", !danger);
+    let alt = null;     // a second answer beside OK: resolves "alt"
+    if (altText) {
+        alt = document.createElement("button");
+        alt.type = "button";
+        alt.className = ok.className;
+        alt.textContent = altText;
+        ok.before(alt);
+    }
     box.hidden = false;
     (input ? field : cancel).focus();
 
     return new Promise(resolve => {
         const close = value => {
             box.hidden = true;
+            if (alt) alt.remove();
             ok.removeEventListener("click", onOk);
             cancel.removeEventListener("click", onCancel);
             box.removeEventListener("keydown", onKey);
@@ -3427,6 +3459,7 @@ function hsDialog({ title, text, input = null, okText = "OK", danger = false, va
                 onOk();
             }
         };
+        if (alt) alt.addEventListener("click", () => close("alt"));
         ok.addEventListener("click", onOk);
         cancel.addEventListener("click", onCancel);
         box.addEventListener("keydown", onKey);
