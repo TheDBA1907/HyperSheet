@@ -160,6 +160,16 @@
                 separator(),
             );
         }
+        const field = window.hsPivotMode || window.hsView !== "workbench" || where === "row" ? null
+            : (gridApi.getFocusedCell() || { column: null }).column;
+        if (field) {     // sheet-view.js
+            const id = field.getColId(), grouped = hsSheetView.group === id;
+            m.append(
+                item("Filter…", "", () => hsOpenFilter(id)),
+                item(grouped ? "Clear grouping" : "Group by this column", "", () => hsGroupBy(grouped ? null : id)),
+                separator(),
+            );
+        }
         if (where !== "column") {
             m.append(
                 item("Insert row", "Ctrl +", () => hsRunAction("insert-row")),

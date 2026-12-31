@@ -71,11 +71,15 @@
         if (!window.hsPivotMode) {
             const c1 = Number(from.colId.replace("col_", ""));
             if (!c1) return null;
-            const a = `${colLetter(c1)}${from.row + 1}`;
+            const row = hsRowOf(from.row), end = to ? hsRowOf(to.row) : row;   // rows of the sheet (sheet-view.js)
+            if (row < 0) return null;     // a group line
+            const a = `${colLetter(c1)}${row + 1}`;
             if (!to || (to.row === from.row && to.colId === from.colId)) return a;
             const c2 = Number(to.colId.replace("col_", ""));
             if (!c2) return a;
-            const r1 = Math.min(from.row, to.row) + 1, r2 = Math.max(from.row, to.row) + 1;
+            // grouped: the rows between two lines on screen may be others in the sheet. No range then.
+            if (end < 0 || (hsViewLive() && hsSheetView.group && end - row !== to.row - from.row)) return a;
+            const r1 = Math.min(row, end) + 1, r2 = Math.max(row, end) + 1;
             const l1 = colLetter(Math.min(c1, c2)), l2 = colLetter(Math.max(c1, c2));
             return `${l1}${r1}:${l2}${r2}`;
         }
@@ -177,7 +181,8 @@
         let cur = fresh ? startCell(el) : state.cursor;
         if (!cur) return;
         const col = Math.max(1, Number(cur.colId.replace("col_", "")) + m[1]);
-        const row = Math.max(0, Math.min(gridApi.getDisplayedRowCount() - 1, cur.row + m[0]));
+        let row = Math.max(0, Math.min(gridApi.getDisplayedRowCount() - 1, cur.row + m[0]));
+        while (m[0] && hsRowOf(row) < 0) row += m[0];     // past a group line (the header is above, empty rows below)
         const next = { row, colId: `col_${col}` };
         event.preventDefault();
         event.stopPropagation();
@@ -227,7 +232,7 @@
             const r1 = Math.min(+pa[2], +pb[2]) - 1, r2 = Math.max(+pa[2], +pb[2]) - 1;
             let box = null;
             document.querySelectorAll("#hypersheet-grid .ag-row[row-index]").forEach(rowEl => {
-                const r = Number(rowEl.getAttribute("row-index"));
+                const r = hsRowOf(Number(rowEl.getAttribute("row-index")));
                 if (r < r1 || r > r2) return;
                 rowEl.querySelectorAll(".ag-cell").forEach(cellEl => {
                     const c = Number((cellEl.getAttribute("col-id") || "").replace("col_", ""));

@@ -36,7 +36,7 @@ def test_going_to_the_workbench_saves_the_open_edit():
     assert before(function("hsShowBlankGrid"), "gridApi.stopEditing()", "window.hsPivotMode = false")
     changed = function("hsOnCellValueChanged")
     assert "event.node.data._result" in changed and "hsPivotMode" not in changed and "hsState" not in changed
-    assert before(function("hsCaptureBench"), "gridApi.stopEditing()", "gridApi.forEachNode")   # and leaving it
+    assert before(function("hsCaptureBench"), "gridApi.stopEditing()", "hsEachSheetRow(")   # and leaving it
 
 
 def test_typing_after_tab_replaces_the_old_number_in_the_workbench():

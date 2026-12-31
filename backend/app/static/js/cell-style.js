@@ -107,7 +107,7 @@
         if (!params.colDef || params.node == null || params.node.rowIndex == null) return "";
         const field = params.colDef.field || params.column.getColId();
         if (!field || field === "rowNumber") return "";
-        const r = params.node.rowIndex;
+        const r = hsRowOfNode(params.node);
         const out = [];
         const s = styleOf(r, field);
         if (s) {
@@ -218,7 +218,7 @@
             return { outside: "trbl", top: "t", bottom: "b", left: "l", right: "r" }[kind] || "";
         }
         const col = b.displayedColumns.findIndex(x => (x.getColDef().field || x.getColId()) === c.field);
-        const top = c.rowIndex === b.firstRow, bottom = c.rowIndex === b.lastRow;
+        const top = c.line === b.firstRow, bottom = c.line === b.lastRow;
         const left = col === b.firstColumn, right = col === b.lastColumn;
         const want = {
             outside: (top ? "t" : "") + (right ? "r" : "") + (bottom ? "b" : "") + (left ? "l" : ""),
@@ -479,14 +479,14 @@
     function updateButtons() {
         const focused = gridApi && gridApi.getFocusedCell();
         const s = focused && focused.column
-            ? styleOf(focused.rowIndex, focused.column.getColDef().field || focused.column.getColId()) || {}
+            ? styleOf(hsRowOf(focused.rowIndex), focused.column.getColDef().field || focused.column.getColId()) || {}
             : {};
         document.querySelectorAll("[data-style-toggle]").forEach(btn => {
             btn.setAttribute("aria-pressed", String(!!s[btn.dataset.styleToggle]));
         });
         // Number format menu: mark the format of the selected cell
         const code = focused && focused.column && typeof hsNumberFormatOf === "function"
-            ? hsNumberFormatOf(focused.rowIndex, focused.column.getColDef().field || focused.column.getColId()) || "general"
+            ? hsNumberFormatOf(hsRowOf(focused.rowIndex), focused.column.getColDef().field || focused.column.getColId()) || "general"
             : null;
         document.querySelectorAll('.source-dropdown [data-action^="numfmt-"]').forEach(btn => {
             btn.classList.toggle("current", btn.dataset.action === `numfmt-${code}`);
@@ -545,6 +545,18 @@
             });
             Object.keys(map).forEach(k => delete map[k]);
             Object.assign(map, moved);
+        });
+    };
+
+    // Rows moved to other places: to(row) = the new row, null = it is gone
+    window.hsMoveBlankFormats = function (to) {
+        [hsBlankNumber, hsBlankAlign, hsBlankMarks, blankStyle, blankCond].forEach(map => {
+            const cells = Object.entries(map);
+            cells.forEach(([k]) => delete map[k]);
+            cells.forEach(([k, v]) => {
+                const [r, field] = k.split(":"), row = to(Number(r));
+                if (row !== null) map[key(row, field)] = v;
+            });
         });
     };
 

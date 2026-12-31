@@ -220,7 +220,7 @@ function hsFillCells(bounds, target, other) {
             const node = gridApi.getDisplayedRowAtIndex(down ? i : line);
             const column = displayedColumns[down ? line : i];
             const field = column && column.getColDef().field;
-            if (!node || !field) continue;
+            if (!node || !field || node.data._group) continue;   // a group line of the Workbench
             const cell = { node, column, field, source: i <= last };
             if (window.hsPivotMode) {
                 if (!field.startsWith("c")) continue;   // a row label
@@ -236,7 +236,7 @@ function hsFillCells(bounds, target, other) {
         if (!source.length || !targets.length) continue;
         const columnNumber = cell => Number(cell.field.replace("col_", ""));
         const shift = (formula, from, to) => hsShiftFormula(formula,
-            cells[to].node.rowIndex - cells[from].node.rowIndex, columnNumber(cells[to]) - columnNumber(cells[from]));
+            hsRowOfNode(cells[to].node) - hsRowOfNode(cells[from].node), columnNumber(cells[to]) - columnNumber(cells[from]));
         const values = hsFillValues(source.map(c => c.node.data[c.field]), targets.length, other, window.hsPivotMode ? null : shift);
         lines.push(...targets.map((cell, i) => ({ ...cell, value: values[i] ?? null })));
     }
@@ -258,7 +258,7 @@ function hsFillCells(bounds, target, other) {
     }
     hsUndoGroup(() => lines.forEach(c => c.node.setDataValue(c.column, c.value ?? "")));
     gridApi.refreshCells({ force: true });
-    hsShowMessage(`Filled ${lines.length} cell${lines.length > 1 ? "s" : ""}`, false);
+    hsShowMessage(`Filled ${lines.length} cell${lines.length > 1 ? "s" : ""}${hsHiddenNote(firstRow, selectionEndCell.rowIndex)}`, false);
 }
 
 // ---------------------------------------------------------------------- the mouse

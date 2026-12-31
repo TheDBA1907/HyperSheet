@@ -21,9 +21,14 @@ def function(file, name):
     return re.search(rf"^(?:async )?function\*? {name}\(.*?\n}}\n", src, re.S | re.M).group(0)
 
 
+# Ekrandaki satır <-> tablonun satırı: hypersheet.js, cell-undo.js ve cell-fill.js bunu kullanır
+SHEET_VIEW = (JS / "sheet-view.js").read_text(encoding="utf-8")
+
+
 def run(code):
     if not NODE:
         pytest.skip("node yok")
+    code = SHEET_VIEW + "\n" + code
     out = subprocess.run([NODE, "-e", code], capture_output=True, text=True, timeout=30, check=True)
     return json.loads(out.stdout)
 

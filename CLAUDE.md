@@ -53,6 +53,7 @@ Yuri'ye özet (en fazla 10 satır): ne değişti, sayı öncesi/sonrası, biline
 ## Kod haritası (`backend` içinde; JS dosyaları `app/static/js`)
 
 - Workbench tablosu, kopyala/yapıştır: `hypersheet.js`, `cell-menu.js`; test: `test_paste_fill.py`, `test_workbench_paste_numbers.py`
+- Workbench'te filtre ve gruplama: `sheet-view.js` (ekrandaki satır ile tablonun satırı ayrıdır: `hsRowOf`); test: `test_sheet_view.py`
 - Sürükleyerek doldurma: `cell-fill.js`; test: `test_cell_fill.py`
 - Ctrl+Z / Ctrl+Y: `cell-undo.js`; test: `test_cell_undo.py`
 - Hücre formülleri: `sheet-formula.js`, `point-mode.js`; ölçü formülleri: `app/storage/formula.py`

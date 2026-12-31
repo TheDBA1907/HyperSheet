@@ -48,15 +48,15 @@
     function sheetProofs() {
         if (proofsFor === cache) return proofs;
         const cells = [], codes = new Set();
-        gridApi.forEachNode(node => {
-            for (const field in node.data) {
-                const text = node.data[field];
+        hsEachSheetRow((data, row) => {
+            for (const field in data) {
+                const text = data[field];
                 if (typeof text !== "string" || text === "") continue;
-                if (node.rowIndex === 0 && HS_CODE_NAME.test(text)) codes.add(field);
+                if (row === 0 && HS_CODE_NAME.test(text)) codes.add(field);
                 if (!text.includes(",") && !text.includes(".")) continue;
-                const code = window.hsBlankNumberOf ? window.hsBlankNumberOf(node.rowIndex, field) : null;
+                const code = window.hsBlankNumberOf ? window.hsBlankNumberOf(row, field) : null;
                 if (code === "text" || code === "date") continue;
-                const settled = hsBlankMarks[`${node.rowIndex}:${field}`];
+                const settled = hsBlankMarks[`${row}:${field}`];
                 cells.push({ column: field, text, mark: settled && settled.text === text ? settled.mark : undefined });
             }
         });
@@ -81,9 +81,9 @@
     // ---- reading cells -------------------------------------------------------
     function rawAt(row, col) {
         if (row < 0 || col < 1 || col > EMPTY_COLUMN_COUNT) throw new FormulaError(ERR.ref);
-        const node = gridApi.getDisplayedRowAtIndex(row);
-        if (!node) throw new FormulaError(ERR.ref);
-        return node.data ? node.data[`col_${col}`] : undefined;
+        const data = hsSheetData(row);     // also of a row that a filter hides
+        if (!data) throw new FormulaError(ERR.ref);
+        return data[`col_${col}`];
     }
 
     // value of a cell: number, text, "" (empty) — formulas evaluated (with cycle check)
@@ -388,7 +388,14 @@
         if (window.hsPivotMode) return raw;
         const field = String(params.colDef.field || "");
         const col = Number(field.replace("col_", ""));
-        const row = params.node ? params.node.rowIndex : null;
+        const group = params.node && params.node.data && params.node.data._group;
+        if (group) {     // a group line (sheet-view.js)
+            if (field === group.field) return `${hsSheetView.closed.has(group.key) ? "▸" : "▾"} ${raw} (${group.rows.length.toLocaleString("tr-TR")})`;
+            if (typeof raw !== "number") return raw;
+            const shown = group.codes[field] ? window.hsFormatCode(raw, group.codes[field]) : null;
+            return shown === null ? formatNumber(raw) : shown;
+        }
+        const row = params.node ? hsRowOfNode(params.node) : null;
         if (!col || row === null || row === undefined) return raw;
         const code = window.hsBlankNumberOf ? window.hsBlankNumberOf(row, field) : null;
         if (code === "text" || code === "date") return raw;
@@ -425,6 +432,19 @@
         }
         return null;
     };
+    // what a cell counts as in a subtotal or a number filter: { n }, { error }, or null (no number; 007 is a code)
+    window.hsSheetResult = function (row, field) {
+        const code = window.hsBlankNumberOf ? window.hsBlankNumberOf(row, field) : null;
+        if (code === "text" || code === "date") return null;
+        try {
+            const v = cellValue(row, Number(field.replace("col_", "")));
+            return typeof v === "number" && !/^\s*0\d+\s*$/.test(String(hsSheetData(row)[field])) ? { n: v } : null;
+        } catch (e) {
+            return { error: e instanceof FormulaError ? e.code : ERR.syntax };
+        }
+    };
+    window.hsSheetForget = () => { cache = new Map(); };     // other rows are on their way: nothing read before counts
+
     window.hsParseNumber = text => (String(text).trim() === "" ? null : parseNumberText(text));
 
     // typed in a dialog about this cell: 1,000 means what it means in the cell's column
@@ -436,6 +456,7 @@
     window.hsSheetRecalc = function () {
         cache = new Map();
         if (!window.hsPivotMode && typeof gridApi !== "undefined" && gridApi) {
+            hsViewTotals();
             gridApi.refreshCells({ force: true });
         }
     };

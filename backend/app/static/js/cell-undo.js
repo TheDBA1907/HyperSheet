@@ -21,6 +21,7 @@ function hsUndoList(table) {
 }
 
 // A step: { cells: [{ rowIndex, field, before, after }] } on the Workbench,
+// (rowIndex: the row of the sheet, also when a filter hides others)
 // { cells: [{ row, field, coords, before, after }] } in a workbook (coords say which cell it is).
 function hsUndoAdd(table, cells) {
     const list = hsUndoList(table);
@@ -69,12 +70,13 @@ function hsUndoGroup(work) {
 // can happen (its cellValueChanged event comes later, maybe with another sheet on screen).
 function hsUndoValueSetter(params) {
     const field = params.colDef.field;
+    if (params.data._group) return false;   // a group line (sheet-view.js)
     const before = params.data[field] ?? "";
     const after = params.newValue ?? "";
     if (before === after) return false;
     params.data[field] = after;
     if (params.node && params.node.rowIndex !== null) {
-        const cell = { rowIndex: params.node.rowIndex, field, before, after };
+        const cell = { rowIndex: hsRowOfNode(params.node), field, before, after };
         if (hsUndoState.group) hsUndoState.group.push(cell);
         else hsUndoAdd(hsUndoTable(), [cell]);
     }
@@ -87,12 +89,12 @@ function hsUndoValueSetter(params) {
 function* hsWriteSheet(cells, changed, from = 0, to = 1) {
     for (let i = 0; i < cells.length; i++) {
         const { rowIndex, field, value } = cells[i];
-        const node = gridApi.getDisplayedRowAtIndex(rowIndex);
-        if (node) {
-            const before = node.data[field] ?? "";
+        const data = hsSheetData(rowIndex);
+        if (data) {
+            const before = data[field] ?? "";
             const after = value ?? "";
             if (before !== after) {
-                node.data[field] = after;
+                data[field] = after;
                 changed.push({ rowIndex, field, before, after });
             }
         }
@@ -135,8 +137,9 @@ async function hsUndoRun(redo) {
         }
     }
     to.push(step);
+    const hidden = window.hsPivotMode ? 0 : step.cells.filter(cell => hsShownRow(cell.rowIndex) < 0).length;
     const one = step.cells.length === 1 && step.cells[0].coords;
-    hsShowMessage(`${word}: ${one ? Object.values(one).join(" / ") : `${step.cells.length} cell${step.cells.length > 1 ? "s" : ""}`}`, false);
+    hsShowMessage(`${word}: ${one ? Object.values(one).join(" / ") : `${step.cells.length} cell${step.cells.length > 1 ? "s" : ""}`}${hidden ? ` · ${hidden} of them in hidden rows` : ""}`, false);
 }
 
 async function hsUndoOnSheet(step, redo) {
@@ -144,7 +147,8 @@ async function hsUndoOnSheet(step, redo) {
     const cells = (redo ? step.cells : [...step.cells].reverse())
         .map(cell => ({ ...cell, value: redo ? cell.after : cell.before }));
     await hsRunSteps(hsWriteSheet(cells, []), cells.length, redo ? "Redoing…" : "Undoing…");
-    hsUndoShow(step.cells[0].rowIndex, step.cells[0].field);
+    const seen = step.cells.find(cell => hsShownRow(cell.rowIndex) >= 0);
+    if (seen) hsUndoShow(hsShownRow(seen.rowIndex), seen.field);
 }
 
 async function hsUndoInWorkbook(file, step, redo) {

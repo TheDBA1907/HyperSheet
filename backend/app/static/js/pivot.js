@@ -44,6 +44,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // /?file=Name opens that file (used by Market Data → Copy to sheet)
     hsSetupMarketLinks();
     hsSetupWorkbench();
+    hsSetupSheetView();
     hsSetupCalendar();
     hsSetupAddDimension();
     hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
@@ -722,7 +723,7 @@ function hsOpenCalendarFill() {
     const info = hsCalendar.info;
     document.querySelector("#calRange").textContent = info ? `${info.start.slice(0, 4)}–${info.end.slice(0, 4)}` : "";
     const anchor = hsCal.anchor;
-    const cell = anchor ? `${anchor.column.getColDef().headerName || ""}${anchor.rowIndex + 1}` : "A1";
+    const cell = anchor ? `${anchor.column.getColDef().headerName || ""}${hsRowOf(anchor.rowIndex) + 1}` : "A1";
     document.querySelector("#calTitle").textContent = `Calendar · fill from ${cell}`;
     hsRenderCalendar();
     document.querySelector("#calModal").hidden = false;
@@ -757,7 +758,10 @@ function hsCalendarFill(direction) {
     const anchor = hsCal.anchor;
     const row0 = anchor ? anchor.rowIndex : 0;
     const col0 = anchor ? Math.max(0, fields.indexOf(anchor.column.getColId())) : 0;
-    const targets = values.map((_, i) => direction === "right" ? [row0, col0 + i] : [row0 + i, col0]);
+    // a group line on screen is no place to write
+    const lines = [];
+    for (let line = row0; lines.length < values.length && gridApi.getDisplayedRowAtIndex(line); line++) if (hsRowOf(line) >= 0) lines.push(line);
+    const targets = values.map((_, i) => direction === "right" ? [lines[0] ?? -1, col0 + i] : [lines[i] ?? -1, col0]);
     if (targets.some(([r, c]) => c >= fields.length || !gridApi.getDisplayedRowAtIndex(r))) {
         hsShowMessage("Not enough room in the sheet for that many periods from this cell.", true);
         return;
@@ -2094,14 +2098,14 @@ function hsFocusedInfo() {
     const formula = isPivotValue && node.data ? hsCoordsFormula(hsCellCoords(node.data._r, field)) : null;
     const editable = window.hsPivotMode
         ? (isPivotValue && (formula !== null || (hsState.writable && !node.data._sub)))
-        : colDef.editable !== false;
+        : colDef.editable !== false && hsSheetEditable(node);
     return {
         formula,
         node,
         field,
         colId: focused.column.getColId(),
         rowIndex: focused.rowIndex,
-        address: `${hsColumnLetter(index)}${focused.rowIndex + 1}`,
+        address: hsRowOf(focused.rowIndex) < 0 ? "" : `${hsColumnLetter(index)}${hsRowOf(focused.rowIndex) + 1}`,
         value: node.data ? node.data[field] : "",
         isPivotValue,
         editable,
@@ -2486,10 +2490,11 @@ window.hsAlignClass = function (params) {
         return "";
     }
     const field = params.colDef.field || params.column.getColId();
-    const align = hsAlignmentOf(params.node.rowIndex, field);
+    const align = hsAlignmentOf(hsRowOfNode(params.node), field);
     return align ? `hs-align-${align}` : "";
 };
 
+// rowIndex: the row of the sheet; line: where it is on screen (they differ while a filter or a group is on)
 function hsSelectedCells() {
     const cells = [];
     const bounds = typeof getSelectionBounds === "function" ? getSelectionBounds() : null;
@@ -2497,7 +2502,7 @@ function hsSelectedCells() {
         for (let r = bounds.firstRow; r <= bounds.lastRow; r++) {
             for (let c = bounds.firstColumn; c <= bounds.lastColumn; c++) {
                 const col = bounds.displayedColumns[c];
-                cells.push({ rowIndex: r, field: col.getColDef().field || col.getColId() });
+                hsRowsUnder(r).forEach(rowIndex => cells.push({ rowIndex, line: r, field: col.getColDef().field || col.getColId() }));
             }
         }
         if (cells.length) {
@@ -2506,7 +2511,7 @@ function hsSelectedCells() {
     }
     const focused = gridApi.getFocusedCell();
     if (focused && focused.column) {
-        cells.push({ rowIndex: focused.rowIndex, field: focused.column.getColDef().field || focused.column.getColId() });
+        hsRowsUnder(focused.rowIndex).forEach(rowIndex => cells.push({ rowIndex, line: focused.rowIndex, field: focused.column.getColDef().field || focused.column.getColId() }));
     }
     return cells;
 }
@@ -2514,7 +2519,7 @@ function hsSelectedCells() {
 function hsUpdateAlignButtons() {
     const focused = gridApi && gridApi.getFocusedCell();
     const align = focused && focused.column
-        ? hsAlignmentOf(focused.rowIndex, focused.column.getColDef().field || focused.column.getColId())
+        ? hsAlignmentOf(hsRowOf(focused.rowIndex), focused.column.getColDef().field || focused.column.getColId())
         : null;
     document.querySelectorAll(".align-button").forEach(btn => {
         btn.setAttribute("aria-pressed", String(btn.dataset.align === align));
@@ -3150,7 +3155,7 @@ function hsCaptureBench() {
     if (window.hsView !== "workbench" || window.hsPivotMode || !gridApi) return;
     gridApi.stopEditing(); // what is being typed is part of the sheet too
     const rows = [];
-    gridApi.forEachNode(node => rows.push({ ...node.data }));
+    hsEachSheetRow(row => rows.push({ ...row }));     // the hidden ones too
     hsBench.rows = rows;
 }
 
@@ -3173,6 +3178,7 @@ function hsStoreSheet() {
     const sheet = hsBench.sheets[hsBench.active];
     sheet.rows = hsBench.rows;
     Object.entries(hsBenchFormatMaps()).forEach(([key, map]) => { sheet[key] = { ...map }; });
+    sheet.view = hsViewSpec();     // its filter and group
     return sheet;
 }
 
@@ -3185,6 +3191,7 @@ function hsLoadSheet(index) {
         Object.keys(map).forEach(k => delete map[k]);
         Object.assign(map, sheet[key] || {});
     });
+    hsSheetView = { ...hsEmptyView(), ...(sheet.view || {}) };
     EMPTY_COLUMN_COUNT = Math.max(DEFAULT_COLUMN_COUNT, sheet.columns || 0);
 }
 
@@ -3283,6 +3290,7 @@ function hsSetView(view) {
     window.hsView = view;
     document.querySelectorAll(".main-menu a[data-view]").forEach(a => a.classList.toggle("active", a.dataset.view === view));
     document.querySelector("#benchBar").hidden = view !== "workbench";
+    hsCloseFilter();
     hsRenderSheetTabs();
     const hash = view === "workbench" ? "#workbench" : "";
     if (window.location.hash !== hash) {
@@ -3307,7 +3315,7 @@ function hsShowBlankGrid(rows, hint) {
     hsRenderDatePanelEmpty(HS_DATE_HINT_NONE);
     document.querySelector("#dimensionList").innerHTML = `<p class="hint">${hint}</p>`;
     gridApi.setGridOption("columnDefs", createGridColumns(createEmptyColumns()));
-    gridApi.setGridOption("rowData", rows || createEmptyRows(EMPTY_ROW_COUNT));
+    hsViewShow(rows || createEmptyRows(EMPTY_ROW_COUNT));
     if (rows) { // the new columns start at 64 px again; wait until the cells are drawn
         setTimeout(() => {
             if (window.hsPivotMode || hsBench.rows !== rows) return; // another table came meanwhile
@@ -3389,6 +3397,12 @@ async function hsBenchToModel() {
         hsShowMessage("The Workbench is empty: type or paste a table first.", true);
         return;
     }
+    const hidden = hsViewLive() ? hsSheetView.hidden.size : 0, all = hsSheetView.last - hsSheetView.head;
+    if (hidden && !(await hsDialog({
+        title: "The model gets all rows",
+        text: `The filter shows ${(all - hidden).toLocaleString("tr-TR")} of ${all.toLocaleString("tr-TR")} rows. The model is made from all of them, the hidden rows too.`,
+        okText: "Make a Model",
+    }))) return;
     const button = document.querySelector("#benchToModel");
     button.disabled = true;
     hsShowMessage("", false);
@@ -3887,6 +3901,11 @@ function hsBlankInsert(kind, count) {
     if (kind === "row") {
         const b = getSelectionBounds();
         const at = b ? b.firstRow : focused.rowIndex;
+        if (hsViewLive()) {
+            const refused = hsViewInsertRows(at, count);
+            hsShowMessage(refused || `Inserted ${count} row${count > 1 ? "s" : ""}`, Boolean(refused));
+            return;
+        }
         const rows = typeof createEmptyRows === "function" ? createEmptyRows(count) : Array.from({ length: count }, () => ({}));
         gridApi.applyTransaction({ add: rows, addIndex: at });
         if (window.hsShiftBlankFormats) window.hsShiftBlankFormats("row", at, count, false);
@@ -3897,15 +3916,16 @@ function hsBlankInsert(kind, count) {
     const cols = hsDataColumns().map(c => c.getColId());
     const b = getSelectionBounds();
     const start = b ? b.firstColumn : cols.indexOf(focused.column.getColId());
-    gridApi.forEachNode(node => {
+    hsEachSheetRow(row => {
         for (let i = cols.length - 1; i >= start + count; i--) {
-            node.data[cols[i]] = node.data[cols[i - count]];
+            row[cols[i]] = row[cols[i - count]];
         }
         for (let i = start; i < start + count && i < cols.length; i++) {
-            node.data[cols[i]] = "";
+            row[cols[i]] = "";
         }
     });
     if (window.hsShiftBlankFormats) window.hsShiftBlankFormats("column", start, count, false, cols);
+    hsViewMoveColumns(field => cols[cols.indexOf(field) + (cols.indexOf(field) < start ? 0 : count)] || null);
     gridApi.refreshCells({ force: true });
     hsShowMessage(`Inserted ${count} column${count > 1 ? "s" : ""}`, false);
 }
@@ -3916,6 +3936,12 @@ function hsBlankDelete(kind, count) {
     if (kind === "row") {
         const b = getSelectionBounds();
         const from = b ? b.firstRow : focused.rowIndex;
+        if (hsViewLive()) {
+            const note = hsHiddenNote(from, from + count - 1).replace("changed", "deleted");
+            const gone = hsViewDeleteRows(from, from + count - 1);
+            hsShowMessage(gone ? `Deleted ${gone} row${gone > 1 ? "s" : ""}${note}` : "Nothing deleted: a group line is not a row of the sheet. Open the group and select its rows.", !gone);
+            return;
+        }
         const doomed = [];
         for (let r = from; r < from + count; r++) {
             const node = gridApi.getDisplayedRowAtIndex(r);
@@ -3932,12 +3958,16 @@ function hsBlankDelete(kind, count) {
     const cols = hsDataColumns().map(c => c.getColId());
     const b = getSelectionBounds();
     const start = b ? b.firstColumn : cols.indexOf(focused.column.getColId());
-    gridApi.forEachNode(node => {
+    hsEachSheetRow(row => {
         for (let i = start; i < cols.length; i++) {
-            node.data[cols[i]] = i + count < cols.length ? node.data[cols[i + count]] : "";
+            row[cols[i]] = i + count < cols.length ? row[cols[i + count]] : "";
         }
     });
     if (window.hsShiftBlankFormats) window.hsShiftBlankFormats("column", start, count, true, cols);
+    hsViewMoveColumns(field => {
+        const i = cols.indexOf(field);
+        return i < start ? field : i < start + count ? null : cols[i - count];
+    });
     gridApi.refreshCells({ force: true });
     hsShowMessage(`Deleted ${count} column${count > 1 ? "s" : ""}`, false);
 }

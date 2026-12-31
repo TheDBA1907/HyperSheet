@@ -36,7 +36,7 @@ const hsRunSteps = work => { while (!work.next().done); };   // test_busy_paste.
 def run(body, fake=FAKE):
     if not NODE:
         pytest.skip("node yok")
-    code = fake + (JS / "cell-undo.js").read_text(encoding="utf-8") + \
+    code = (JS / "sheet-view.js").read_text(encoding="utf-8") + fake + (JS / "cell-undo.js").read_text(encoding="utf-8") + \
         "(async () => {" + body + "})().then(() => console.log(JSON.stringify(out)));"
     done = subprocess.run([NODE, "-e", code], capture_output=True, text=True, timeout=30, check=True)
     return json.loads(done.stdout)

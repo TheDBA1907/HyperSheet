@@ -194,7 +194,8 @@ function createRowNumberColumn() {
                 return "";
             }
 
-            return params.node.rowIndex + 1;
+            const row = hsRowOfNode(params.node);   // the row of the sheet, also while a filter hides others
+            return row < 0 ? "" : row + 1;
         },
 
         width: 36,
@@ -243,17 +244,19 @@ function createEmptyColumns() {
             minWidth: 20,
             maxWidth: 400,
 
-            editable: true,
+            editable: hsSheetEditable,
             sortable: false,
             filter: false,
             resizable: true,
+            headerComponentParams: { innerHeaderComponent: HsSheetHeader },   // the arrow: filter and group (sheet-view.js)
 
             // =B3/B2 shows its result; the cell keeps the formula (sheet-formula.js)
             valueFormatter: params => (window.hsSheetFormat ? window.hsSheetFormat(params) : params.value),
             valueSetter: params => hsUndoValueSetter(params),   // remembers the change for Ctrl+Z (cell-undo.js)
             // the typing box grows with the text; long text spills over empty cells (cell-editor.js)
             cellEditor: window.HsGrowEditor || undefined,
-            cellClass: params => [getCellSelectionClass(params), window.hsSpillClass ? window.hsSpillClass(params) : ""].join(" "),
+            cellClass: params => [getCellSelectionClass(params), window.hsSpillClass ? window.hsSpillClass(params) : "",
+                hsGroupClass(params)].join(" "),
 
             suppressMovable: false
         });
@@ -1023,7 +1026,7 @@ function buildSelectedCellsClipboardText() {
             clipboardColumns.push(
                 normalizeClipboardValue(value)
             );
-            const mark = window.hsPivotMode ? null : window.hsSheetMark(rowIndex, column.getColId(), value);
+            const mark = window.hsPivotMode ? null : window.hsSheetMark(hsRowOf(rowIndex), column.getColId(), value);
             if (mark) {
                 marks[`${copiedRows.length},${copiedColumns.length}`] = mark;
             }
@@ -1066,7 +1069,7 @@ function buildFocusedCellClipboardText() {
             colKey: focusedCell.column
         });
 
-    const mark = window.hsPivotMode ? null : window.hsSheetMark(focusedCell.rowIndex, focusedCell.column.getColId(), value);
+    const mark = window.hsPivotMode ? null : window.hsSheetMark(hsRowOf(focusedCell.rowIndex), focusedCell.column.getColId(), value);
     return rememberCopied(normalizeClipboardValue(value), [[value]], mark ? { "0,0": mark } : {});
 }
 
@@ -1224,13 +1227,15 @@ function pasteClipboardText(text, html = "") {
     const fill = getPasteFillBounds(clipboardRows.join("\n"));
     if (fill) {
         const cells = [];
-        for (let row = fill.firstRow; row <= fill.lastRow; row++) {
+        for (let line = fill.firstRow; line <= fill.lastRow; line++) {
+            const row = hsRowOf(line);
+            if (row < 0) continue;     // a group line
             for (let column = fill.firstColumn; column <= fill.lastColumn; column++) {
                 cells.push({ rowIndex: row, field: displayedColumns[column].getColId(), value: clipboardRows[0], from: "0,0" });
             }
         }
         return hsPasteSettled(clipboardRows, html, text, cells,
-            () => hsRunSteps(hsPasteSteps(cells), cells.length, "Pasting…"));
+            () => hsRunSteps(hsPasteSteps(cells, null, hsHiddenNote(fill.firstRow, fill.lastRow)), cells.length, "Pasting…"));
     }
 
     // More rows than the sheet has: the sheet grows. More columns: refuse, never drop them silently.
@@ -1242,9 +1247,14 @@ function pasteClipboardText(text, html = "") {
         }
         return false;
     }
+    const rows = hsPasteRows(startCell.rowIndex, clipboardRows.length);   // the rows on screen, never a hidden one
+    if (typeof rows === "string") {
+        hsShowMessage(rows, true);
+        return false;
+    }
     const cells = [];
     clipboardRows.forEach((clipboardRow, rowOffset) => clipboardRow.split("\t").forEach((value, columnOffset) => cells.push({
-        rowIndex: startCell.rowIndex + rowOffset,
+        rowIndex: rows[rowOffset],
         field: displayedColumns[startColumnIndex + columnOffset].getColId(),
         value,
         from: `${rowOffset},${columnOffset}`,
@@ -1253,7 +1263,7 @@ function pasteClipboardText(text, html = "") {
     return hsPasteSettled(clipboardRows, html, text, cells, () => hsRunSteps(hsPasteSteps(cells, {
         fields: displayedColumns.slice(startColumnIndex, startColumnIndex + pastedColumns).map(column => column.getColId()),
         firstRow: startCell.rowIndex,
-        lastRow: startCell.rowIndex + clipboardRows.length - 1,
+        lastRow: rows[rows.length - 1],
     }), cells.length, "Pasting…"));
 }
 
@@ -1308,15 +1318,16 @@ function hsPasteSettled(lines, html, text, cells, write) {
 }
 
 // The paste in steps (busy.js). block: a table pasted from one cell; the sheet and its columns grow
-// to hold it and it becomes the selection. Without block: one value into the selected cells.
-function* hsPasteSteps(cells, block) {
+// to hold it and it becomes the selection (firstRow: its line on screen, lastRow: its last row of the sheet).
+// Without block: one value into the selected cells. note: what to say about the hidden rows.
+function* hsPasteSteps(cells, block, note = "") {
     const table = hsUndoTable();
     const changed = [];
     try {
         if (block) {
-            const missing = block.lastRow + 1 - gridApi.getDisplayedRowCount();
+            const missing = block.lastRow + 1 - hsSheetRowCount();
             for (let added = 0; added < missing; added += 1000) {
-                gridApi.applyTransaction({ add: createEmptyRows(Math.min(missing - added, 1000)) });
+                hsGrowSheet(Math.min(missing - added, 1000));
                 yield 0.4 * added / missing;
             }
         }
@@ -1325,12 +1336,15 @@ function* hsPasteSteps(cells, block) {
         if (changed.length) hsUndoAdd(table, changed);
     }
     if (block) {
-        yield* hsFitSteps(block.fields, block.firstRow, block.lastRow, 0.6, 1);
+        const lastLine = hsShownRow(block.lastRow);
+        note = hsHiddenNote(block.firstRow, lastLine);
+        yield* hsFitSteps(block.fields, block.firstRow, lastLine, 0.6, 1);
         selectionStartCell = { rowIndex: block.firstRow, columnId: block.fields[0] };
-        selectionEndCell = { rowIndex: block.lastRow, columnId: block.fields[block.fields.length - 1] };
+        selectionEndCell = { rowIndex: lastLine, columnId: block.fields[block.fields.length - 1] };
         gridApi.setFocusedCell(block.firstRow, block.fields[0]);
     }
     gridApi.refreshCells({ force: true });
+    if (note) hsShowMessage(`Pasted into the rows you see${note}`, false);
 }
 
 // Columns grow until the text and numbers in these rows can be read, up to their maxWidth. They
@@ -1438,6 +1452,8 @@ function clearSelectedCells() {
     gridApi.refreshCells({
         force: true
     });
+    const note = hsHiddenNote(bounds.firstRow, bounds.lastRow);
+    if (note) hsShowMessage(`Cleared the rows you see${note}`, false);
 }
 
 function clearFocusedCell() {
