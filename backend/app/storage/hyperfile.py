@@ -994,6 +994,102 @@ class HyperFile:
             return self.members(name)
         return [label for _, label in lv[2]]
 
+    def _filter_ids(self, filters: Mapping[str, Sequence[str]]) -> dict[int, set[int]]:
+        """Filters -> member ids of real dimensions (a level filter keeps its dates)."""
+        filter_ids: dict[int, set[int]] = {}
+        for fname, wanted in filters.items():
+            lv = self._level(fname)
+            if lv is None:
+                d = self._dim_id(fname)
+                ids = {self._member_id(d, n) for n in wanted}
+            else:
+                d, _, ordered, mapping = lv
+                keys = {k for k, label in ordered if label in wanted}
+                ids = {mid for mid, k in mapping.items() if k in keys}
+            filter_ids[d] = filter_ids[d] & ids if d in filter_ids else ids
+        return filter_ids
+
+    def cell_rows(self, filters: Mapping[str, Sequence[str]], limit: int = 1000) -> dict:
+        """The rows one number of the table is made of. filters: the table's own, narrowed to the cell.
+
+        A formula has no rows of its own: those of the measures it uses are given, and for PY( ), YTD( ) ...
+        those of the other period, found the same way as in pivot().
+
+        {"columns": dimension names, "rows": [[member, ..., value]] (at most limit), "count", "total": of all
+         rows, "rule": "sum" | "average" | "none" | "mixed" (measures with different rules),
+         "average": by the number of source rows, "weighted": some rows stand for several source rows,
+         "formulas": {name: text} of the formulas in the cell}
+        """
+        filter_ids = self._filter_ids(filters)
+        tokens = self._formula_rows()
+        used: dict[int, set[str]] = {}
+
+        def leaves(mid: int) -> set[int]:
+            """The members whose rows of this period are used; the other periods go to `used`."""
+            if mid not in tokens:
+                return {mid}
+            found = set()
+            for i, (kind, value) in enumerate(tokens[mid]):
+                if kind != "ref":
+                    continue
+                fn = tokens[mid][i - 2][1] if i > 1 and tokens[mid][i - 2][0] == "fn" else None
+                if fn:
+                    used.setdefault(value, set()).add(fn)
+                if fn in (None, "YOY", "MOM"):
+                    found |= leaves(value)
+            return found
+
+        def picked(ids: dict[int, set[int]]) -> tuple[list[str], list[int]]:
+            return ([f"c.d_{d} IN ({', '.join('?' * len(m))})" if m else "FALSE" for d, m in ids.items()],
+                    [m for members in ids.values() for m in members])
+
+        plain = {d: set().union(*(leaves(m) for m in mids)) for d, mids in filter_ids.items()}
+        where, params = picked(plain)
+        chosen = f"({' AND '.join(where) or 'TRUE'})"
+
+        relevant = [d for d, mids in filter_ids.items() if mids & set(tokens)]
+        dates = {self._dim_id(d) for d in self.date_dimensions()}
+        if used and self._measure_dim_id() in relevant and not dates & set(filter_ids):
+            other = self._comparison(used, {d: i for i, d in enumerate(relevant)}, filter_ids,
+                                     lambda p: filter_ids[relevant[p]])
+            if other["join"]:
+                rest = {d: m for d, m in plain.items() if d not in other["dims"] and d != self._measure_dim_id()}
+                more, more_params = picked(rest)
+                chosen += (f" OR c.rowid IN (SELECT c.rowid FROM hs_cells c {other['join']}"
+                           f" WHERE {' AND '.join([other['where']] + more)})")
+                params += [*other["join_params"], *more_params]
+
+        dims = self._con.execute("SELECT id, name FROM hs_dimensions ORDER BY sort_order").fetchall()
+        n = "coalesce(c.n, 1)" if self._has_row_counts() else "1"
+        source = f"FROM hs_cells c WHERE c.value IS NOT NULL AND ({chosen})"
+        count, total, weighted, weights = self._con.execute(
+            f"SELECT count(*), sum(c.value), sum(c.value * {n}), sum({n}) {source}", params).fetchone()
+        rows = self._con.execute(
+            f"SELECT {''.join(f'm{d}.name, ' for d, _ in dims)}c.value FROM (SELECT * {source}) c "
+            + " ".join(f"JOIN hs_members m{d} ON m{d}.id = c.d_{d}" for d, _ in dims)
+            + f" ORDER BY {', '.join(f'm{d}.sort_order' for d, _ in dims) or '1'} LIMIT {int(limit)}", params).fetchall()
+
+        total_dim, how = self._totals()
+        rule = "sum"
+        if how:
+            measures = {r[0] for r in self._con.execute(f"SELECT DISTINCT c.d_{total_dim} {source}", params).fetchall()}
+            rules = {how.get(m, "sum") for m in measures}
+            if rules - {"sum"}:
+                rule = rules.pop() if len(measures) == 1 else "mixed"
+        texts = self.formulas()
+        names = {d: name for d, name in dims}
+        return {
+            "columns": [name for _, name in dims],
+            "rows": [list(r) for r in rows],
+            "count": count,
+            "total": total,
+            "rule": rule,
+            "average": weighted / weights if count else None,
+            "weighted": bool(count) and weights != count,
+            "formulas": {self._member_name(m): texts[names[d]][self._member_name(m)]
+                         for d in relevant for m in sorted(filter_ids[d] & set(tokens))},
+        }
+
     def pivot(
         self,
         rows: Sequence[str],
@@ -1033,18 +1129,7 @@ class HyperFile:
         col_items = [item(c) for c in columns]
         axis_items = row_items + col_items
 
-        # Filters -> member ids of real dimensions (a level filter keeps its dates)
-        filter_ids: dict[int, set[int]] = {}
-        for fname, wanted in filters.items():
-            lv = self._level(fname)
-            if lv is None:
-                d = self._dim_id(fname)
-                ids = {self._member_id(d, n) for n in wanted}
-            else:
-                d, _, ordered, mapping = lv
-                keys = {k for k, label in ordered if label in wanted}
-                ids = {mid for mid, k in mapping.items() if k in keys}
-            filter_ids[d] = filter_ids[d] & ids if d in filter_ids else ids
+        filter_ids = self._filter_ids(filters)
 
         formulas = {mid: fx.parse(t) for mid, t in self._formula_rows().items()}
         formula_dims: dict[int, set[int]] = {}

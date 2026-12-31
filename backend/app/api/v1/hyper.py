@@ -12,6 +12,7 @@ Uc noktalar (/api/v1/hyper):
   GET  /files                   .hyper dosyalarini listele
   GET  /files/{name}/model      Boyutlar ve elemanlar
   POST /files/{name}/pivot      Pivot sorgusu
+  POST /files/{name}/rows       Tablodaki bir sayiyi olusturan satirlar
   POST /files/{name}/cells      Hucrelere deger yaz (veri girisi)
   POST /files/{name}/formulas   Formul ekle / guncelle (Kâr = Gelir - Gider)
   DELETE /files/{name}/formulas Formulu sil
@@ -571,6 +572,22 @@ def file_pivot(name: str, req: PivotRequest):
         _check_pivot_size(f, req)
         return f.pivot(rows=req.rows, columns=req.columns, filters={k: v for k, v in req.filters.items() if v},
                        max_cells=MAX_PIVOT_CELLS)
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+    finally:
+        f.close()
+
+
+class RowsRequest(BaseModel):
+    filters: dict[str, list[str]] = {}
+
+
+@router.post("/files/{name}/rows")
+def file_cell_rows(name: str, req: RowsRequest):
+    """Tablodaki bir sayinin satirlari; filters: tablonun filtreleri + hucrenin satiri ve sutunu."""
+    f = _open(name)
+    try:
+        return f.cell_rows({k: v for k, v in req.filters.items() if v})
     except HyperFileError as error:
         raise HTTPException(400, str(error))
     finally:

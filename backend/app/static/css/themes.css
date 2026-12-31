@@ -406,7 +406,8 @@ th {
 .import-table td {
     border-bottom: 1px solid var(--hs-line);
 }
-.import-table th {
+.import-table th,
+.cell-rows tfoot td {
     background: var(--hs-surface-2);
 }
 .import-table .col-samples {

@@ -105,7 +105,7 @@
         ['#hsDialogInput', "Write here"],
         ['#hsDialogOk', "Accept and go on"],
         ['#xrayClose, #calClose', "Close this window"],
-        ['#formulaCancel, #importCancel, #dimCancel, #condCancel, #sqlCancel, #untangleCancel, #hsDialogCancel', "Close without changing anything"],
+        ['#formulaCancel, #importCancel, #dimCancel, #condCancel, #sqlCancel, #untangleCancel, #hsDialogCancel, #cellRowsClose', "Close without changing anything"],
     ];
 
     let shown = null;      // { el, title }: the title is set aside, so the browser does not draw its own box

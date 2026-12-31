@@ -531,6 +531,23 @@
     </div>
 </div>
 
+<div id="cellRows" class="modal-backdrop" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="cellRowsTitle">
+        <h2 id="cellRowsTitle"></h2>
+        <p id="cellRowsNote" class="modal-file"></p>
+        <div class="modal-table-wrap" tabindex="-1">
+            <table class="import-table cell-rows">
+                <thead></thead>
+                <tbody></tbody>
+                <tfoot></tfoot>
+            </table>
+        </div>
+        <div class="modal-actions">
+            <button id="cellRowsClose" class="btn" type="button">Close</button>
+        </div>
+    </div>
+</div>
+
 <div id="hsDialog" class="modal-backdrop" hidden>
     <div class="modal dialog-small" role="dialog" aria-modal="true" aria-labelledby="hsDialogTitle">
         <h2 id="hsDialogTitle"></h2>
@@ -553,6 +570,7 @@
 <script src="{{ asset('js/sheet-formula.js') }}"></script>
 <script src="{{ asset('js/cell-undo.js') }}"></script>
 <script src="{{ asset('js/pivot.js') }}"></script>
+<script src="{{ asset('js/cell-rows.js') }}"></script>
 <script src="{{ asset('js/cell-fill.js') }}"></script>
 <script src="{{ asset('js/cell-style.js') }}"></script>
 <script src="{{ asset('js/untangle.js') }}"></script>

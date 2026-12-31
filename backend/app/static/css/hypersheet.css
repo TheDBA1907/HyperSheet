@@ -761,6 +761,27 @@ th {
     margin-top: 12px;
 }
 
+/* Double-click a number: the rows it is made of */
+
+.cell-rows {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+}
+
+.import-table.cell-rows .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.cell-rows tfoot td {
+    position: sticky;
+    bottom: 0;
+    background: #1d2630;
+    font-weight: 600;
+}
+
 /* Excel X-ray */
 
 .modal-actions .xray-button {

@@ -130,7 +130,7 @@ function hsEscape(value) {
 
 function hsIsWrite(url, options) {
     const method = (options && options.method) || "GET";
-    return method !== "GET" && !url.includes("/pivot") && !url.includes("/import/preview")
+    return method !== "GET" && !url.includes("/pivot") && !url.endsWith("/rows") && !url.includes("/import/preview")
         && !url.includes("/import/xray") && !url.includes("/import/sql") && !url.includes("/import/workbench") && !url.includes("/untangle");
 }
 
@@ -1256,9 +1256,9 @@ async function hsRunPivot() {
         const ms = Math.round(performance.now() - started);
         const summed = hsSummedDimensions();
         const summedText = summed.length
-            ? ` · added together: ${summed.join(", ")} — read-only. To edit, put them on Rows/Columns or pick one item in Filters.`
+            ? ` · added together: ${summed.join(", ")} — read-only. To edit, put them on Rows/Columns or pick one item in Filters. Double-click a number to see its rows.`
             : hsUsesDateLevel()
-            ? " · grouped by a date level — read-only for now. To edit, take the date level off Rows / Columns."
+            ? " · grouped by a date level — read-only for now. To edit, take the date level off Rows / Columns. Double-click a number to see its rows."
             : " · click a cell to edit";
         hsShowMessage(`${result.values.length} rows · ${ms} ms${hsCompareNote()}${summedText}`, false);
     } catch (error) {
@@ -1418,6 +1418,7 @@ function hsValueColumn(colDef) {
                 : hsParamsFormula(params) ? "hs-formula" : (hsState.writable ? "hs-editable" : "hs-aggregate"),
         ].join(" "),
         minWidth: 64, // never narrower than an Excel column
+        onCellDoubleClicked: hsShowCellRows, // cell-rows.js; a cell that can be typed in opens for typing instead
         ...colDef,
     };
 }
