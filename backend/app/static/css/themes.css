@@ -517,7 +517,8 @@ th {
 .formula-editor label {
     color: var(--hs-muted);
 }
-.formula-editor input {
+.formula-editor input,
+.formula-editor select {
     background: var(--hs-surface);
     color: var(--hs-ink);
     border: 1px solid var(--hs-line-strong);

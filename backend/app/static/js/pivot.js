@@ -865,6 +865,7 @@ function hsRenderMeasureList() {
             </div>
         </div>
         <button id="addFormulaButton" class="btn add-formula" type="button">+ Formula</button>` +
+        hsCompareHtml(measureDim) +
         (hsPlacement(measureDim)
             ? ""
             : '<p class="hint warn">"' + hsEscape(measureDim) +
@@ -886,6 +887,8 @@ function hsRenderMeasureList() {
             });
         });
     });
+
+    hsSetupCompare(list, measureDim);
 
     const editor = list.querySelector("#formulaEditor");
     const nameInput = list.querySelector("#formulaName");
@@ -937,6 +940,103 @@ function hsRenderMeasureList() {
     }));
 }
 
+// + Compare: last year, last month, year to date for one measure (Yuri, 31 Dec). Each choice is a
+// formula measure (PY, YOY, PM, MOM, YTD in app/storage/formula.py); the period comes from the
+// workbook's own year and month columns, not from the Calendar.
+const HS_COMPARE = [
+    { fn: "PY", button: "Last year", name: "last year", needs: ["year"], help: "The same months of the year before" },
+    { fn: "YOY", button: "YoY %", name: "YoY %", needs: ["year"], format: "pct1", help: "Change from the same months of the year before" },
+    { fn: "PM", button: "Last month", name: "last month", needs: ["month"], help: "The month before; for Ocak, Aralık of the year before" },
+    { fn: "MOM", button: "MoM %", name: "MoM %", needs: ["month"], format: "pct1", help: "Change from the month before" },
+    { fn: "YTD", button: "Year to date", name: "YTD", needs: ["month"], help: "From the first month of the year up to this month" },
+];
+const HS_COMPARE_CALL = /\b(PY|YOY|PM|MOM|YTD)\(/;
+let hsCompareMeasure = null; // the measure chosen last in + Compare
+
+// Measures that can be compared: not a comparison, nor a formula made from one
+function hsComparable(measureDim) {
+    const isCompared = (m, seen = []) => {
+        const text = hsFormulaText(measureDim, m);
+        if (text === null || seen.includes(m)) return false;
+        return HS_COMPARE_CALL.test(text)
+            || hsMembers(measureDim).some(o => o !== m && hsFormulaText(measureDim, o) !== null
+                && text.includes(o) && isCompared(o, [...seen, m]));
+    };
+    return hsMembers(measureDim).filter(m => !isCompared(m));
+}
+
+function hsCompareHtml(measureDim) {
+    const time = hsState.model.comparison || {};
+    const names = hsComparable(measureDim);
+    const hint = time.year && time.month ? `Reads ${time.year} and ${time.month}.`
+        : time.year ? `Reads ${time.year}. Last month and Year to date need a month column (Ocak, Şubat …).`
+        : time.month ? `Reads ${time.month}. Last year needs a year column (2025, 2026 …).`
+        : "This workbook has no year column (2025, 2026 …) or month column (Ocak, Şubat …) to compare by.";
+    return `<div id="compareEditor" class="formula-editor" hidden>
+            <label>Measure <select id="compareMeasure">${names.map(m =>
+                `<option ${m === hsCompareMeasure ? "selected" : ""}>${hsEscape(m)}</option>`).join("")}</select></label>
+            <div class="compare-buttons">${HS_COMPARE.map(c =>
+                `<button class="btn" type="button" data-compare="${c.fn}" title="${c.help}">${c.button}</button>`).join("")}</div>
+            <p class="hint">${hsEscape(hint)}</p>
+            <p id="compareError" class="import-error"></p>
+            <div class="modal-actions"><button id="compareClose" class="btn" type="button">Close</button></div>
+        </div>
+        <button id="addCompareButton" class="btn add-formula" type="button">+ Compare</button>`;
+}
+
+function hsSetupCompare(list, measureDim) {
+    const editor = list.querySelector("#compareEditor");
+    const opener = list.querySelector("#addCompareButton");
+    const select = list.querySelector("#compareMeasure");
+    const time = hsState.model.comparison || {};
+    const buttons = [...list.querySelectorAll("[data-compare]")];
+    const kindOf = button => HS_COMPARE.find(c => c.fn === button.dataset.compare);
+    const show = () => buttons.forEach(button => {
+        const name = `${select.value} ${kindOf(button).name}`.toLowerCase();
+        const there = hsMembers(measureDim).some(m => m.toLowerCase() === name);
+        button.disabled = there || !select.value || !kindOf(button).needs.every(n => time[n]);
+        button.textContent = (there ? "✓ " : "") + kindOf(button).button;
+    });
+    const toggle = open => { editor.hidden = !open; opener.hidden = open; };
+    show();
+    select.addEventListener("change", show);
+    opener.addEventListener("click", () => toggle(true));
+    list.querySelector("#compareClose").addEventListener("click", () => toggle(false));
+    buttons.forEach(button => button.addEventListener("click", async () => {
+        const measure = select.value, kind = kindOf(button);
+        hsCompareMeasure = measure;
+        buttons.forEach(b => { b.disabled = true; }); // one press, one measure
+        try {
+            await hsSaveFormula(measureDim, `${measure} ${kind.name}`, `${kind.fn}([${measure}])`, null, kind.format);
+        } catch (error) {
+            show();
+            list.querySelector("#compareError").textContent = error.message;
+        }
+    }));
+}
+
+// Why a comparison on the table is empty: it needs one year (and, for the month before, one month)
+function hsCompareNote() {
+    const time = hsState.model.comparison || {}, measureDim = hsState.model.measure_dimension, l = hsState.layout;
+    if (!measureDim) return "";
+    const picked = l.filters[measureDim];
+    const shown = hsMembers(measureDim).filter(m => !picked || picked.includes(m))
+        .map(m => HS_COMPARE_CALL.exec(hsFormulaText(measureDim, m) || "")).filter(Boolean).map(found => found[1]);
+    if (!shown.length) return "";
+    const dates = (hsState.model.date_dimensions || []).map(d => d.name)
+        .find(d => [...l.rows, ...l.columns, ...Object.keys(l.filters)].some(n => n === d || n.startsWith(`${d} › `)));
+    if (dates) return ` · comparisons are empty while ${dates} is on the table: they read ${[time.year, time.month].filter(Boolean).join(" and ")}`;
+    const missing = [];
+    const need = dim => {
+        const one = (l.filters[dim] || hsMembers(dim)).length === 1;
+        if (dim && !l.rows.includes(dim) && !l.columns.includes(dim) && !one) missing.push(dim);
+    };
+    if (time.year) need(time.year);
+    if (time.month && shown.some(fn => fn === "PM" || fn === "MOM")) need(time.month);
+    return missing.length
+        ? ` · to see ${missing[0] === time.year ? "the comparisons" : "last month / MoM %"}, put ${missing.join(" and ")} on Rows or Columns, or pick one in Filters` : "";
+}
+
 async function hsReloadModel(formulaChanged = false) {
     // Reload dimensions/formulas but keep the user's layout
     const model = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/model`);
@@ -955,7 +1055,7 @@ async function hsReloadModel(formulaChanged = false) {
     await hsRunPivot();
 }
 
-async function hsSaveFormula(dim, name, expression, previousName) {
+async function hsSaveFormula(dim, name, expression, previousName, numberFormat = null) {
     if (previousName && previousName.toLowerCase() !== name.toLowerCase()) {
         throw new Error("Renaming a formula is not supported yet; delete it and create a new one.");
     }
@@ -963,7 +1063,7 @@ async function hsSaveFormula(dim, name, expression, previousName) {
     await hsFetchJson(`${HS_API}/files/${encodeURIComponent(hsState.file)}/formulas`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dimension: dim, name, expression }),
+        body: JSON.stringify({ dimension: dim, name, expression, number_format: numberFormat }),
     });
     // A new formula should be visible even if the measure list is filtered. Not when the measures are
     // only in Filters: there the formula would be added to the picked measure, the table would
@@ -976,7 +1076,7 @@ async function hsSaveFormula(dim, name, expression, previousName) {
     }
     await hsReloadModel(true);
     const next = !isNew ? "" : shown ? hsColumnsWaitText() : filtered ? " · pick it in Filters to see it" : "";
-    hsShowMessage(`Formula saved: ${name} = ${hsFormulaText(dim, name) ?? expression}${next}`, false);
+    hsShowMessage(`Formula saved: ${name} = ${hsFormulaText(dim, name) ?? expression}${next}${hsCompareNote()}`, false);
 }
 
 function hsColumnsWaitText() {
@@ -1160,7 +1260,7 @@ async function hsRunPivot() {
             : hsUsesDateLevel()
             ? " · grouped by a date level — read-only for now. To edit, take the date level off Rows / Columns."
             : " · click a cell to edit";
-        hsShowMessage(`${result.values.length} rows · ${ms} ms${summedText}`, false);
+        hsShowMessage(`${result.values.length} rows · ${ms} ms${hsCompareNote()}${summedText}`, false);
     } catch (error) {
         if (requestId === hsPivotRequestId) {
             hsShowMessage(error.message, true);

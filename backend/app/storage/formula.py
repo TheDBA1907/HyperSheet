@@ -19,6 +19,13 @@ Piyasa verisi de adiyla kullanilabilir (Market Data sayfasindaki kodlar):
 Ayni adda bir eleman varsa eleman onceliklidir. Piyasa degeri, kaynagin en
 son degeridir (tarihe gore degil); veri gelmezse sonuc "veri yok" olur.
 
+Olculer donemler arasi karsilastirilabilir (Compare dugmesi bunlari yazar). Donem, verinin
+Yil ve Ay boyutlarindan okunur (hyperfile.py, _comparison):
+
+    PY(Gelir)   gecen yilin ayni donemi     YOY(Gelir)  gecen yila gore degisim orani
+    PM(Gelir)   onceki ay                   MOM(Gelir)  onceki aya gore degisim orani
+    YTD(Gelir)  yil basindan bu aya kadar
+
 Formul, eleman id'leri uzerinden saklanir (tokens); boylece eleman yeniden
 adlandirilinca formul bozulmaz, metni yeni adla gosterilir.
 """
@@ -42,13 +49,15 @@ class FormulaError(Exception):
 # ----------------------------------------------------------------------
 
 _WORD = re.compile(r"[A-Za-z0-9_]+")
+COMPARISONS = ("PY", "YOY", "PM", "MOM", "YTD")
+_COMPARISON = re.compile(rf"({'|'.join(COMPARISONS)})\s*\(", re.IGNORECASE)
 
 
 def tokenize(text: str, names: dict[str, int], market: set[str] | frozenset[str] = frozenset()) -> list:
     """Metni token listesine cevirir. names: kucuk harfli ad -> eleman id.
     market: kullanilabilir piyasa kodlari (buyuk harf), ornek USDTRY.
 
-    Tokenlar JSON'a yazilabilir: ["num", 1.5], ["ref", 12], ["mkt", "USDTRY"], ["op", "+"], ["(", ""], [")", ""]
+    Tokenlar JSON'a yazilabilir: ["num", 1.5], ["ref", 12], ["mkt", "USDTRY"], ["fn", "PY"], ["op", "+"], ["(", ""], [")", ""]
     """
     s = text.strip()
     if s.startswith("="):
@@ -91,6 +100,11 @@ def tokenize(text: str, names: dict[str, int], market: set[str] | frozenset[str]
             continue
         # En uzun eslesen eleman adi (kelime sinirinda biten)
         rest = s[i:].lower()
+        fn = _COMPARISON.match(s, i)
+        if fn and not any("(" in name and rest.startswith(name) for name in names):
+            tokens.append(["fn", fn.group(1).upper()])
+            i = fn.end() - 1
+            continue
         for name, mid in by_length:
             if rest.startswith(name):
                 after = s[i + len(name):i + len(name) + 1]
@@ -113,12 +127,14 @@ def tokenize(text: str, names: dict[str, int], market: set[str] | frozenset[str]
 def render(tokens: list, name_of: Callable[[int], str]) -> str:
     """Tokenlari okunur metne cevirir: 'Gelir - Gider'."""
     out = []
-    for kind, value in tokens:
+    for n, (kind, value) in enumerate(tokens):
         if kind == "ref":
             name = name_of(value)
             out.append(f"[{name}]" if _NEEDS_BRACKETS.search(name) else name)
-        elif kind == "mkt":
+        elif kind in ("mkt", "fn"):
             out.append(value)
+        elif kind == "(" and out and tokens[n - 1][0] == "fn":
+            out[-1] += "("
         elif kind == "num":
             out.append(f"{value:g}".replace(".", ","))
         elif kind == "op":
@@ -131,6 +147,11 @@ def render(tokens: list, name_of: Callable[[int], str]) -> str:
 
 def references(tokens: list) -> set[int]:
     return {value for kind, value in tokens if kind == "ref"}
+
+
+def compared(tokens: list) -> set[int]:
+    """Members inside PY( ), YOY( ) ..."""
+    return {tokens[i + 2][1] for i, (kind, _) in enumerate(tokens) if kind == "fn"}
 
 
 def market_codes(tokens: list) -> set[str]:
@@ -188,6 +209,13 @@ def parse(tokens: list):
         if tok[0] == "mkt":
             take()
             return ("mkt", tok[1])
+        if tok[0] == "fn":
+            inner = tokens[pos + 1:pos + 4]
+            if [t[0] for t in inner] != ["(", "ref", ")"]:
+                raise FormulaError(f"{tok[1]}( ) içine tek bir ölçü adı yazılır, örnek: {tok[1]}(Gelir)")
+            for _ in range(4):
+                take()
+            return ("cmp", tok[1], inner[1][1])
         if tok[0] == "(":
             take()
             node = expr()
@@ -200,7 +228,7 @@ def parse(tokens: list):
     node = expr()
     if pos != len(tokens):
         tok = tokens[pos]
-        if tok[0] in ("ref", "num", "mkt"):
+        if tok[0] in ("ref", "num", "mkt", "fn"):
             raise FormulaError("Formülde beklenmeyen ifade: iki değer arasında + - * / eksik olabilir")
         raise FormulaError("Formülde beklenmeyen işaret: " + (tok[1] or tok[0]))
     return node
@@ -214,8 +242,10 @@ def evaluate(
     node,
     value_of: Callable[[int], float | None],
     market_of: Callable[[str], float | None] | None = None,
+    compare_of: Callable[[str, int], float | None] | None = None,
 ) -> float | None:
     """None = veri yok. market_of: piyasa kodu -> son deger (yoksa None).
+    compare_of: ("PY", olcu) -> karsilastirma degeri.
 
     - Toplama/cikarmada eksik taraf 0 sayilir; iki taraf da yoksa sonuc yok.
     - Carpma/bolmede eksik taraf varsa sonuc yok.
@@ -228,12 +258,14 @@ def evaluate(
         return value_of(node[1])
     if kind == "mkt":
         return market_of(node[1]) if market_of else None
+    if kind == "cmp":
+        return compare_of(node[1], node[2]) if compare_of else None
     if kind == "neg":
-        v = evaluate(node[1], value_of, market_of)
+        v = evaluate(node[1], value_of, market_of, compare_of)
         return None if v is None else -v
     _, op, left, right = node
-    a = evaluate(left, value_of, market_of)
-    b = evaluate(right, value_of, market_of)
+    a = evaluate(left, value_of, market_of, compare_of)
+    b = evaluate(right, value_of, market_of, compare_of)
     if op in "+-":
         if a is None and b is None:
             return None

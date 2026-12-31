@@ -1145,6 +1145,26 @@ body {
     font-size: 13px;
 }
 
+.formula-editor select {
+    background: #202a35;
+    color: #f3f4f6;
+    border: 1px solid #3b4654;
+    border-radius: 5px;
+    padding: 6px 8px;
+    font: inherit;
+    font-size: 13px;
+}
+
+.formula-editor[hidden] {
+    display: none;
+}
+
+.compare-buttons {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+}
+
 .formula-editor .modal-actions {
     margin-top: 0;
 }

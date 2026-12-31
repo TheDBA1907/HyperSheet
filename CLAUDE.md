@@ -58,6 +58,7 @@ Yuri'ye özet (en fazla 10 satır): ne değişti, sayı öncesi/sonrası, biline
 - Hücre formülleri: `sheet-formula.js`, `point-mode.js`; ölçü formülleri: `app/storage/formula.py`
 - Excel import, sütun tipleri: `app/services/import_service.py`, ekranı `pivot.js` (`hsSetupColumnType`); test: `test_import_service.py`, `test_column_types.py`
 - Pivot: `pivot.js`, `app/storage/hyperfile.py`; test: `test_pivot_*.py`, `test_hyperfile.py`
+- Geçen yıl / geçen ay / yıl başından bugüne: `hyperfile.py` (`_comparison`), `formula.py` (PY, YOY, PM, MOM, YTD), ekranı `pivot.js` (`HS_COMPARE`); test: `test_compare_periods.py`
 - Untangle, CSV temizleme: `app/services/untangle.py`, `untangle_view.py`, ekranı `untangle.js`
 - Untangle, Excel teşhisi: `app/services/excel_xray.py`, `similar_sheets.py`, `formula_scan.py`, `xray_import.py`
 - API: `app/api/v1/hyper.py`

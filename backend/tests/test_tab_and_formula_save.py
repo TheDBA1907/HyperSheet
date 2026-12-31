@@ -121,6 +121,7 @@ const hsState = { file: "T", model: { formulas: { M: { V: "A - B" } } },
 const hsFetchJson = async url => url.endsWith("/model") ? { formulas: { M: { V: "A - B", W: "A" } } } : {};
 const hsSanitizeLayout = l => l, hsDefaultLayout = () => null, hsScheduleLayoutSave = () => {}, hsRenderPanels = () => {};
 const hsCloneLayout = l => JSON.parse(JSON.stringify(l)), hsShowMessage = text => log.push(text);
+const hsCompareNote = () => "";
 const hsRunPivot = async () => log.push("redraw"), hsIsTyping = () => %s;
 const hsRefreshSoon = () => log.push(`refresh ${hsRefresh.needed} ${hsRefresh.whileTyping}`);
 """ % (json.dumps(columns), json.dumps(typing))

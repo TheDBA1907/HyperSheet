@@ -468,6 +468,7 @@ def _model(name: str) -> dict:
             "measure_dimension": f.get_meta("measure_dimension"),
             "formulas": f.formulas(),
             "totals": f.totals(),
+            "comparison": f.time_dimensions(),
             "formats": json.loads(f.get_meta("formats") or "{}"),
             "layout": json.loads(f.get_meta("layout") or "null"),
             "source_file": f.get_meta("source_file"),
@@ -627,14 +628,21 @@ class FormulaRequest(BaseModel):
     dimension: str
     name: str
     expression: str
+    number_format: str | None = None    # app/services/numformats.py, for a new formula (YoY % ...)
 
 
 @router.post("/files/{name}/formulas")
 def save_formula(name: str, req: FormulaRequest):
+    if req.number_format is not None and not numformats.is_code(req.number_format):
+        raise HTTPException(400, "Bilinmeyen sayı biçimi")
     with _WRITE_LOCK:
         f = _open(name)
         try:
             f.set_formula(req.dimension, req.name, req.expression)
+            if req.number_format:
+                formats = json.loads(f.get_meta("formats") or "{}")
+                formats.setdefault("numbers", {}).setdefault(req.dimension, {})[req.name.strip()] = req.number_format
+                f.set_meta("formats", json.dumps(formats, ensure_ascii=False))
             return {"formulas": f.formulas()}
         except HyperFileError as error:
             raise HTTPException(400, str(error))

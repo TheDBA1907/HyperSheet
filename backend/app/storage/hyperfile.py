@@ -24,6 +24,7 @@ from typing import Callable, Iterable, Mapping, Sequence
 
 import json
 import math
+import re
 import sys
 
 import duckdb
@@ -55,6 +56,11 @@ NO_TOTAL = float("nan")
 MEASURE_DIMENSION_NAMES = ("Measures", "Measure names", "HyperSheet Measures")
 OLD_MEASURE_DIMENSION_NAMES = ("Ölçü", "Ölçüler", "HyperSheet Ölçü")
 GRAND_TOTAL = "Grand Total"
+
+# Columns that hold the year / the month, and the words of a budget / actual dimension (_comparison)
+_YEAR_NAME = re.compile(r"yıl|yil|year|sene|dönem|donem|period", re.IGNORECASE)
+_MONTH_NAME = re.compile(r"\bay\b|\baylar\b|month|dönem|donem|period", re.IGNORECASE)
+_SCENARIO = re.compile(r"gerçek|gercek|bütçe|butce|tahmin|actual|budget|forecast|\bplan\b", re.IGNORECASE)
 
 
 class HyperFileError(Exception):
@@ -539,6 +545,8 @@ class HyperFile:
             tokens = fx.tokenize(expression, members, self.market_codes)
         except fx.FormulaError as error:
             raise HyperFileError(str(error))
+        if any(kind == "fn" for kind, _ in tokens) and dim_id != self._measure_dim_id():
+            raise HyperFileError("PY, YOY, PM, MOM ve YTD yalnızca ölçülerde kullanılır")
         # Dongu kontrolu (kendine ya da dolayli olarak kendine basvuru)
         graph = {fid: fx.references(t) for fid, t in formulas.items()}
         me = existing if existing is not None else -1
@@ -552,12 +560,33 @@ class HyperFile:
 
         if me in graph[me] or reaches(me, me):
             raise HyperFileError("Formül kendine (dolaylı olarak da olsa) başvuramaz")
+        compared = {fid: fx.compared(t) for fid, t in {**formulas, me: tokens}.items()}
+        with_period = {fid for fid, inside in compared.items() if inside}
+        for ref in set().union(*compared.values()):
+            if ref in with_period or any(reaches(ref, other) for other in with_period):
+                raise HyperFileError("Bir karşılaştırma yeniden karşılaştırılamaz; asıl ölçüyü seçin")
         with self._transaction():
             if existing is None:
                 existing = self._insert_member(dim_id, name)
             else:
                 self._con.execute("DELETE FROM hs_formulas WHERE member_id = ?", [existing])
             self._con.execute("INSERT INTO hs_formulas VALUES (?, ?)", [existing, json.dumps(tokens)])
+
+    def _measure_dim_id(self) -> int | None:
+        name = self.get_meta("measure_dimension")
+        row = self._con.execute("SELECT id FROM hs_dimensions WHERE lower(name) = lower(?)", [name or ""]).fetchone()
+        return row[0] if row else None
+
+    def _with_comparison(self) -> set[int]:
+        """Formulas that use PY( ), YOY( ) ..., directly or through another formula."""
+        rows = self._formula_rows()
+        found = {fid for fid, tokens in rows.items() if fx.compared(tokens)}
+        while found:
+            more = {fid for fid, tokens in rows.items() if fid not in found and fx.references(tokens) & found}
+            if not more:
+                break
+            found |= more
+        return found
 
     def delete_formula(self, dimension: str, name: str) -> None:
         dim_id = self._dim_id(dimension)
@@ -660,6 +689,8 @@ class HyperFile:
 
     def get_cell(self, coords: Mapping[str, str]) -> float | None:
         ids = self._coords_to_ids(coords)
+        if self._with_comparison() & set(ids.values()):
+            return self.pivot(rows=[], filters=coords, totals=False)["values"][0][0]
         formulas = {mid: fx.parse(t) for mid, t in self._formula_rows().items()}
 
         def value(ids: dict[int, int], depth: int = 0) -> float | None:
@@ -769,6 +800,174 @@ class HyperFile:
             name = datelevels.level_name(dimension, level)
             out.append({"level": level, "name": name, "members": self.axis_members(name)})
         return out
+
+    # ------------------------------------------------------------------
+    # Comparison with last year / last month, year to date (31 Dec 2026)
+    # ------------------------------------------------------------------
+
+    def _time_dims(self) -> tuple[int | None, dict[int, int], int | None, dict[int, int]]:
+        """The Yıl and Ay columns: (dimension id, {member id: 2026}, dimension id, {member id: 1..12}).
+
+        A year dimension has a year in its name (codes such as 2001 are not years). Month numbers
+        need such a name too, month names do not. "(Boş)" and formulas are neither."""
+        formulas, measure_dim = set(self._formula_rows()), self._measure_dim_id()
+        years, months = [], []
+        for did, dname in self._con.execute("SELECT id, name FROM hs_dimensions ORDER BY sort_order").fetchall():
+            members = [(mid, n) for mid, n in self._con.execute(
+                "SELECT id, name FROM hs_members WHERE dimension_id = ?", [did]).fetchall()
+                if mid not in formulas and n != datelevels.EMPTY]
+            if did == measure_dim or not members:
+                continue
+            if _YEAR_NAME.search(dname) and all(re.fullmatch(r"(19|20)\d\d", n) for _, n in members):
+                years.append((len(dname), did, {mid: int(n) for mid, n in members}))
+            numbers = {mid: datelevels.month_number(n) for mid, n in members}
+            named = bool(_MONTH_NAME.search(dname))
+            if (None not in numbers.values() and len(set(numbers.values())) == len(numbers)
+                    and (named or not any(n.strip().isdecimal() for _, n in members))):
+                months.append((not named, len(dname), did, numbers))
+        year = min(years, key=lambda y: y[0], default=(0, None, {}))     # Yıl before Model Yılı
+        month = min(months, key=lambda m: m[:2], default=(0, 0, None, {}))
+        return year[1], year[2], month[2], month[3]
+
+    def time_dimensions(self) -> dict[str, str | None]:
+        """{"year": "Yıl", "month": "Ay"}; None = the workbook has no such column."""
+        year, _, month, _ = self._time_dims()
+        names = dict(self._con.execute("SELECT id, name FROM hs_dimensions").fetchall())
+        return {"year": names.get(year), "month": names.get(month)}
+
+    def _comparisons_shown(self, axis_dims: list[int], extra: list[int], extra_members) -> dict[int, set[str]]:
+        """{measure compared: {"PY", "YTD" ...}} for the measures of this table, through formulas too."""
+        rows = self._formula_rows()
+        measure_dim = self._measure_dim_id()
+        if not any(fx.compared(t) for t in rows.values()) or measure_dim not in axis_dims + extra:
+            return {}
+        shown = extra_members.get(measure_dim)
+        waiting, seen, used = list(rows if shown is None else shown), set(), {}
+        while waiting:
+            tokens = rows.get(waiting.pop(), [])
+            for i, (kind, value) in enumerate(tokens):
+                if kind == "fn":
+                    used.setdefault(tokens[i + 2][1], set()).add(value)
+            new = fx.references(tokens) - seen
+            seen |= new
+            waiting += new
+        return used
+
+    def _comparison(self, used: dict[int, set[str]], at: dict[int, int], filter_ids, keys_at) -> dict:
+        """The other period of a cell. used: {measure compared: ...}; at: {dimension id: place in a key};
+        keys_at(place): the member ids that can stand there.
+
+        period_of(kind, key) -> (year, months) or None:
+        - one year must be meant: on the axis, or the only one picked. Otherwise nothing to compare;
+        - months without any number this year are left out on both sides, so that 2026 up to March is
+          compared with the first three months of 2025, not with the whole year. This is looked up in
+          the whole workbook (a product with no sale in March still has a March), separately for
+          budget and actual;
+        - a ratio is not given when last year lacks one of these months.
+        """
+        year_dim, year_of, month_dim, month_of = self._time_dims()
+        measure_dim = self._measure_dim_id()
+        scenario = None
+        for did, in self._con.execute("SELECT id FROM hs_dimensions ORDER BY sort_order").fetchall():
+            if did not in (year_dim, month_dim, measure_dim) and any(_SCENARIO.search(n) for n, in self._con.execute(
+                    "SELECT name FROM hs_members WHERE dimension_id = ?", [did]).fetchall()):
+                scenario = did
+                break
+
+        rows = self._formula_rows()
+
+        def leaves(mid: int) -> set[int]:
+            if mid not in rows:
+                return {mid}
+            return set().union(*(leaves(r) for r in fx.references(rows[mid])))
+
+        col = lambda d: "0" if d is None else f"c.d_{d}"
+        filled: dict[tuple[int, int, int], set[int]] = {}       # (scenario, measure, year) -> months
+        for s, m, y, mo in self._con.execute(
+                f"SELECT DISTINCT {col(scenario)}, {col(measure_dim)}, {col(year_dim)}, {col(month_dim)}"
+                f" FROM hs_cells c WHERE c.value <> 0").fetchall():
+            if (year_dim is None or y in year_of) and (month_dim is None or mo in month_of):
+                filled.setdefault((s, m, year_of.get(y, 0)), set()).add(month_of.get(mo, 0))
+        scenarios = {s for s, _, _ in filled}
+        picked = {d: set(filter_ids.get(d) or of) for d, of in ((year_dim, year_of), (month_dim, month_of))}
+        measures = {base: leaves(base) for base in used}
+
+        def period_of(kind: str, key: tuple):
+            def meant(dim, of):
+                """The years / months of this cell; None: an item that is not one (a formula, "(Boş)")."""
+                if dim in at:
+                    return {of[key[at[dim]]]} if key[at[dim]] in of else None
+                return {of[m] for m in picked[dim] if m in of}
+
+            years = {0} if year_dim is None else meant(year_dim, year_of)
+            if not years or len(years) != 1:
+                return None
+            year = next(iter(years))
+            here = scenarios
+            if scenario in at:
+                here = leaves(key[at[scenario]])
+            elif filter_ids.get(scenario):
+                here = set().union(*(leaves(s) for s in filter_ids[scenario]))
+
+            def months_with_numbers(y):
+                return set().union(*(filled.get((s, m, y), ()) for s in here for m in measures[key[at[measure_dim]]]))
+
+            now = months_with_numbers(year)
+            if month_dim is None:
+                return (year - 1, frozenset({0})) if kind in ("PY", "YOY") and year and now else None
+            months = meant(month_dim, month_of)
+            if kind == "YTD":
+                if not months or not now or min(months) > max(now):
+                    return None
+                return year, frozenset(range(1, min(max(months), max(now)) + 1))
+            if not months or not months & now:
+                return None
+            if kind in ("PY", "YOY"):
+                same = months & now
+                if not year or (kind == "YOY" and not same <= months_with_numbers(year - 1)):
+                    return None
+                return year - 1, frozenset(same)
+            if len(months) != 1:
+                return None                                 # a year has no previous month
+            month = next(iter(months))
+            if month > 1:
+                return year, frozenset({month - 1})
+            return (year - 1, frozenset({12})) if year else None
+
+        # Every period the table needs, asked from the data at once
+        places = [p for d, p in at.items() if d in (year_dim, month_dim, scenario)]
+        known = {}
+
+        def period_known(kind, key):
+            """period_of, worked out once for each year, month, scenario and measure."""
+            short = (kind, key[at[measure_dim]], *(key[p] for p in places))
+            if short not in known:
+                known[short] = period_of(kind, key)
+            return known[short]
+
+        combos = [()]
+        for p in range(len(at)):
+            combos = [c + (k,) for c in combos for k in (keys_at(p) if p in places else [0])]
+        periods = {}
+        for combo in combos:
+            for base, kinds in used.items():
+                key = list(combo)
+                key[at[measure_dim]] = base
+                for kind in kinds:
+                    period = period_known(kind, tuple(key))
+                    if period is not None:
+                        periods.setdefault(period, len(periods))
+        year_id = {y: m for m, y in year_of.items()}
+        month_id = {n: m for m, n in month_of.items()}
+        lines = [(n, year_id.get(y, 0), month_id.get(mo, 0)) for (y, months), n in periods.items() for mo in months
+                 if (year_dim is None or y in year_id) and (month_dim is None or mo in month_id)]
+        on = [f"t.y = c.d_{year_dim}"] * (year_dim is not None) + [f"t.m = c.d_{month_dim}"] * (month_dim is not None)
+        join = ("JOIN (SELECT unnest(?::INTEGER[]) AS n, unnest(?::INTEGER[]) AS y, unnest(?::INTEGER[]) AS m, 0 AS zero) t ON "
+                + " AND ".join(on)) if on and lines else None
+        needed = set().union(*measures.values())
+        return {"period_of": period_known, "periods": periods, "time": {at[d] for d in (year_dim, month_dim) if d in at},
+                "dims": {year_dim, month_dim}, "join": join, "join_params": [list(c) for c in zip(*lines)],
+                "where": f"c.d_{measure_dim} IN ({', '.join(str(m) for m in sorted(needed))})"}
 
     def _level(self, name: str):
         """'Tarih › Month' -> (dim_id, level, [(key, label)], {member_id: key}) or None."""
@@ -895,35 +1094,40 @@ class HyperFile:
             where.append(f"c.d_{d} IN ({', '.join('?' * len(mids))})" if mids else "FALSE")
             params += list(mids)
         counted = bool(how) and self._has_row_counts()
-        if counted:
-            where.append("c.value IS NOT NULL")
-        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
-        select = ", ".join(exprs + ["sum(c.value)"])
-        if how:
-            weight = "coalesce(c.n, 1)" if counted else "1"
-            select += f", max(c.value), count(c.value), sum(c.value * {weight}), sum({weight})"
-        group = f"GROUP BY {', '.join(exprs)}" if exprs else ""
-        result = self._con.execute(
-            f"SELECT {select} FROM hs_cells c {' '.join(joins)} {where_sql} {group}", params
-        ).fetchall()
-        if how:
+
+        def grouped(joins, exprs, where, params) -> dict[tuple, float | None]:
+            """{key: value}, each measure by its own rule."""
+            if counted:
+                where = where + ["c.value IS NOT NULL"]
+            where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+            select = ", ".join(exprs + ["sum(c.value)"])
+            if how:
+                weight = "coalesce(c.n, 1)" if counted else "1"
+                select += f", max(c.value), count(c.value), sum(c.value * {weight}), sum({weight})"
+            group = f"GROUP BY {', '.join(exprs)}" if exprs else ""
+            result = self._con.execute(
+                f"SELECT {select} FROM hs_cells c {' '.join(joins)} {where_sql} {group}", params
+            ).fetchall()
+            if not how:
+                return {tuple(r[:-1]): r[-1] for r in result}
             at = (next(i for i, it in enumerate(axis_items) if it[0] == "dim" and it[1] == total_dim)
                   if total_dim in plain_axis_dims else len(axis_items) + extra.index(total_dim))
-            lookup = {}
+            out = {}
             for r in result:
                 key = tuple(r[:-5])
                 total, only, count, weighted, weights = r[-5:]
                 rule = how.get(key[at])
                 if rule is None:
-                    lookup[key] = total
+                    out[key] = total
                 elif count == 1:
-                    lookup[key] = only
+                    out[key] = only
                 elif rule == "average":
-                    lookup[key] = weighted / weights
+                    out[key] = weighted / weights
                 else:
-                    lookup[key] = NO_TOTAL
-        else:
-            lookup = {tuple(r[:-1]): r[-1] for r in result}
+                    out[key] = NO_TOTAL
+            return out
+
+        lookup = grouped(joins, exprs, where, params)
 
         def members_of(it) -> list[tuple]:
             if it[0] == "dim":
@@ -981,7 +1185,8 @@ class HyperFile:
             seen = set()
             for key in data_keys:
                 part = key[start:start + len(items)]
-                if all(part[p] in ranks[p] for p in range(len(items))):
+                # a measure that is not picked still tells where a picked formula has a row
+                if all(part[p] in ranks[p] or p in fpos for p in range(len(items))):
                     seen.add(part)
             if fpos:
                 expanded = set()
@@ -990,7 +1195,7 @@ class HyperFile:
                     for p in fpos:
                         fmids = [m for m in ranks[p] if m in formula_member_ids]
                         variants += [v[:p] + (m,) + v[p + 1:] for v in list(variants) for m in fmids]
-                    expanded.update(variants)
+                    expanded.update(v for v in variants if all(v[p] in ranks[p] for p in fpos))
                 seen = expanded
             ordered = sorted(seen, key=lambda t: tuple(ranks[p][t[p]] for p in range(len(items))))
             return [tuple((mid, labels[p][mid]) for p, mid in enumerate(t)) for t in ordered]
@@ -1008,7 +1213,35 @@ class HyperFile:
                 for ra in row_axis
             ]
         else:
-            values = self._pivot_with_formulas(lookup, row_axis, col_axis, extra, extra_members, formulas)
+            other = None
+            used = self._comparisons_shown(plain_axis_dims, extra, extra_members) if not joins else {}
+            if used:
+                at = {d: i for i, d in enumerate(plain_axis_dims + extra)}
+                axis_keys = [tuple(m[0] for m in a) for a in row_axis], [tuple(m[0] for m in a) for a in col_axis]
+
+                def keys_at(p):
+                    if p < n_rows:
+                        return {k[p] for k in axis_keys[0]}
+                    if p < len(axis_items):
+                        return {k[p - n_rows] for k in axis_keys[1]}
+                    return extra_members[extra[p - len(axis_items)]]
+
+                other = self._comparison(used, at, filter_ids, keys_at)
+                dates = {self._dim_id(d) for d in self.date_dimensions()}
+                if dates & (set(at) | set(filter_ids)):
+                    other = None        # a date on the table cuts the other period away: no number, not a wrong one
+            if other:
+                other["lookup"] = {}
+                if other["join"]:
+                    where, params = [other["where"]], list(other["join_params"])
+                    for d, mids in filter_ids.items():
+                        if d not in relevant and d not in other["dims"]:
+                            where.append(f"c.d_{d} IN ({', '.join('?' * len(mids))})" if mids else "FALSE")
+                            params += list(mids)
+                    # the year and month places of the key are 0; the number of the period stands at the end
+                    places = ["t.zero" if i in other["time"] else e for i, e in enumerate(exprs)]
+                    other["lookup"] = grouped([other["join"]], places + ["t.n"], where, params)
+            values = self._pivot_with_formulas(lookup, row_axis, col_axis, extra, extra_members, formulas, other)
         if how:
             values = [[None if v is not None and math.isnan(v) else v for v in line] for line in values]
         out = {
@@ -1050,34 +1283,52 @@ class HyperFile:
                  for line in total["values"]]
         return {"row_headers": labels, "values": lines}
 
-    def _pivot_with_formulas(self, lookup, row_axis, col_axis, extra, filter_ids, formulas):
+    def _pivot_with_formulas(self, lookup, row_axis, col_axis, extra, filter_ids, formulas, other=None):
         """Formul iceren pivot: once toplanir, sonra formul hesaplanir.
 
         Formul boyutlari SQL'de filtrelenmez, gruplanir (lookup); formul, ayni baglamdaki
         toplanmis degerler uzerinden Python'da hesaplanir. Boylece Kâr Marjı = Kâr / Gelir
         toplam satirinda da dogru cikar. Tarih seviyelerinin anahtarlari negatiftir,
         formul uyelerinin kimlikleriyle karismaz.
+        other: gecen yil / gecen ay (_comparison). Karsilastirma, hucredeki diger formullerden once
+        gelir: Fark satirindaki YOY, Fark'in kendi degisimidir.
         """
         memo: dict[tuple, float | None] = {}
         sys.setrecursionlimit(max(sys.getrecursionlimit(), 5000))
 
-        def cell(key: tuple, depth: int = 0) -> float | None:
-            if key in memo:
-                return memo[key]
+        comparing = self._with_comparison()
+
+        def compared(kind: str, key: tuple, depth: int) -> float | None:
+            period = other and other["period_of"](kind, key)
+            if not period:
+                return None
+            before = cell(tuple(0 if i in other["time"] else k for i, k in enumerate(key)), depth,
+                          other["periods"][period])
+            if kind not in ("YOY", "MOM"):
+                return before
+            now = cell(key, depth)
+            return None if now is None or not before else (now - before) / abs(before)
+
+        def cell(key: tuple, depth: int = 0, period: int | None = None) -> float | None:
+            if (key, period) in memo:
+                return memo[key, period]
             if depth > 50:
                 raise HyperFileError("Formüller çok derin iç içe")
             result = None
-            for pos, mid in enumerate(key):
+            for pos, mid in sorted(enumerate(key), key=lambda p: p[1] not in comparing):
                 if mid in formulas:
+                    def at(ref):
+                        return key[:pos] + (ref,) + key[pos + 1:]
                     result = fx.evaluate(
                         formulas[mid],
-                        lambda ref: cell(key[:pos] + (ref,) + key[pos + 1:], depth + 1),
+                        lambda ref: cell(at(ref), depth + 1, period),
                         self.market_value,
+                        lambda kind, ref: compared(kind, at(ref), depth + 1),
                     )
                     break
             else:
-                result = lookup.get(key)
-            memo[key] = result
+                result = lookup.get(key) if period is None else other["lookup"].get(key + (period,))
+            memo[key, period] = result
             return result
 
         # Eksende olmayan formul boyutlari: filtredeki elemanlarin toplami

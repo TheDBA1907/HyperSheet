@@ -163,6 +163,15 @@ def month_of(name: str) -> tuple[int | None, int] | None:
     return None
 
 
+def month_number(name: str) -> int | None:
+    """'Ocak', 'OCAK', 'Oca', 'January', '1', '01' -> 1; a month with its year or anything else -> None."""
+    s = name.strip()
+    if s.isdecimal():
+        return int(s) if len(s) <= 2 and 1 <= int(s) <= 12 else None
+    found = month_of(s) or month_of(s.lower())
+    return found[1] if found and found[0] is None else None
+
+
 def is_month_dimension(members: list[str]) -> bool:
     names = [m for m in members if m != EMPTY]
     return bool(names) and all(month_of(m) is not None for m in names)
