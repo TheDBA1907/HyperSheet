@@ -53,6 +53,28 @@ TOTALS = ("sum", "average", "none")
 NO_TOTAL = float("nan")
 
 
+class _NoRate(float):
+    """A dollar amount with a month that has no rate. Stays itself in every calculation, so that a total
+    or a formula never shows a part of the amount as if it were all. It leaves pivot() as NO_RATE."""
+
+    def _same(self, *_):
+        return self
+
+    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = _same
+    __truediv__ = __rtruediv__ = __neg__ = __abs__ = _same
+
+
+NO_RATE = "no rate"
+_NO_RATE = _NoRate("nan")
+
+
+def _leave(v):
+    """A calculated value as pivot() gives it."""
+    if isinstance(v, _NoRate):
+        return NO_RATE
+    return None if v is not None and math.isnan(v) else v
+
+
 # The name of the measure dimension. Files made before 30 Dec 2026 have a Turkish one.
 MEASURE_DIMENSION_NAMES = ("Measures", "Measure names", "HyperSheet Measures")
 OLD_MEASURE_DIMENSION_NAMES = ("Ölçü", "Ölçüler", "HyperSheet Ölçü")
@@ -110,6 +132,8 @@ class HyperFile:
         # market_value None ise piyasa verisi "veri yok" olarak hesaplanir.
         self.market_codes: frozenset[str] = frozenset()
         self.market_value: Callable[[str], float | None] | None = None
+        # Average TCMB dollar rate of each month, {(2026, 1): 43.1}: for USD( ) in formulas
+        self.usd_rates: Mapping[tuple[int, int], float] = {}
 
     @classmethod
     def create(cls, path: str | Path) -> "HyperFile":
@@ -577,7 +601,9 @@ class HyperFile:
         except fx.FormulaError as error:
             raise HyperFileError(str(error))
         if any(kind == "fn" for kind, _ in tokens) and dim_id != self._measure_dim_id():
-            raise HyperFileError("PY, YOY, PM, MOM ve YTD yalnızca ölçülerde kullanılır")
+            raise HyperFileError("PY, YOY, PM, MOM, YTD ve USD yalnızca ölçülerde kullanılır")
+        if fx.converted(tokens) and None in (self._time_dims()[0], self._time_dims()[2]):
+            raise HyperFileError("Dolara çevirmek için kitapta yıl (2025, 2026 …) ve ay (Ocak, Şubat …) sütunları gerekir")
         # Dongu kontrolu (kendine ya da dolayli olarak kendine basvuru)
         graph = {fid: fx.references(t) for fid, t in formulas.items()}
         me = existing if existing is not None else -1
@@ -596,6 +622,10 @@ class HyperFile:
         for ref in set().union(*compared.values()):
             if ref in with_period or any(reaches(ref, other) for other in with_period):
                 raise HyperFileError("Bir karşılaştırma yeniden karşılaştırılamaz; asıl ölçüyü seçin")
+        parsed = {fid: fx.parse(t) for fid, t in {**formulas, me: tokens}.items()}
+        for ref in set().union(*(fx.converted(t) for t in {**formulas, me: tokens}.values())):
+            if not fx.is_amount(("ref", ref), parsed.get):
+                raise HyperFileError("Yalnızca tutarlar dolara çevrilir; oran, birim fiyat ya da karşılaştırma çevrilmez")
         with self._transaction():
             if existing is None:
                 existing = self._insert_member(dim_id, name)
@@ -609,9 +639,9 @@ class HyperFile:
         return row[0] if row else None
 
     def _with_comparison(self) -> set[int]:
-        """Formulas that use PY( ), YOY( ) ..., directly or through another formula."""
+        """Formulas that use PY( ), YOY( ) ... or USD( ), directly or through another formula."""
         rows = self._formula_rows()
-        found = {fid for fid, tokens in rows.items() if fx.compared(tokens)}
+        found = {fid for fid, tokens in rows.items() if fx.compared(tokens) or fx.converted(tokens)}
         while found:
             more = {fid for fid, tokens in rows.items() if fid not in found and fx.references(tokens) & found}
             if not more:
@@ -721,7 +751,8 @@ class HyperFile:
     def get_cell(self, coords: Mapping[str, str]) -> float | None:
         ids = self._coords_to_ids(coords)
         if self._with_comparison() & set(ids.values()):
-            return self.pivot(rows=[], filters=coords, totals=False)["values"][0][0]
+            found = self.pivot(rows=[], filters=coords, totals=False)["values"][0][0]
+            return None if found == NO_RATE else found
         formulas = {mid: fx.parse(t) for mid, t in self._formula_rows().items()}
 
         def value(ids: dict[int, int], depth: int = 0) -> float | None:
@@ -866,23 +897,63 @@ class HyperFile:
         names = dict(self._con.execute("SELECT id, name FROM hs_dimensions").fetchall())
         return {"year": names.get(year), "month": names.get(month)}
 
-    def _comparisons_shown(self, axis_dims: list[int], extra: list[int], extra_members) -> dict[int, set[str]]:
-        """{measure compared: {"PY", "YTD" ...}} for the measures of this table, through formulas too."""
+    def _measure_leaves(self, mid: int, rows: Mapping[int, list]) -> set[int]:
+        """The measures with numbers of their own behind this one."""
+        if mid not in rows:
+            return {mid}
+        return set().union(*(self._measure_leaves(r, rows) for r in fx.references(rows[mid])))
+
+    def usd_measures(self) -> list[str]:
+        """Measures that can be converted to dollars; none without year and month columns."""
+        measure_dim, time = self._measure_dim_id(), self._time_dims()
+        if measure_dim is None or time[0] is None or time[2] is None:
+            return []
+        parsed = {mid: fx.parse(t) for mid, t in self._formula_rows().items()}
+        return [n for mid, n in self._con.execute(
+            "SELECT id, name FROM hs_members WHERE dimension_id = ? ORDER BY sort_order", [measure_dim]).fetchall()
+            if fx.is_amount(("ref", mid), parsed.get)]
+
+    def _usd_join(self) -> str:
+        """Joins the rate of its own month to every cell c, as usd.rate; NULL: the month has none."""
+        year_dim, year_of, month_dim, month_of = self._time_dims()
+        if year_dim is None or month_dim is None:
+            return "LEFT JOIN (SELECT NULL::DOUBLE AS rate) usd ON TRUE"
+        lines = [(y, m, float(self.usd_rates[year, month])) for y, year in year_of.items()
+                 for m, month in month_of.items() if (year, month) in self.usd_rates]
+        ys, ms, rates = ([line[i] for line in lines] for i in range(3))
+        return (f"LEFT JOIN (SELECT unnest({ys}::INTEGER[]) AS y, unnest({ms}::INTEGER[]) AS m,"
+                f" unnest({rates}::DOUBLE[]) AS rate) usd ON usd.y = c.d_{year_dim} AND usd.m = c.d_{month_dim}")
+
+    def _months_without_rate(self, joins: list[str], where: list[str], params: list) -> list[tuple]:
+        """[(place in time, "Ocak 2027")] of the cells that could not be converted."""
+        year_dim, year_of, month_dim, month_of = self._time_dims()
+        if year_dim is None or month_dim is None:
+            return []
+        found = self._con.execute(
+            f"SELECT DISTINCT c.d_{year_dim}, c.d_{month_dim} FROM hs_cells c {' '.join(joins)}"
+            f" WHERE {' AND '.join(where + ['usd.rate IS NULL', 'c.value <> 0'])}", params).fetchall()
+        return [((year_of.get(y, 0), month_of.get(m, 0)), f"{self._member_name(m)} {self._member_name(y)}")
+                for y, m in found]
+
+    def _comparisons_shown(self, axis_dims: list[int], extra: list[int], extra_members) -> tuple[dict[int, set[str]], set[int]]:
+        """{measure compared: {"PY", "YTD" ...}} and the measures inside USD( ), for the measures of this
+        table, through formulas too."""
         rows = self._formula_rows()
         measure_dim = self._measure_dim_id()
-        if not any(fx.compared(t) for t in rows.values()) or measure_dim not in axis_dims + extra:
-            return {}
+        if not any(kind == "fn" for t in rows.values() for kind, _ in t) or measure_dim not in axis_dims + extra:
+            return {}, set()
         shown = extra_members.get(measure_dim)
-        waiting, seen, used = list(rows if shown is None else shown), set(), {}
+        waiting, seen, used, usd = list(rows if shown is None else shown), set(), {}, set()
         while waiting:
             tokens = rows.get(waiting.pop(), [])
             for i, (kind, value) in enumerate(tokens):
-                if kind == "fn":
+                if kind == "fn" and value != fx.USD:
                     used.setdefault(tokens[i + 2][1], set()).add(value)
+            usd |= fx.converted(tokens)
             new = fx.references(tokens) - seen
             seen |= new
             waiting += new
-        return used
+        return used, usd
 
     def _comparison(self, used: dict[int, set[str]], at: dict[int, int], filter_ids, keys_at) -> dict:
         """The other period of a cell. used: {measure compared: ...}; at: {dimension id: place in a key};
@@ -903,9 +974,7 @@ class HyperFile:
         rows = self._formula_rows()
 
         def leaves(mid: int) -> set[int]:
-            if mid not in rows:
-                return {mid}
-            return set().union(*(leaves(r) for r in fx.references(rows[mid])))
+            return self._measure_leaves(mid, rows)
 
         col = lambda d: "0" if d is None else f"c.d_{d}"
         filled: dict[tuple[int, int, int], set[int]] = {}       # (scenario, measure, year) -> months
@@ -1047,6 +1116,8 @@ class HyperFile:
          rows, "rule": "sum" | "average" | "none" | "mixed" (measures with different rules),
          "average": by the number of source rows, "weighted": some rows stand for several source rows,
          "formulas": {name: text} of the formulas in the cell}
+        A cell in dollars gives its rows, "total" and "average" in dollars, and "usd": [[amount in the
+        workbook, rate] for each row]; without a rate for one of the months there is no total.
         """
         filter_ids = self._filter_ids(filters)
         tokens = self._formula_rows()
@@ -1061,9 +1132,9 @@ class HyperFile:
                 if kind != "ref":
                     continue
                 fn = tokens[mid][i - 2][1] if i > 1 and tokens[mid][i - 2][0] == "fn" else None
-                if fn:
+                if fn and fn != fx.USD:
                     used.setdefault(value, set()).add(fn)
-                if fn in (None, "YOY", "MOM"):
+                if fn in (None, "YOY", "MOM", fx.USD):
                     found |= leaves(value)
             return found
 
@@ -1090,10 +1161,22 @@ class HyperFile:
         dims = self._con.execute("SELECT id, name FROM hs_dimensions ORDER BY sort_order").fetchall()
         n = "coalesce(c.n, 1)" if self._has_row_counts() else "1"
         source = f"FROM hs_cells c WHERE c.value IS NOT NULL AND ({chosen})"
-        count, total, weighted, weights = self._con.execute(
-            f"SELECT count(*), sum(c.value), sum(c.value * {n}), sum({n}) {source}", params).fetchone()
+        in_cell, waiting = set(), [m for mids in filter_ids.values() for m in mids if m in tokens]
+        while waiting:                                      # the formulas of the cell, and those they use
+            mid = waiting.pop()
+            in_cell.add(mid)
+            waiting += [r for r in fx.references(tokens[mid]) if r in tokens and r not in in_cell]
+        usd = any(fx.converted(tokens[m]) for m in in_cell)
+        rate = self._usd_join() if usd else ""
+        value = "(CASE WHEN c.value = 0 THEN 0 ELSE c.value / usd.rate END)" if usd else "c.value"
+        count, total, weighted, weights, unknown = self._con.execute(
+            f"SELECT count(*), sum({value}), sum({value} * {n}), sum({n}), count(*) - count({value})"
+            f" FROM (SELECT * {source}) c {rate}", params).fetchone()
+        if unknown:
+            total = weighted = None
         rows = self._con.execute(
-            f"SELECT {''.join(f'm{d}.name, ' for d, _ in dims)}c.value FROM (SELECT * {source}) c "
+            f"SELECT {''.join(f'm{d}.name, ' for d, _ in dims)}{value}{', c.value, usd.rate' if usd else ''}"
+            f" FROM (SELECT * {source}) c {rate} "
             + " ".join(f"JOIN hs_members m{d} ON m{d}.id = c.d_{d}" for d, _ in dims)
             + f" ORDER BY {', '.join(f'm{d}.sort_order' for d, _ in dims) or '1'} LIMIT {int(limit)}", params).fetchall()
 
@@ -1108,11 +1191,12 @@ class HyperFile:
         names = {d: name for d, name in dims}
         return {
             "columns": [name for _, name in dims],
-            "rows": [list(r) for r in rows],
+            "rows": [list(r[:len(dims) + 1]) for r in rows],
+            "usd": [list(r[len(dims) + 1:]) for r in rows] if usd else None,
             "count": count,
             "total": total,
             "rule": rule,
-            "average": weighted / weights if count else None,
+            "average": weighted / weights if count and weighted is not None else None,
             "weighted": bool(count) and weights != count,
             "formulas": {self._member_name(m): texts[names[d]][self._member_name(m)]
                          for d in relevant for m in sorted(filter_ids[d] & set(tokens))},
@@ -1214,7 +1298,8 @@ class HyperFile:
          "change": {"before", "when"} | None, "months": "Ocak" ("" = whole years),
          "years": [{"year", "value", "only": "Ocak–Mart" when some of the months have no numbers}],
          "parts": [{"dimension", "adds_up", "items": [{"name", "now", "before"}], "rest": {"count", ...} | None}],
-         "growth": {"dimension", "items": [{"name", "growth"}], slowest first} | None}
+         "growth": {"dimension", "items": [{"name", "growth"}], slowest first} | None,
+         "no_rate": months without a dollar rate, for a measure in dollars}
         """
         con, self._con = self._con, _AskOnce(self._con)
         try:
@@ -1237,7 +1322,7 @@ class HyperFile:
                 "SELECT id FROM hs_members WHERE dimension_id = ?", [measure_dim]).fetchall()}
             if len(shown) == 1:
                 mid = next(iter(shown))
-                while mid in tokens and [k for k, _ in tokens[mid]] == ["fn", "(", "ref", ")"]:
+                while mid in tokens and [k for k, _ in tokens[mid]] == ["fn", "(", "ref", ")"] and fx.compared(tokens[mid]):
                     mid = tokens[mid][2][1]
                 measure = self._member_name(mid)
                 filters = {k: v for k, v in filters.items() if k.lower() != names[measure_dim].lower()}
@@ -1286,7 +1371,7 @@ class HyperFile:
             shown_years = sorted(time["all_years"] if year else time["years"])
             line = {**rest, **time["pick"](shown_years, months)}
             found = self.pivot(rows=[time["axis"]], filters=line, totals=False)
-            by_year = {h[0]: v[0] for h, v in zip(found["row_headers"], found["values"])}
+            by_year = {h[0]: v[0] for h, v in zip(found["row_headers"], found["values"]) if v[0] != NO_RATE}
             for y in shown_years:
                 there, last = months & filled.get(y, set()), time["last"]
                 only = label(there) if there and there < months else None
@@ -1294,12 +1379,17 @@ class HyperFile:
                     only = f"up to {last.day} {time['month_names'][last.month]}"
                 years.append({"year": y, "value": by_year.get(str(y)), "only": only})
 
+        no_rate: list[str] = []
+
         def number(where) -> float | None:
-            return self.pivot(rows=[], filters=where, totals=False)["values"][0][0]
+            found = self.pivot(rows=[], filters=where, totals=False)
+            no_rate.extend(m for m in found.get("no_rate", ()) if m not in no_rate)
+            return None if found["values"][0][0] == NO_RATE else found["values"][0][0]
 
         def split_by(dim_name: str, where) -> dict[str, float]:
             found = self.pivot(rows=[dim_name], filters=where, totals=False)
-            return {h[0]: v[0] for h, v in zip(found["row_headers"], found["values"]) if v[0] is not None}
+            return {h[0]: v[0] for h, v in zip(found["row_headers"], found["values"])
+                    if v[0] is not None and v[0] != NO_RATE}
 
         value = number(now)
         was = number(before) if before else None
@@ -1346,7 +1436,7 @@ class HyperFile:
             "measure": measure, "place": place, "when": when, "year": year if time else None, "value": value,
             "change": None if was is None or value is None else {"before": was, "when": change_when},
             "months": label(months) if time and months < time["all_months"] else "",
-            "years": years, "parts": parts, "growth": growth,
+            "years": years, "parts": parts, "growth": growth, "no_rate": no_rate,
         }
 
     def _scenario_dim(self, others: set) -> int | None:
@@ -1377,7 +1467,9 @@ class HyperFile:
           {"row_headers": [[...], ...], "column_headers": [[...], ...],
            "values": [[...], ...],
            "row_subtotals": gruplarin toplamlari (satirda birden cok boyut varsa),
-           "grand_total": {"row_headers", "values"}: en alttaki satir(lar)}
+           "grand_total": {"row_headers", "values"}: en alttaki satir(lar),
+           "no_rate": dolar kuru olmayan aylar ("Ocak 2027"), varsa. Boyle bir ayi iceren dolar
+                      hucresi ve toplami NO_RATE'tir, eksik bir toplam degil}
         totals=False: yalniz tablo, toplam satirlari yok.
         """
         filters = {k: ([v] if isinstance(v, str) else list(v)) for k, v in (filters or {}).items()}
@@ -1447,29 +1539,41 @@ class HyperFile:
             params += list(mids)
         counted = bool(how) and self._has_row_counts()
 
-        def grouped(joins, exprs, where, params) -> dict[tuple, float | None]:
-            """{key: value}, each measure by its own rule."""
+        no_rate: dict[tuple, str] = {}
+
+        def grouped(joins, exprs, where, params, usd=None) -> dict[tuple, float | None]:
+            """{key: value}, each measure by its own rule. usd: the measures to give in dollars, alone."""
+            value = "c.value"
+            if usd is not None:
+                joins = joins + [self._usd_join()]
+                where = where + [f"c.d_{self._measure_dim_id()} IN ({', '.join(map(str, sorted(usd)))})"]
+                value = "(CASE WHEN c.value = 0 THEN 0 ELSE c.value / usd.rate END)"
             if counted:
                 where = where + ["c.value IS NOT NULL"]
             where_sql = f"WHERE {' AND '.join(where)}" if where else ""
-            select = ", ".join(exprs + ["sum(c.value)"])
+            missing = "coalesce(bool_or(usd.rate IS NULL AND c.value <> 0), FALSE)" if usd is not None else "FALSE"
+            select = ", ".join(exprs + [missing, f"sum({value})"])
             if how:
                 weight = "coalesce(c.n, 1)" if counted else "1"
-                select += f", max(c.value), count(c.value), sum(c.value * {weight}), sum({weight})"
+                select += f", max({value}), count(c.value), sum({value} * {weight}), sum({weight})"
             group = f"GROUP BY {', '.join(exprs)}" if exprs else ""
             result = self._con.execute(
                 f"SELECT {select} FROM hs_cells c {' '.join(joins)} {where_sql} {group}", params
             ).fetchall()
+            if any(r[len(exprs)] for r in result):
+                no_rate.update(self._months_without_rate(joins, where, params))
             if not how:
-                return {tuple(r[:-1]): r[-1] for r in result}
+                return {tuple(r[:-2]): _NO_RATE if r[-2] else r[-1] for r in result}
             at = (next(i for i, it in enumerate(axis_items) if it[0] == "dim" and it[1] == total_dim)
                   if total_dim in plain_axis_dims else len(axis_items) + extra.index(total_dim))
             out = {}
             for r in result:
-                key = tuple(r[:-5])
+                key = tuple(r[:-6])
                 total, only, count, weighted, weights = r[-5:]
                 rule = how.get(key[at])
-                if rule is None:
+                if r[-6]:
+                    out[key] = _NO_RATE
+                elif rule is None:
                     out[key] = total
                 elif count == 1:
                     out[key] = only
@@ -1566,8 +1670,11 @@ class HyperFile:
             ]
         else:
             other = None
-            used = self._comparisons_shown(plain_axis_dims, extra, extra_members) if not joins else {}
-            if used:
+            used, in_usd = self._comparisons_shown(plain_axis_dims, extra, extra_members)
+            tokens = self._formula_rows()
+            in_usd = set().union(*(self._measure_leaves(m, tokens) for m in in_usd))
+            usd_lookup = grouped(joins, exprs, where, params, in_usd) if in_usd else {}
+            if used and not joins:
                 at = {d: i for i, d in enumerate(plain_axis_dims + extra)}
                 axis_keys = [tuple(m[0] for m in a) for a in row_axis], [tuple(m[0] for m in a) for a in col_axis]
 
@@ -1583,7 +1690,7 @@ class HyperFile:
                 if dates & (set(at) | set(filter_ids)):
                     other = None        # a date on the table cuts the other period away: no number, not a wrong one
             if other:
-                other["lookup"] = {}
+                other["lookup"], other["usd"] = {}, {}
                 if other["join"]:
                     where, params = [other["where"]], list(other["join_params"])
                     for d, mids in filter_ids.items():
@@ -1593,14 +1700,19 @@ class HyperFile:
                     # the year and month places of the key are 0; the number of the period stands at the end
                     places = ["t.zero" if i in other["time"] else e for i, e in enumerate(exprs)]
                     other["lookup"] = grouped([other["join"]], places + ["t.n"], where, params)
-            values = self._pivot_with_formulas(lookup, row_axis, col_axis, extra, extra_members, formulas, other)
-        if how:
-            values = [[None if v is not None and math.isnan(v) else v for v in line] for line in values]
+                    if in_usd:
+                        other["usd"] = grouped([other["join"]], places + ["t.n"], where, params, in_usd)
+            values = self._pivot_with_formulas(lookup, row_axis, col_axis, extra, extra_members, formulas, other,
+                                               usd_lookup)
+        if how or no_rate:
+            values = [[_leave(v) for v in line] for line in values]
         out = {
             "row_headers": [[m[1] for m in ra] for ra in row_axis],
             "column_headers": [[m[1] for m in ca] for ca in col_axis],
             "values": values,
         }
+        if no_rate:
+            out["no_rate"] = [no_rate[k] for k in sorted(no_rate)]
         if totals and rows and row_axis:
             out["grand_total"] = self._grand_total(list(rows), columns, filters, out["column_headers"])
         if totals and n_rows > 1:
@@ -1635,7 +1747,7 @@ class HyperFile:
                  for line in total["values"]]
         return {"row_headers": labels, "values": lines}
 
-    def _pivot_with_formulas(self, lookup, row_axis, col_axis, extra, filter_ids, formulas, other=None):
+    def _pivot_with_formulas(self, lookup, row_axis, col_axis, extra, filter_ids, formulas, other=None, usd_lookup=None):
         """Formul iceren pivot: once toplanir, sonra formul hesaplanir.
 
         Formul boyutlari SQL'de filtrelenmez, gruplanir (lookup); formul, ayni baglamdaki
@@ -1644,13 +1756,16 @@ class HyperFile:
         formul uyelerinin kimlikleriyle karismaz.
         other: gecen yil / gecen ay (_comparison). Karsilastirma, hucredeki diger formullerden once
         gelir: Fark satirindaki YOY, Fark'in kendi degisimidir.
+        usd_lookup: USD( ) icindeki olculerin dolar karsiliklari, ayni anahtarlarla.
         """
         memo: dict[tuple, float | None] = {}
         sys.setrecursionlimit(max(sys.getrecursionlimit(), 5000))
 
         comparing = self._with_comparison()
 
-        def compared(kind: str, key: tuple, depth: int) -> float | None:
+        def compared(kind: str, key: tuple, depth: int, period: int | None) -> float | None:
+            if kind == fx.USD:
+                return cell(key, depth, period, True)
             period = other and other["period_of"](kind, key)
             if not period:
                 return None
@@ -1661,9 +1776,9 @@ class HyperFile:
             now = cell(key, depth)
             return None if now is None or not before else (now - before) / abs(before)
 
-        def cell(key: tuple, depth: int = 0, period: int | None = None) -> float | None:
-            if (key, period) in memo:
-                return memo[key, period]
+        def cell(key: tuple, depth: int = 0, period: int | None = None, usd: bool = False) -> float | None:
+            if (key, period, usd) in memo:
+                return memo[key, period, usd]
             if depth > 50:
                 raise HyperFileError("Formüller çok derin iç içe")
             result = None
@@ -1673,14 +1788,17 @@ class HyperFile:
                         return key[:pos] + (ref,) + key[pos + 1:]
                     result = fx.evaluate(
                         formulas[mid],
-                        lambda ref: cell(at(ref), depth + 1, period),
+                        lambda ref: cell(at(ref), depth + 1, period, usd),
                         self.market_value,
-                        lambda kind, ref: compared(kind, at(ref), depth + 1),
+                        lambda kind, ref: compared(kind, at(ref), depth + 1, period),
                     )
                     break
             else:
-                result = lookup.get(key) if period is None else other["lookup"].get(key + (period,))
-            memo[key, period] = result
+                if period is None:
+                    result = (usd_lookup if usd else lookup).get(key)
+                else:
+                    result = other["usd" if usd else "lookup"].get(key + (period,))
+            memo[key, period, usd] = result
             return result
 
         # Eksende olmayan formul boyutlari: filtredeki elemanlarin toplami

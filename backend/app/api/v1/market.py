@@ -38,6 +38,13 @@ def market_quotes(codes: str = "", refresh: bool = False):
     return market_feed.quotes(wanted, refresh=refresh)
 
 
+@router.get("/usd-months")
+def market_usd_months():
+    """Average TCMB dollar rate of every month. The answer is the same for everyone: nothing about the
+    user's workbook is asked or needed."""
+    return {"months": market_feed.monthly_usd()}
+
+
 class ToSheetRequest(BaseModel):
     codes: list[str]
     name: str

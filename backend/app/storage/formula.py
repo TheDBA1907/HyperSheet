@@ -26,6 +26,11 @@ Yil ve Ay boyutlarindan okunur (hyperfile.py, _comparison):
     PM(Gelir)   onceki ay                   MOM(Gelir)  onceki aya gore degisim orani
     YTD(Gelir)  yil basindan bu aya kadar
 
+Tutarlar dolara cevrilebilir (+ USD dugmesi yazar). Her ay kendi ayinin ortalama TCMB kuruyla
+cevrilir, toplamlar cevrilmis aylarin toplamidir (hyperfile.py, _usd_join):
+
+    USD(Gelir)
+
 Formul, eleman id'leri uzerinden saklanir (tokens); boylece eleman yeniden
 adlandirilinca formul bozulmaz, metni yeni adla gosterilir.
 """
@@ -50,7 +55,8 @@ class FormulaError(Exception):
 
 _WORD = re.compile(r"[A-Za-z0-9_]+")
 COMPARISONS = ("PY", "YOY", "PM", "MOM", "YTD")
-_COMPARISON = re.compile(rf"({'|'.join(COMPARISONS)})\s*\(", re.IGNORECASE)
+USD = "USD"
+_FUNCTION = re.compile(rf"({'|'.join((*COMPARISONS, USD))})\s*\(", re.IGNORECASE)
 
 
 def tokenize(text: str, names: dict[str, int], market: set[str] | frozenset[str] = frozenset()) -> list:
@@ -100,7 +106,7 @@ def tokenize(text: str, names: dict[str, int], market: set[str] | frozenset[str]
             continue
         # En uzun eslesen eleman adi (kelime sinirinda biten)
         rest = s[i:].lower()
-        fn = _COMPARISON.match(s, i)
+        fn = _FUNCTION.match(s, i)
         if fn and not any("(" in name and rest.startswith(name) for name in names):
             tokens.append(["fn", fn.group(1).upper()])
             i = fn.end() - 1
@@ -151,7 +157,36 @@ def references(tokens: list) -> set[int]:
 
 def compared(tokens: list) -> set[int]:
     """Members inside PY( ), YOY( ) ..."""
-    return {tokens[i + 2][1] for i, (kind, _) in enumerate(tokens) if kind == "fn"}
+    return {tokens[i + 2][1] for i, (kind, fn) in enumerate(tokens) if kind == "fn" and fn != USD}
+
+
+def converted(tokens: list) -> set[int]:
+    """Members inside USD( )"""
+    return {tokens[i + 2][1] for i, (kind, fn) in enumerate(tokens) if kind == "fn" and fn == USD}
+
+
+def is_amount(node, formula_of: Callable[[int], object]) -> bool:
+    """Can it be converted to another currency? Amounts added, subtracted, or multiplied / divided by a
+    plain number. A ratio (margin, unit price) cannot: its parts would be converted one by one.
+    formula_of: member id -> its parsed formula, None for a measure with numbers of its own."""
+    def kind(node):
+        if node[0] == "num":
+            return "number"
+        if node[0] == "ref":
+            inner = formula_of(node[1])
+            return "amount" if inner is None else kind(inner)
+        if node[0] == "neg":
+            return kind(node[1])
+        if node[0] != "bin":
+            return None                                     # a market value, a comparison, USD( ) itself
+        left, right = kind(node[2]), kind(node[3])
+        if node[1] in "+-":
+            return left if left == right else None
+        if node[1] == "*" and left == "number":
+            return right
+        return left if right == "number" else None
+
+    return kind(node) == "amount"
 
 
 def market_codes(tokens: list) -> set[str]:

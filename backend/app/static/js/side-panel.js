@@ -60,6 +60,9 @@ function hsSideChangeHtml(change, className) {
 function hsStorySentence(data, code, part) {
     const say = [];
     const { value, change } = data;
+    const unknown = data.no_rate || [];
+    if (unknown.length) say.push(`No TCMB dollar rate for ${hsShortList(unknown)}, so ${value === null ? "there is no dollar amount" : "there is nothing to compare with"}.`);
+    if (value === null && unknown.length) return say.join(" ");
     if (value === null) return "There is no number here.";
     if (data.mixed) say.push("Different measures are added together here. Tick one in Measures, or put Measures on Columns.");
     if (change) {
@@ -67,9 +70,9 @@ function hsStorySentence(data, code, part) {
         const points = /^pct/.test(code || "");
         const size = points ? `${hsNumber.format(Math.abs(diff) * (code === "pctv" ? 1 : 100))} points` : hsSideShort(Math.abs(diff), code);
         say.push(diff === 0 ? `The same as ${change.when}.` : `${size} ${diff > 0 ? "more" : "less"} than ${change.when}.`);
-    } else if (data.year && data.years.length > 1) {
+    } else if (data.year && data.years.length > 1 && !unknown.length) {
         say.push(`Nothing to compare with: ${data.year - 1} has no numbers for all of these months.`);
-    } else if (data.years.length > 1) {
+    } else if (!data.year && data.years.length > 1) {
         say.push("All these years together. Click a year below to see it alone.");
     }
     if (!data.mixed && part && part.adds_up && value > 0 && part.items.every(i => (i.now ?? 0) >= 0)) {

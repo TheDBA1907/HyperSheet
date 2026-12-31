@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 CODES = ("general", "int", "dec2", "pct0", "pct1", "pct2", "try", "usd", "eur", "acc", "k", "m",
-         "try2", "usd2", "eur2", "pctv")
+         "try2", "usd2", "eur2", "pctv", "rate4")
 
 TO_EXCEL = {
     "int": "#,##0",
@@ -35,6 +35,7 @@ IMPORT_TO_EXCEL = {
     "usd2": '"$"#,##0.00',
     "eur2": '"€"#,##0.00',
     "pctv": '0.00"%"',
+    "rate4": "#,##0.0000",      # exchange rate, given by + USD
 }
 
 

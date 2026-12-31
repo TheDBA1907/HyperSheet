@@ -865,7 +865,7 @@ function hsRenderMeasureList() {
             </div>
         </div>
         <button id="addFormulaButton" class="btn add-formula" type="button">+ Formula</button>` +
-        hsCompareHtml(measureDim) +
+        hsCompareHtml(measureDim) + hsUsdHtml(measureDim) +
         (hsPlacement(measureDim)
             ? ""
             : '<p class="hint warn">"' + hsEscape(measureDim) +
@@ -889,6 +889,7 @@ function hsRenderMeasureList() {
     });
 
     hsSetupCompare(list, measureDim);
+    hsSetupUsd(list, measureDim);
 
     const editor = list.querySelector("#formulaEditor");
     const nameInput = list.querySelector("#formulaName");
@@ -1036,6 +1037,90 @@ function hsCompareNote() {
     return missing.length
         ? ` · to see ${missing[0] === time.year ? "the comparisons" : "last month / MoM %"}, put ${missing.join(" and ")} on Rows or Columns, or pick one in Filters` : "";
 }
+
+// + USD: a measure in dollars (Yuri, 31 Dec, item 16). Each month is converted at its own average TCMB
+// buying rate, so a year or a total is the sum of converted months. Two formula measures: the dollars,
+// and the rate used (for several months together: TL / USD).
+function hsUsdMeasures(measureDim) {
+    const codes = (hsFormats().numbers || {})[measureDim] || {};
+    return ((hsState.model.usd || {}).measures || []).filter(m => !/^(pct|usd|eur)/.test(codes[m] || ""));
+}
+
+function hsUsdNames(measureDim, measure) {
+    const calls = [`USD(${measure})`, `USD([${measure}])`];
+    const there = hsMembers(measureDim).find(m => calls.includes(hsFormulaText(measureDim, m)));
+    const short = `${measure.replace(/\s*[([]?\b(TL|TRY)\b[)\]]?\s*$/i, "").trim() || measure} USD`;
+    const taken = hsMembers(measureDim).some(m => m.toLowerCase() === short.toLowerCase());
+    const usd = there || (taken ? `${measure} USD` : short);
+    const rate = `${usd} rate`;
+    return { usd, rate, there: Boolean(there) && hsMembers(measureDim).some(m => m.toLowerCase() === rate.toLowerCase()), hasUsd: Boolean(there) };
+}
+
+function hsUsdHtml(measureDim) {
+    const names = hsUsdMeasures(measureDim), time = hsState.model.comparison || {};
+    const picked = hsState.layout.filters[measureDim];
+    const isLira = m => /\b(TL|TRY)\b/i.test(m);
+    const first = names.find(m => isLira(m) && (!picked || picked.includes(m))) || names.find(isLira)
+        || names.find(m => picked && picked.includes(m)) || names[0];
+    const through = ((hsState.model.usd || {}).through || "").split("-").reverse().join(".");
+    const hint = !time.year || !time.month
+        ? "This needs a year column (2025, 2026 …) and a month column (Ocak, Şubat …) in the workbook."
+        : `Each month at its own average TCMB buying rate; a year is the sum of its months. Reads ${time.year} and ${time.month}.`
+            + (through ? ` Rates up to ${through}; an unfinished month uses its average so far.` : " The rates could not be loaded.");
+    return `<div id="usdEditor" class="formula-editor" hidden>
+            <label>Measure <select id="usdMeasure">${names.map(m =>
+                `<option ${m === first ? "selected" : ""}>${hsEscape(m)}</option>`).join("")}</select></label>
+            <p class="hint">${hsEscape(hint)}</p>
+            <p id="usdError" class="import-error"></p>
+            <div class="modal-actions"><button id="usdClose" class="btn" type="button">Close</button>
+                <button id="usdAdd" class="btn primary" type="button">Add</button></div>
+        </div>
+        <button id="addUsdButton" class="btn add-formula" type="button">+ USD</button>`;
+}
+
+function hsSetupUsd(list, measureDim) {
+    const editor = list.querySelector("#usdEditor"), opener = list.querySelector("#addUsdButton");
+    const select = list.querySelector("#usdMeasure"), add = list.querySelector("#usdAdd");
+    const show = () => {
+        const there = Boolean(select.value) && hsUsdNames(measureDim, select.value).there;
+        add.disabled = there || !select.value;
+        add.textContent = there ? "✓ Added" : "Add";
+    };
+    const toggle = open => { editor.hidden = !open; opener.hidden = open; };
+    show();
+    select.addEventListener("change", show);
+    opener.addEventListener("click", () => toggle(true));
+    list.querySelector("#usdClose").addEventListener("click", () => toggle(false));
+    add.addEventListener("click", async () => {
+        const measure = select.value, { usd, rate, hasUsd } = hsUsdNames(measureDim, measure);
+        add.disabled = true; // one press, one column
+        try {
+            if (!hasUsd) await hsSaveFormula(measureDim, usd, `USD([${measure}])`, null, "usd");
+            await hsSaveFormula(measureDim, rate, `[${measure}] / [${usd}]`, null, "rate4");
+        } catch (error) {
+            if (!list.contains(add)) return hsShowMessage(`Not added: ${error.message}`, true); // drawn again meanwhile
+            show();
+            list.querySelector("#usdError").textContent = error.message;
+        }
+        return undefined;
+    });
+}
+
+function hsShortList(names) {
+    return names.length > 4 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more months` : names.join(", ");
+}
+
+function hsNoRateNote(result) {
+    return result.no_rate ? ` · no TCMB dollar rate for ${hsShortList(result.no_rate)}: dollar cells and totals with these months say "no rate"` : "";
+}
+
+// Newer rates came from the server after the table was drawn
+window.addEventListener("hs-usd-rates", () => {
+    if (!window.hsPivotMode || !hsState.file || !hsState.model) return;
+    if (!Object.values(hsState.model.formulas || {}).some(f => Object.values(f).some(text => /\bUSD\(/.test(text)))) return;
+    hsRefresh.needed = true;
+    hsRefreshSoon();
+});
 
 async function hsReloadModel(formulaChanged = false) {
     // Reload dimensions/formulas but keep the user's layout
@@ -1260,7 +1345,7 @@ async function hsRunPivot() {
             : hsUsesDateLevel()
             ? " · grouped by a date level — read-only for now. To edit, take the date level off Rows / Columns. Double-click a number to see its rows."
             : " · click a cell to edit";
-        hsShowMessage(`${result.values.length} rows · ${ms} ms${hsCompareNote()}${summedText}`, false);
+        hsShowMessage(`${result.values.length} rows · ${ms} ms${hsNoRateNote(result)}${hsCompareNote()}${summedText}`, false);
     } catch (error) {
         if (requestId === hsPivotRequestId) {
             hsShowMessage(error.message, true);
@@ -1329,6 +1414,8 @@ async function hsRefreshNow() {
         hsRefresh.whileTyping = false;
         if (!hsUpdatePivotGrid(hsKeepEmptied(result, hsState.rawResult))) {
             hsRefresh.needed = true; // the table must be drawn again: after the edit
+        } else if (result.no_rate && !document.querySelector("#hsMessage").classList.contains("error")) {
+            hsShowMessage(hsNoRateNote(result).replace(" · n", "N"), false);
         }
     } catch (error) {
         if (requestId === hsPivotRequestId && hsState.file !== file) {

@@ -26,6 +26,9 @@ function hsRowsSummary(found, number) {
     const same = (a, b) => typeof a === "number" && typeof b === "number"
         && Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
     const about = formulas.length ? `Calculated: ${formulas.join("; ")}. ` : "";
+    if (found.usd && found.total === null && found.count) {
+        return { label: "", value: null, note: `${about}Some of these months have no TCMB dollar rate, so there is no total.` };
+    }
     if (!found.count) return { label: "", value: null, note: `${about}There are no rows behind this cell.` };
     if (same(found.total, number)) return { label: "Total", value: found.total, note: about.trim() };
     if (formulas.length) {
@@ -74,12 +77,17 @@ async function hsShowCellRows(params) {
         : `${hsNumber.format(found.count)} row${found.count === 1 ? "" : "s"}`;
     box.querySelector("#cellRowsTitle").textContent = `${place || "All"}${shown ? `: ${shown}` : ""}`;
     box.querySelector("#cellRowsNote").textContent = [rows, summary.note].filter(Boolean).join(" · ");
-    box.querySelector("thead").innerHTML =
-        `<tr>${found.columns.map(c => `<th>${hsEscape(c)}</th>`).join("")}<th class="num">Value</th></tr>`;
-    box.querySelector("tbody").innerHTML = found.rows.map(row => `<tr>${row.map((v, i) => (i < found.columns.length
-        ? `<td>${hsEscape(v)}</td>` : `<td class="num">${hsNumber.format(v)}</td>`)).join("")}</tr>`).join("");
+    // in dollars: the amount in the workbook, the rate of its month, then the dollars
+    const usd = found.usd, extra = usd ? 2 : 0;
+    const dollars = row => (row[row.length - 1] === null ? "no rate" : window.hsFormatCode(row[row.length - 1], "usd2"));
+    box.querySelector("thead").innerHTML = `<tr>${found.columns.map(c => `<th>${hsEscape(c)}</th>`).join("")}${usd
+        ? '<th class="num">Value</th><th class="num">TCMB rate</th><th class="num">USD</th>' : '<th class="num">Value</th>'}</tr>`;
+    box.querySelector("tbody").innerHTML = found.rows.map((row, r) => `<tr>${
+        row.slice(0, found.columns.length).map(v => `<td>${hsEscape(v)}</td>`).join("")}${(usd
+            ? [hsNumber.format(usd[r][0]), usd[r][1] === null ? "no rate" : window.hsFormatCode(usd[r][1], "rate4"), dollars(row)]
+            : [hsNumber.format(row[row.length - 1])]).map(v => `<td class="num">${v}</td>`).join("")}</tr>`).join("");
     box.querySelector("tfoot").innerHTML = summary.label
-        ? `<tr><td colspan="${found.columns.length}">${summary.label}</td><td class="num">${hsEscape(
+        ? `<tr><td colspan="${found.columns.length + extra}">${summary.label}</td><td class="num">${hsEscape(
             hsFormatValue({ ...params, value: summary.value }))}</td></tr>` : "";
     box.hidden = false;
     box.querySelector(".modal-table-wrap").scrollTop = 0;

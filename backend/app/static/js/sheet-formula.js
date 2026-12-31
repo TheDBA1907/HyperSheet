@@ -372,6 +372,7 @@
             case "try2": return `${sign}₺${fixed(a, 2)}`;
             case "usd2": return `${sign}$${fixed(a, 2)}`;
             case "eur2": return `${sign}€${fixed(a, 2)}`;
+            case "rate4": return fixed(n, 4);              // exchange rate
             case "pctv": return `${sign}%${fixed(a, 2)}`;   // 7.92 in the file is 7.92%
             case "acc": return n === 0 ? "-" : n < 0 ? `(${fixed(a, 0)})` : fixed(n, 0);
             case "k": return `${fixed(n / 1000, 1)} B`;

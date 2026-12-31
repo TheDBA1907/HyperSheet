@@ -57,6 +57,8 @@
         rt = py.pyimport("app.browser.runtime");
         const info = rt.start();
         loadMarketQuotes();   // in the background; not user data
+        await loadUsdMonths("/static/data/tcmb_usd_monthly.json"); // finished months come with the app
+        loadUsdMonths("/api/v1/market/usd-months");                // the months after them, in the background
         const seconds = ((performance.now() - t0) / 1000).toFixed(1);
         banner("");
         console.info(`HyperSheet engine ready in ${seconds} s (${info}). Your data stays in this browser.`);
@@ -74,6 +76,19 @@
             rt.set_market_quotes(py.toPy(body.quotes || {}));
         } catch (error) {
             console.warn("Market data not loaded:", error);
+        }
+    }
+
+    // Average TCMB dollar rate of each month, for USD( ) in formulas. Every month is asked for,
+    // so nothing about the workbook goes out.
+    async function loadUsdMonths(url) {
+        try {
+            const r = await realFetch(url, { cache: "no-cache" });
+            if (!r.ok) return;
+            const isNew = rt.set_usd_months(py.toPy((await r.json()).months || {}));
+            if (isNew) window.dispatchEvent(new Event("hs-usd-rates"));
+        } catch (error) {
+            console.warn("Dollar rates not loaded:", error);
         }
     }
 

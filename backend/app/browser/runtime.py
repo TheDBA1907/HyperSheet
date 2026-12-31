@@ -89,6 +89,12 @@ def set_market_quotes(quotes: dict) -> int:
     return len(_market_quotes)
 
 
+def set_usd_months(months: dict) -> bool:
+    """Average TCMB dollar rate of each month (not user data); True when something is new."""
+    from app.services import market_feed
+    return market_feed.set_usd_rates(months)
+
+
 def formula_codes() -> list[str]:
     from app.services import market_feed
     return sorted(market_feed.formula_codes())

@@ -103,6 +103,7 @@ def _open(name: str) -> HyperFile:
         raise HTTPException(400, str(error))
     f.market_codes = market_feed.formula_codes()
     f.market_value = _market_resolver(f)
+    f.usd_rates = market_feed.usd_rates
     return f
 
 
@@ -470,6 +471,7 @@ def _model(name: str) -> dict:
             "formulas": f.formulas(),
             "totals": f.totals(),
             "comparison": f.time_dimensions(),
+            "usd": {"measures": f.usd_measures(), "through": "".join(market_feed.usd_through)},
             "formats": json.loads(f.get_meta("formats") or "{}"),
             "layout": json.loads(f.get_meta("layout") or "null"),
             "source_file": f.get_meta("source_file"),

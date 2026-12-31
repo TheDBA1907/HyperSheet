@@ -133,7 +133,7 @@ def build_xlsx(
     # --- Veriler
     integer_cols = set()
     for j in range(len(pivot["values"][0]) if pivot["values"] else 0):
-        if all(row[j] is None or float(row[j]).is_integer() for row in pivot["values"]):
+        if all(row[j] is None or (not isinstance(row[j], str) and float(row[j]).is_integer()) for row in pivot["values"]):
             integer_cols.add(j)
 
     for r, (labels, values) in enumerate(zip(pivot["row_headers"], pivot["values"])):
@@ -186,7 +186,7 @@ def build_xlsx(
         ws.column_dimensions[get_column_letter(i + 1)].width = min(40, max(10, longest + 2))
     for j in range(max(1, len(col_headers))):
         values = [row[j] for row in pivot["values"] if row[j] is not None]
-        longest = max([len(f"{v:,.2f}") for v in values] + [len(str(x)) for x in (col_headers[j] if col_headers else ["Toplam"])] + [8])
+        longest = max([len(v if isinstance(v, str) else f"{v:,.2f}") for v in values] + [len(str(x)) for x in (col_headers[j] if col_headers else ["Toplam"])] + [8])
         ws.column_dimensions[get_column_letter(first_value_col + j)].width = min(24, longest + 2)
     ws.freeze_panes = ws.cell(row=first_data_row, column=first_value_col)
 
@@ -197,7 +197,9 @@ def build_xlsx(
 
 # --------------------------------------------------------------------------- CSV / TXT
 
-def _number_text(value: float, decimal_comma: bool) -> str:
+def _number_text(value: float | str, decimal_comma: bool) -> str:
+    if isinstance(value, str):              # "no rate": a dollar cell of a month without a rate
+        return value
     text = format(value, ".15g")
     if "e" in text or "E" in text:          # cok buyuk / kucuk sayilar: duz yaz
         text = f"{value:.10f}".rstrip("0").rstrip(".")

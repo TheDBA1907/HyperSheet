@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import threading
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
+from pathlib import Path
 
 import httpx
 
@@ -465,6 +467,87 @@ def fetch_tcmb() -> dict[str, list[tuple[date, float]]]:
         for code, value in bulletins[d].items():
             series.setdefault(code, []).append((d, value))
     return series
+
+
+# ---------------------------------------------------------------- dollar rate of each month
+
+USD_FILE = Path(__file__).resolve().parents[1] / "static" / "data" / "tcmb_usd_monthly.json"
+_usd_days: dict[date, float | None] = {}    # bulletins read before; None: no bulletin (weekend, holiday)
+
+
+def bundled_usd() -> dict[str, dict]:
+    """The months that come with the app: {"2026-01": {"rate": 43.1, "through": "2026-01-30"}}.
+    "through": the last bulletin in the average."""
+    try:
+        return json.loads(USD_FILE.read_text(encoding="utf-8"))["months"]
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def first_open_month(known: dict[str, dict]) -> tuple[int, int]:
+    """The last month of the file is read again: it may not have been over yet."""
+    return tuple(map(int, max(known).split("-"))) if known else (istanbul_today().year, 1)
+
+
+def _usd_on(day: date) -> float | None:
+    if day not in _usd_days:
+        r = http_get(TCMB_ARCHIVE_URL.format(ym=day.strftime("%Y%m"), dmy=day.strftime("%d%m%Y")))
+        if r.status_code not in (200, 404):
+            raise MarketFeedError(f"TCMB returned HTTP {r.status_code}")
+        rate = parse_tcmb_xml(r.content)[1].get("USD") if r.status_code == 200 else None
+        if rate is None and day >= istanbul_today() - timedelta(days=1):
+            return None                                     # may still be published: ask again next time
+        _usd_days[day] = rate
+    return _usd_days[day]
+
+
+def fetch_usd_months(first: tuple[int, int], today: date) -> dict[str, dict]:
+    """Average TCMB buying rate of each month from `first` to today. A month with a day that could not
+    be read is left out: no rate, not a wrong one."""
+    days, day = [], date(*first, 1)
+    while day <= today:
+        if day.weekday() < 5:
+            days.append(day)
+        day += timedelta(days=1)
+
+    def read(day):
+        try:
+            return _usd_on(day)
+        except (httpx.HTTPError, MarketFeedError) as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        found = list(pool.map(read, days))
+    months: dict[str, list] = {}
+    for day, rate in zip(days, found):
+        months.setdefault(day.strftime("%Y-%m"), []).append((day, rate))
+    out = {}
+    for month, points in months.items():
+        rates = [(d, r) for d, r in points if r is not None]
+        if rates and not any(isinstance(r, Exception) for _, r in rates):
+            out[month] = {"rate": round(sum(r for _, r in rates) / len(rates), 6), "through": rates[-1][0].isoformat()}
+    return out
+
+
+def monthly_usd() -> dict[str, dict]:
+    """The months of the file and the ones after it. Asks TCMB for all of them, whatever the workbook holds."""
+    known = bundled_usd()
+    newer = _cache.get("tcmb-usd-months", lambda: fetch_usd_months(first_open_month(known), istanbul_today()))
+    return {**known, **({} if isinstance(newer, Exception) else newer)}
+
+
+# The rates the formulas use: {(2026, 1): 43.1}. In the browser the page gives them (app/browser/runtime.py).
+usd_rates: dict[tuple[int, int], float] = {}
+usd_through: list[str] = []     # [the last day in them]
+
+
+def set_usd_rates(months: dict[str, dict]) -> bool:
+    """True when something is new."""
+    new = {tuple(map(int, m.split("-"))): float(v["rate"]) for m, v in months.items()}
+    changed = any(usd_rates.get(k) != v for k, v in new.items())
+    usd_rates.update(new)
+    usd_through[:] = [max([*usd_through, *(v["through"] for v in months.values())], default="")]
+    return changed
 
 
 def fetch_canlidoviz() -> dict[str, list[tuple[date, float]]]:
