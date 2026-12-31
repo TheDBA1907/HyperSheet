@@ -594,6 +594,23 @@ def file_cell_rows(name: str, req: RowsRequest):
         f.close()
 
 
+class StoryRequest(BaseModel):
+    filters: dict[str, list[str]] = {}
+    year: int | None = None
+
+
+@router.post("/files/{name}/story")
+def file_cell_story(name: str, req: StoryRequest):
+    """Sag panel: tablodaki bir sayinin hikayesi (gecen yil, yillar, neyden olustugu). Yalniz okur."""
+    f = _open(name)
+    try:
+        return f.cell_story(req.filters, req.year)
+    except HyperFileError as error:
+        raise HTTPException(400, str(error))
+    finally:
+        f.close()
+
+
 class CellWrite(BaseModel):
     coords: dict[str, str]
     value: float | str | None = None

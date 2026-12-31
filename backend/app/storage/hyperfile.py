@@ -22,6 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
 
+import datetime as dt
 import json
 import math
 import re
@@ -65,6 +66,36 @@ _SCENARIO = re.compile(r"gerçek|gercek|bütçe|butce|tahmin|actual|budget|forec
 
 class HyperFileError(Exception):
     """Kullaniciya gosterilebilecek anlasilir hata."""
+
+
+class _AskOnce:
+    """The connection while one story is worked out: names, formulas and settings are read once.
+
+    The story asks for a dozen small tables and each of them looks up the same names. In the browser
+    a query costs about 10 ms, so this is most of the waiting. Numbers (hs_cells) are never kept.
+    Only for reading: nothing may be written while it is in use."""
+
+    def __init__(self, con: duckdb.DuckDBPyConnection):
+        self._con, self._kept = con, {}
+
+    def execute(self, sql: str, params: Sequence = ()):
+        if "hs_cells c" in sql:
+            return self._con.execute(sql, params)
+        key = (sql, tuple(params))
+        if key not in self._kept:
+            self._kept[key] = self._con.execute(sql, params).fetchall()
+        return _Answer(self._kept[key])
+
+
+class _Answer:
+    def __init__(self, rows: list):
+        self._rows = rows
+
+    def fetchall(self) -> list:
+        return list(self._rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
 
 
 class HyperFile:
@@ -867,12 +898,7 @@ class HyperFile:
         """
         year_dim, year_of, month_dim, month_of = self._time_dims()
         measure_dim = self._measure_dim_id()
-        scenario = None
-        for did, in self._con.execute("SELECT id FROM hs_dimensions ORDER BY sort_order").fetchall():
-            if did not in (year_dim, month_dim, measure_dim) and any(_SCENARIO.search(n) for n, in self._con.execute(
-                    "SELECT name FROM hs_members WHERE dimension_id = ?", [did]).fetchall()):
-                scenario = did
-                break
+        scenario = self._scenario_dim({year_dim, month_dim, measure_dim})
 
         rows = self._formula_rows()
 
@@ -1001,7 +1027,9 @@ class HyperFile:
             lv = self._level(fname)
             if lv is None:
                 d = self._dim_id(fname)
-                ids = {self._member_id(d, n) for n in wanted}
+                known = {} if len(wanted) < 20 else dict(self._con.execute(     # many days: one question, not one each
+                    "SELECT name, id FROM hs_members WHERE dimension_id = ?", [d]).fetchall())
+                ids = {known[n] if n in known else self._member_id(d, n) for n in wanted}
             else:
                 d, _, ordered, mapping = lv
                 keys = {k for k, label in ordered if label in wanted}
@@ -1090,6 +1118,245 @@ class HyperFile:
                          for d in relevant for m in sorted(filter_ids[d] & set(tokens))},
         }
 
+    # ------------------------------------------------------------------
+    # The story of one number: the right panel of the Workbook (31 Dec 2026, item 15)
+    # ------------------------------------------------------------------
+
+    def _story_time(self, ids: dict[int, set[int]], leaves) -> dict | None:
+        """Years and months behind a cell, from the Yıl and Ay columns or else from a date column.
+
+        None when there is no year to tell a story by, or the cell is a piece of a month (a day, a week).
+        {"dims": time dimension ids, "years": of the cell, "months": of the cell, "month_names",
+         "filled": {year: months with numbers}, "pick"(years, months, cut) -> filters, "axis": name,
+         "last": last date with a number (date column with days only)}
+        """
+        measure_dim = self._measure_dim_id()
+        names = dict(self._con.execute("SELECT id, name FROM hs_dimensions").fetchall())
+        year_dim, year_of, month_dim, month_of = self._time_dims()
+        dated = set(self.date_dimensions())
+        dates = [d for d in names if names[d] in dated]
+        date_dim = next((d for d in dates if d in ids), None)
+        if date_dim is None and year_dim is None:
+            date_dim = next(iter(dates), None)
+        if (date_dim is None and year_dim is None) or (
+                date_dim is not None and {year_dim, month_dim} & set(ids)) or sum(d in ids for d in dates) > 1:
+            return None
+        where = ["c.value <> 0"]
+        for d in (measure_dim, self._scenario_dim({year_dim, month_dim, measure_dim, *dates})):
+            if ids.get(d):
+                where.append(f"c.d_{d} IN ({', '.join(str(m) for m in sorted(set().union(*(leaves(i) for i in ids[d]))))})")
+
+        def distinct(cols):
+            return self._con.execute(f"SELECT DISTINCT {cols} FROM hs_cells c WHERE {' AND '.join(where)}").fetchall()
+
+        filled: dict[int, set[int]] = {}
+        if date_dim is None:
+            chosen = {year_of[m] for m in ids.get(year_dim) or year_of if m in year_of}
+            if month_dim in ids and not ids[month_dim] <= set(month_of):
+                return None                                 # "(Boş)" or a formula on Ay
+            months = {month_of[m] for m in ids.get(month_dim) or month_of if m in month_of} or {0}
+            for y, m in distinct(f"c.d_{year_dim}, {'0' if month_dim is None else f'c.d_{month_dim}'}"):
+                if y in year_of and (month_dim is None or m in month_of):
+                    filled.setdefault(year_of[y], set()).add(month_of.get(m, 0))
+            label = {m: n for d in (year_dim, month_dim) for m, n in self._con.execute(
+                "SELECT id, name FROM hs_members WHERE dimension_id = ?", [d]).fetchall()}
+            year_name = {y: label[m] for m, y in year_of.items()}
+            month_name = {n: label[m] for m, n in month_of.items()}
+
+            def pick(years, picked, cut=None):
+                out = {names[year_dim]: [year_name[y] for y in years]}
+                if month_dim is not None:
+                    out[names[month_dim]] = [month_name[m] for m in sorted(picked)]
+                return out
+
+            return {"dims": {year_dim, month_dim}, "years": chosen, "months": months, "month_names": month_name,
+                    "all_months": set(month_name) or {0}, "filled": filled, "pick": pick, "axis": names[year_dim],
+                    "all_years": set(year_name), "last": None}
+
+        name = names[date_dim]
+        days = {mid: day for mid, n in self._con.execute(
+            "SELECT id, name FROM hs_members WHERE dimension_id = ?", [date_dim]).fetchall()
+            if (day := datelevels.parse(n))}
+        cell = [days[m] for m in ids.get(date_dim) or days if m in days]
+        chosen, months = {d.year for d in cell}, {d.month for d in cell}
+        whole = sum(d.year in chosen and d.month in months for d in days.values())
+        if not cell or whole != len(cell):
+            return None
+        last = None
+        for (mid,) in distinct(f"c.d_{date_dim}"):
+            if mid in days:
+                filled.setdefault(days[mid].year, set()).add(days[mid].month)
+                last = max(last or days[mid], days[mid])
+        if all(d.day == 1 for d in days.values()):
+            last = None                                     # months, not days
+
+        def pick(years, picked, cut=None):
+            """cut (month, day): of that month only the days up to it."""
+            found = {d for d in days.values() if d.year in years and d.month in picked}
+            if cut:
+                return {name: sorted(d.isoformat() for d in found if (d.month, d.day) <= cut)}
+            return {datelevels.level_name(name, "Month"): sorted({datelevels.key_label(d, "Month")[1] for d in found})}
+
+        return {"dims": {date_dim}, "years": chosen, "months": months, "filled": filled, "pick": pick,
+                "month_names": dict(enumerate(datelevels.MONTHS_TR, 1)), "all_months": set(range(1, 13)),
+                "axis": datelevels.level_name(name, "Year"), "all_years": {d.year for d in days.values()}, "last": last}
+
+    def cell_story(self, filters: Mapping[str, Sequence[str]], year: int | None = None, top: int = 8) -> dict:
+        """What the right panel tells about one number of the table. filters: as in cell_rows();
+        year: the same cell in another year.
+
+        Every value comes from pivot(), so an average, a No total measure and a formula keep their own
+        rule. Last year follows the rule of YoY (_comparison): the same months, and nothing when last
+        year lacks one of them. With days in the data, an unfinished month is compared up to the same day.
+        A comparison (Gelir YoY %) tells the story of the measure it compares.
+
+        {"measure", "place": other names of the cell, "when": "Ocak 2026", "year", "value",
+         "change": {"before", "when"} | None, "months": "Ocak" ("" = whole years),
+         "years": [{"year", "value", "only": "Ocak–Mart" when some of the months have no numbers}],
+         "parts": [{"dimension", "adds_up", "items": [{"name", "now", "before"}], "rest": {"count", ...} | None}],
+         "growth": {"dimension", "items": [{"name", "growth"}], slowest first} | None}
+        """
+        con, self._con = self._con, _AskOnce(self._con)
+        try:
+            return self._cell_story({k: list(v) for k, v in filters.items() if v}, year, top)
+        finally:
+            self._con = con
+
+    def _cell_story(self, filters: dict[str, list[str]], year: int | None, top: int) -> dict:
+        ids = self._filter_ids(filters)
+        tokens = self._formula_rows()
+        dims = self._con.execute("SELECT id, name FROM hs_dimensions ORDER BY sort_order").fetchall()
+        names, measure_dim = dict(dims), self._measure_dim_id()
+
+        def leaves(mid: int) -> set[int]:
+            return set().union(*(leaves(r) for r in fx.references(tokens[mid]))) if mid in tokens else {mid}
+
+        measure = None
+        if measure_dim is not None:
+            shown = ids.get(measure_dim) or {m for m, in self._con.execute(
+                "SELECT id FROM hs_members WHERE dimension_id = ?", [measure_dim]).fetchall()}
+            if len(shown) == 1:
+                mid = next(iter(shown))
+                while mid in tokens and [k for k, _ in tokens[mid]] == ["fn", "(", "ref", ")"]:
+                    mid = tokens[mid][2][1]
+                measure = self._member_name(mid)
+                filters = {k: v for k, v in filters.items() if k.lower() != names[measure_dim].lower()}
+                filters[names[measure_dim]], ids[measure_dim] = [measure], {mid}
+
+        time = self._story_time(ids, leaves)
+
+        def dim_of(name):
+            level = datelevels.split(name)
+            return self._dim_id(level[0] if level else name)
+
+        rest = {k: v for k, v in filters.items() if not time or dim_of(k) not in time["dims"]}
+        now, before, when, change_when, years = filters, None, "", "", []
+        if time:
+            months, filled = time["months"], time["filled"]
+            own = next(iter(time["years"])) if len(time["years"]) == 1 else None
+            year = year if year in time["all_years"] else own
+
+            def label(some: set[int], y: int | None = None) -> str:
+                """Ocak 2026, Ocak–Mart 2026, 2026; without y the months alone."""
+                listed = sorted(some)
+                if some == {0} or (y and some >= time["all_months"]):
+                    text = ""
+                elif len(listed) > 1 and listed == list(range(listed[0], listed[-1] + 1)):
+                    text = f"{time['month_names'][listed[0]]}–{time['month_names'][listed[-1]]}"
+                elif len(listed) > 3:
+                    text = f"{len(listed)} months"
+                else:
+                    text = ", ".join(time["month_names"][m] for m in listed)
+                return " ".join(p for p in (text, str(y) if y else "") if p)
+
+            when = label(months, year) if year or months < time["all_months"] else ""
+            if year:
+                now = {**rest, **time["pick"]([year], months)}
+                same = months & filled.get(year, set())
+                if same and same <= filled.get(year - 1, set()):
+                    last, cut = time["last"], None
+                    if last and last.year == year and last.month in same and (last + dt.timedelta(1)).month == last.month:
+                        cut = (last.month, last.day)
+                    earlier = time["pick"]([year - 1], same, cut)
+                    if all(earlier.values()):
+                        before = {**rest, **earlier}
+                        change_when = label(same, year - 1)
+                        if cut:
+                            change_when += f" (up to {last.day} {time['month_names'][last.month]})"
+            shown_years = sorted(time["all_years"] if year else time["years"])
+            line = {**rest, **time["pick"](shown_years, months)}
+            found = self.pivot(rows=[time["axis"]], filters=line, totals=False)
+            by_year = {h[0]: v[0] for h, v in zip(found["row_headers"], found["values"])}
+            for y in shown_years:
+                there, last = months & filled.get(y, set()), time["last"]
+                only = label(there) if there and there < months else None
+                if last and y == last.year and last.month in there and (last + dt.timedelta(1)).month == last.month:
+                    only = f"up to {last.day} {time['month_names'][last.month]}"
+                years.append({"year": y, "value": by_year.get(str(y)), "only": only})
+
+        def number(where) -> float | None:
+            return self.pivot(rows=[], filters=where, totals=False)["values"][0][0]
+
+        def split_by(dim_name: str, where) -> dict[str, float]:
+            found = self.pivot(rows=[dim_name], filters=where, totals=False)
+            return {h[0]: v[0] for h, v in zip(found["row_headers"], found["values"]) if v[0] is not None}
+
+        value = number(now)
+        was = number(before) if before else None
+        dated = set(self.date_dimensions())
+        averaged = bool(ids.get(measure_dim, set()) & set(self._totals()[1]))
+        skip = {measure_dim, *(time["dims"] if time else ()), *(d for d, n in dims if n in dated)}
+        parts, growth = [], None
+        for did, name in dims:
+            members = {self_id: n for self_id, n in self._con.execute(
+                "SELECT id, name FROM hs_members WHERE dimension_id = ?", [did]).fetchall()}
+            own_formulas = {n for m, n in members.items() if m in tokens}
+            if did in skip or not 2 <= len(ids.get(did) or set(members) - set(tokens)) <= 5000:
+                continue
+            here = split_by(name, now)
+            then = split_by(name, before) if before else {}
+            if did not in ids:                              # a formula such as Fark is not a piece of the number
+                here = {n: v for n, v in here.items() if n not in own_formulas}
+                then = {n: v for n, v in then.items() if n not in own_formulas}
+            if not here:
+                continue
+            total = sum(here.values())
+            adds_up = (not averaged and value is not None
+                       and abs(total - value) <= 1e-6 * max(1.0, abs(value), sum(map(abs, here.values()))))
+            order = sorted(here, key=lambda n: -here[n])
+            if adds_up:
+                order += [n for n in then if n not in here]     # sold last year, nothing now
+            rows = [{"name": n, "now": here.get(n), "before": then.get(n)} for n in order]
+            keep, others = (rows, []) if len(rows) <= top + 4 else (rows[:top], rows[top:])
+            parts.append({"dimension": name, "adds_up": adds_up, "items": keep, "rest": {
+                "count": len(others),
+                "now": sum(r["now"] or 0 for r in others) if adds_up else None,
+                "before": sum(r["before"] or 0 for r in others) if adds_up and before else None,
+            } if others else None})
+            grown = sorted(({"name": n, "growth": (here[n] - then[n]) / abs(then[n])} for n in here if then.get(n)),
+                           key=lambda g: g["growth"])
+            if len(grown) >= 3 and len(grown) > len(growth["items"] if growth else ()):
+                growth = {"dimension": name, "items": grown}
+
+        place = []
+        for k, v in rest.items():
+            if dim_of(k) != measure_dim:
+                place.append(v[0] if len(v) == 1 else f"{k}: {len(v)} items")
+        return {
+            "measure": measure, "place": place, "when": when, "year": year if time else None, "value": value,
+            "change": None if was is None or value is None else {"before": was, "when": change_when},
+            "months": label(months) if time and months < time["all_months"] else "",
+            "years": years, "parts": parts, "growth": growth,
+        }
+
+    def _scenario_dim(self, others: set) -> int | None:
+        """The dimension of budget and actual, or None."""
+        for did, in self._con.execute("SELECT id FROM hs_dimensions ORDER BY sort_order").fetchall():
+            if did not in others and any(_SCENARIO.search(n) for n, in self._con.execute(
+                    "SELECT name FROM hs_members WHERE dimension_id = ?", [did]).fetchall()):
+                return did
+        return None
+
     def pivot(
         self,
         rows: Sequence[str],
@@ -1167,9 +1434,9 @@ class HyperFile:
             else:
                 mids = list(it[4].keys())
                 keys = [it[4][m] for m in mids]
-                joins.append(f"JOIN (SELECT unnest(?::INTEGER[]) AS mid, unnest(?::INTEGER[]) AS k) lv{n} "
+                # our own numbers, written into the text: hundreds of days as parameters are slow in the browser
+                joins.append(f"JOIN (SELECT unnest({mids}::INTEGER[]) AS mid, unnest({keys}::INTEGER[]) AS k) lv{n} "
                              f"ON lv{n}.mid = c.d_{it[1]}")
-                params += [mids, keys]
                 exprs.append(f"lv{n}.k")
         exprs += [f"c.d_{d}" for d in extra]
         where = []

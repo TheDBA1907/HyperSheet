@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from functools import lru_cache
 
 SEP = " › "
 LEVELS = ("Year", "Half", "Quarter", "Month", "Week")
@@ -24,6 +25,7 @@ EMPTY = "(Boş)"          # import_service.EMPTY_MEMBER: a row with no date
 _EMPTY_CODE = 9_999_999   # sorts after every real period
 
 
+@lru_cache(maxsize=20_000)      # the same days are read for every table
 def parse(name: str) -> dt.date | None:
     if not isinstance(name, str) or not _ISO.match(name):
         return None
@@ -163,6 +165,7 @@ def month_of(name: str) -> tuple[int | None, int] | None:
     return None
 
 
+@lru_cache(maxsize=20_000)
 def month_number(name: str) -> int | None:
     """'Ocak', 'OCAK', 'Oca', 'January', '1', '01' -> 1; a month with its year or anything else -> None."""
     s = name.strip()

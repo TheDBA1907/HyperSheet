@@ -147,6 +147,7 @@ def test_new_formula_does_not_make_a_single_measure_table_read_only():
 
 def test_only_the_same_table_is_renewed_while_typing():
     code = """
+const window = { hsSideTable() {} };
 const table = (columns, key) => ({ row_headers: [["x"]], column_headers: columns, values: [columns.map(() => 1)], layoutKey: key });
 const hsState = { lastResult: table([["A"]], "k") }, hsGroupedResult = r => r, hsIsTyping = () => true;
 const gridApi = { forEachNode() {}, refreshCells() {} }, hsWidenClippedColumns = () => {}, hsUpdateFormulaBar = () => {};

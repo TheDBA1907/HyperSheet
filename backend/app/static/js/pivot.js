@@ -131,7 +131,7 @@ function hsEscape(value) {
 function hsIsWrite(url, options) {
     const method = (options && options.method) || "GET";
     return method !== "GET" && !url.includes("/pivot") && !url.endsWith("/rows") && !url.includes("/import/preview")
-        && !url.includes("/import/xray") && !url.includes("/import/sql") && !url.includes("/import/workbench") && !url.includes("/untangle");
+        && !url.endsWith("/story") && !url.includes("/import/xray") && !url.includes("/import/sql") && !url.includes("/import/workbench") && !url.includes("/untangle");
 }
 
 async function hsFetchJson(url, options, file = hsState.file) {
@@ -1669,6 +1669,7 @@ function hsRenderPivotGrid(rawResult) {
     gridApi.setGridOption("rowData", rowData);
     // Like Excel widening a column for long numbers: start at 64 px, grow to fit content
     setTimeout(() => gridApi.autoSizeAllColumns(), 0);
+    window.hsSideTable(rawResult); // side-panel.js
 }
 
 // New numbers for the table on screen. Same rows and columns: only the numbers change, so
@@ -1690,6 +1691,7 @@ function hsUpdatePivotGrid(rawResult) {
         gridApi.refreshCells();
         hsWidenClippedColumns();
         hsUpdateFormulaBar();
+        window.hsSideTable(rawResult);
         return true;
     }
     if (hsIsTyping()) {
@@ -3210,6 +3212,7 @@ function hsShowBlankGrid(rows, hint) {
     hsState.model = null;
     hsState.lastResult = null;
     hsState.writable = false;
+    window.hsSideTable(null);
     document.querySelector("#pivotZones").hidden = true;
     document.querySelector("#hyperFileSelect").value = "";
     document.querySelector("#exportExcelButton").disabled = true;
