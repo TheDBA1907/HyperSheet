@@ -24,6 +24,7 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 from app.services import numformats
+from app.storage import datelevels
 from app.storage.hyperfile import MEASURE_DIMENSION_NAMES, TOTALS, HyperFile, HyperFileError
 
 PREVIEW_ROWS = 200
@@ -440,6 +441,10 @@ def is_month_first(values) -> bool:
     return any(int(m.group(2)) > 12 for m in parts) and not any(int(m.group(1)) > 12 for m in parts)
 
 
+def _is_day_first(values) -> bool:
+    return any(int(m.group(1)) > 12 for m in (_DATE_TEXT.match(v.strip()) for v in values if isinstance(v, str)) if m)
+
+
 def to_date(value, month_first: bool = False) -> str | None:
     """YYYY-MM-DD, or None when it is not a full date (03.04 has no year: nothing is made up)."""
     if isinstance(value, dt.datetime):
@@ -481,6 +486,18 @@ def _percent_is_fraction(values, fmt: str | None) -> bool:
         return True
     numbers = [abs(v) for v in values if _is_plain_number(v)]
     return bool(numbers) and max(numbers) <= 1
+
+
+def _percent_scale(values, fmt: str | None, known: bool | None) -> tuple[bool, float]:
+    """(is the new file in fractions, what to multiply by) so the numbers fit the workbook's own.
+    known: the workbook holds 0.0792 (True) or 7.92 (False) for 7.92%; None = a new workbook."""
+    if known is None:
+        return _percent_is_fraction(values, fmt), 1
+    if known:
+        fraction = _percent_is_fraction(values, fmt)
+        return fraction, 1 if fraction else 0.01
+    fraction = bool(fmt and "%" in fmt)      # 0.5 alone may well be 0.5% here: only the file's format proves it
+    return fraction, 100 if fraction else 1
 
 
 def _currency_sign(header: str, values, fmt: str | None) -> str | None:
@@ -683,6 +700,16 @@ def import_to_hyper(
     Verilmeyen sutunlar eskisi gibi aktarilir. header_row: kolon isimlerinin satiri (1 = ilk satir);
     ustundekiler alinmaz."""
     types, how = types or {}, totals or {}
+    t = _read_cells(excel_path, roles, sheet, types, how, header_row)
+    return _write_new(excel_path, Path(hyper_path), t, types, how, header_row)
+
+
+def _read_cells(path, roles, sheet, types, how, header_row, known=None, convert=None) -> dict:
+    """The rows of the file as cells: {(member, ..., measure): value}, added up per cell.
+
+    For an update: known = what the workbook remembers of its first import (_import_memory),
+    convert = {dimension: member name in the file -> member name in the workbook}."""
+    known, convert = known or {}, convert or {}
     for h, kind in types.items():
         allowed = {ROLE_DIMENSION: DIMENSION_TYPES, ROLE_MEASURE: MEASURE_TYPES}.get(roles.get(h), TYPES)
         if kind not in allowed:
@@ -690,10 +717,10 @@ def import_to_hyper(
     if any(t not in TOTALS for t in how.values()):
         raise ExcelImportError("Toplama yalnızca sum, average ya da none olabilir")
     names, sheet, headers, rows = read_table(
-        excel_path, sheet, as_written={h for h, kind in types.items() if kind in ("text", "date")}, header_row=header_row)
+        path, sheet, as_written={h for h, kind in types.items() if kind in ("text", "date")}, header_row=header_row)
     formats = [None] * len(headers)
-    if types and headers and source_kind(excel_path) == "excel":
-        formats = column_formats(excel_path, sheet, len(headers), header_row=header_row)
+    if types and headers and source_kind(path) == "excel":
+        formats = column_formats(path, sheet, len(headers), header_row=header_row)
     unknown = set(roles) - set(headers)
     if unknown:
         raise ExcelImportError(f"Excel'de olmayan sütun: {', '.join(sorted(unknown))}")
@@ -706,11 +733,6 @@ def import_to_hyper(
     if not measure_cols:
         raise ExcelImportError("En az bir sütun 'Ölçü' olarak işaretlenmeli")
 
-    taken = {h.lower() for _, h in dim_cols}
-    measure_dim = next((n for n in MEASURE_DIMENSION_NAMES if n.lower() not in taken), None)
-    if measure_dim is None:
-        raise ExcelImportError("Ölçü boyutu için uygun bir isim bulunamadı; bir boyut sütununu yeniden adlandırın")
-
     # Elemanlar (gorulme sirasiyla) ve toplanmis degerler
     members: list[OrderedDict] = [OrderedDict() for _ in dim_cols]
     totals: dict[tuple, float] = {}
@@ -718,9 +740,14 @@ def import_to_hyper(
     conflicts: set[tuple] = set()           # No total: different values for the same cell
     skipped_text = 0
     unread_dates = 0
-    month_first = {i: is_month_first(r[i] for r in rows) for i, h in dim_cols if types.get(h) == "date"}
-    fraction = {h: _percent_is_fraction([r[i] for r in rows], formats[i])
-                for i, h in measure_cols if types.get(h) == "percent"}
+    unread_example: dict[str, str] = {}
+    month_first = {i: is_month_first(r[i] for r in rows)
+                   or (h in known.get("month_first", ()) and not _is_day_first(r[i] for r in rows))
+                   for i, h in dim_cols if types.get(h) == "date"}
+    fraction, scale = {}, {}
+    for i, h in measure_cols:
+        if types.get(h) == "percent":
+            fraction[h], scale[h] = _percent_scale([r[i] for r in rows], formats[i], known.get("fraction", {}).get(h))
 
     def member(i: int, h: str, value) -> str:
         nonlocal unread_dates
@@ -731,6 +758,7 @@ def import_to_hyper(
             day = to_date(value, month_first[i])
             if day is None:
                 unread_dates += 1           # kept as written
+                unread_example.setdefault(h, str(value))
             return day or to_text(value, formats[i])
         if kind == "number":
             n = to_number(value)
@@ -743,6 +771,8 @@ def import_to_hyper(
         key = []
         for k, (i, h) in enumerate(dim_cols):
             m = member(i, h, row[i])
+            if h in convert:
+                m = convert[h](m)
             members[k].setdefault(m.lower(), m)
             key.append(members[k][m.lower()])
         key = tuple(key)
@@ -755,6 +785,7 @@ def import_to_hyper(
                 skipped_text += 1
                 first_text.setdefault(h, str(raw))
                 continue
+            n *= scale.get(h, 1)
             numbers_in[h] += 1
             cell = key + (h,)
             if how.get(h) == "none":
@@ -778,24 +809,43 @@ def import_to_hyper(
                 f"'{h}' sütununda sayı bulunamadı (örnek değer: '{first_text[h]}'), "
                 "bu yüzden ölçü olamaz. Sütunu Dimension olarak işaretleyin ya da sayıları düzeltin.")
 
-    hyper_path = Path(hyper_path)
+    return {
+        "sheet": sheet, "headers": headers, "rows": rows, "formats": formats,
+        "dims": [h for _, h in dim_cols], "members": [list(m.values()) for m in members],
+        "measures": [h for _, h in measure_cols], "cells": totals, "counts": counts, "conflicts": conflicts,
+        "skipped_text": skipped_text, "unread_dates": unread_dates, "unread_example": unread_example,
+        "month_first": [h for i, h in dim_cols if month_first.get(i)], "fraction": fraction,
+    }
+
+
+def _write_new(excel_path, hyper_path: Path, t: dict, types: dict, how: dict, header_row) -> dict:
+    taken = {h.lower() for h in t["dims"]}
+    measure_dim = next((n for n in MEASURE_DIMENSION_NAMES if n.lower() not in taken), None)
+    if measure_dim is None:
+        raise ExcelImportError("Ölçü boyutu için uygun bir isim bulunamadı; bir boyut sütununu yeniden adlandırın")
+
+    cells, counts = t["cells"], t["counts"]
     f = HyperFile.create(hyper_path)
     try:
-        for k, (_, h) in enumerate(dim_cols):
-            f.add_dimension(h, list(members[k].values()))
-        f.add_dimension(measure_dim, [h for _, h in measure_cols])
+        for h, members in zip(t["dims"], t["members"]):
+            f.add_dimension(h, members)
+        f.add_dimension(measure_dim, t["measures"])
         f.set_meta("measure_dimension", measure_dim)
         f.set_meta("source_file", Path(excel_path).name)
-        f.set_meta("source_sheet", sheet)
-        dim_names = [h for _, h in dim_cols] + [measure_dim]
-        f.set_cells((({n: v for n, v in zip(dim_names, cell)}, value) for cell, value in totals.items()),
-                    row_counts=[counts.get(cell, 1) for cell in totals])
-        f.set_totals(measure_dim, {h: how[h] for _, h in measure_cols if h in how})
+        f.set_meta("source_sheet", t["sheet"])
+        f.set_meta("import_columns", json.dumps({
+            "headers": t["headers"], "dimensions": t["dims"], "types": {h: types[h] for h in t["dims"] + t["measures"] if h in types},
+            "month_first": t["month_first"], "fraction": t["fraction"]}, ensure_ascii=False))    # for update_hyper
+        dim_names = t["dims"] + [measure_dim]
+        f.set_cells((({n: v for n, v in zip(dim_names, cell)}, value) for cell, value in cells.items()),
+                    row_counts=[counts.get(cell, 1) for cell in cells])
+        f.set_totals(measure_dim, {h: how[h] for h in t["measures"] if h in how})
+        headers, rows, formats = t["headers"], t["rows"], t["formats"]
         written = rows
         if "currency" in types.values() and source_kind(excel_path) == "csv":
             written = read_csv(excel_path, PREVIEW_ROWS, headers, header_row)[1]    # with their ₺ / $ / €
         codes = {h: _format_code(h, [r[i] for r in (written if types.get(h) == "currency" else rows)],
-                                 types.get(h), formats[i]) for i, h in measure_cols}
+                                 types.get(h), formats[i]) for i, h in enumerate(headers) if h in t["measures"]}
         codes = {h: code for h, code in codes.items() if code}
         if codes:
             f.set_meta("formats", json.dumps({"members": {}, "dims": {}, "numbers": {measure_dim: codes}},
@@ -807,13 +857,217 @@ def import_to_hyper(
     f.close()
 
     return {
-        "sheet": sheet,
+        "sheet": t["sheet"],
         "source_rows": len(rows),
-        "cells": len(totals),
-        "dimensions": [h for _, h in dim_cols],
+        "cells": len(cells),
+        "dimensions": t["dims"],
         "measure_dimension": measure_dim,
-        "measures": [h for _, h in measure_cols],
-        "skipped_text_values": skipped_text,
-        "unread_dates": unread_dates,
-        "no_total_conflicts": len(conflicts),
+        "measures": t["measures"],
+        "skipped_text_values": t["skipped_text"],
+        "unread_dates": t["unread_dates"],
+        "no_total_conflicts": len(t["conflicts"]),
     }
+
+
+# ----------------------------------------------------------------------
+# Update a workbook with new data: its formulas, formats and layout stay
+# ----------------------------------------------------------------------
+
+UPDATE_MODES = ("add", "replace")
+
+
+def _import_memory(f: HyperFile) -> dict:
+    """What the first import wrote down; for older workbooks, what their formats still tell."""
+    saved = json.loads(f.get_meta("import_columns") or "null")
+    if saved:
+        return saved
+    numbers = json.loads(f.get_meta("formats") or "{}").get("numbers", {}).get(f.get_meta("measure_dimension"), {})
+    percent = {m: code != "pctv" for m, code in numbers.items() if str(code).startswith("pct")}
+    return {"types": {m: "percent" for m in percent}, "fraction": percent}
+
+
+def update_plan(f: HyperFile, headers: list[str]) -> dict:
+    """How the columns of a new file fit the workbook.
+
+    columns: {header: {role, type or None (= as guessed), total}}; ask: dimensions of the workbook
+    that the file does not have (added in HyperSheet), with their members: the user says where
+    the new numbers go; new_columns: not in the workbook, left out."""
+    measure_dim = f.get_meta("measure_dimension")
+    dims = {d["name"]: d["members"] for d in f.dimensions()}
+    if measure_dim not in dims:
+        raise ExcelImportError("This workbook was not made from a table, so it cannot be updated with one.")
+    memory = _import_memory(f)
+    types, by_name = memory.get("types", {}), {h.lower(): h for h in headers}
+    formulas = {m.lower() for m in f.formulas().get(measure_dim, {})}
+    known = {h.lower() for h in memory.get("headers", [])}
+    columns = {h: {"role": ROLE_IGNORE, "type": None, "total": None} for h in headers}
+    ask, lost = {}, []
+    for d, members in dims.items():
+        if d == measure_dim:
+            continue
+        if d.lower() in by_name:
+            kind = "date" if _is_date_dim(f, d) else types.get(d)
+            columns[by_name[d.lower()]] = {"role": ROLE_DIMENSION, "type": kind, "total": None}
+        elif d.lower() in known:
+            lost.append(d)
+        else:
+            formula = {m.lower() for m in f.formulas().get(d, {})}
+            ask[d] = [m for m in members if m.lower() not in formula]
+    if lost:
+        raise ExcelImportError(f"The new data has no column named {_quoted(lost)}. The workbook needs it: "
+                               "give the column the same name as before.")
+    totals, missing = f.totals(), []
+    for m in dims[measure_dim]:
+        h = by_name.get(m.lower())
+        if m.lower() in formulas:
+            continue
+        if h is None or columns[h]["role"] == ROLE_DIMENSION:
+            missing.append(m)
+        else:
+            columns[h] = {"role": ROLE_MEASURE, "type": types.get(m), "total": totals.get(m, "sum")}
+    used = {c["role"] for c in columns.values()}
+    if ROLE_MEASURE not in used or ROLE_DIMENSION not in used:
+        raise ExcelImportError("The new data does not fit this workbook: the column names are different. "
+                               f"The workbook has {_quoted([d for d in dims if d != measure_dim] + dims[measure_dim])}.")
+    return {
+        "columns": columns, "ask": ask, "missing_measures": missing,
+        "calculated": [h for h in headers if h.lower() in formulas and columns[h]["role"] == ROLE_IGNORE],
+        "new_columns": [h for h in headers if columns[h]["role"] == ROLE_IGNORE
+                        and h.lower() not in known and h.lower() not in formulas],
+    }
+
+
+def _quoted(names) -> str:
+    return ", ".join(f"'{n}'" for n in list(names)[:8]) + (" …" if len(names) > 8 else "")
+
+
+def _is_date_dim(f: HyperFile, dimension: str) -> bool:
+    """Plain dates; not periods linked to the calendar (those are read as text, then converted)."""
+    return (datelevels.is_date_dimension(f.members(dimension))
+            and dimension not in json.loads(f.get_meta("date_grain") or "{}"))
+
+
+def _period_converter(f: HyperFile, dimension: str, grain: str, assumed: set):
+    """'Şubat 2026' in the file -> '2026-02-01', as the workbook's calendar holds it."""
+    years = {datelevels.parse(m).year for m in f.members(dimension) if datelevels.parse(m)}
+
+    def convert(name: str) -> str:
+        if name == EMPTY_MEMBER:
+            return name
+        day = datelevels.parse(name)
+        period = datelevels.period_of(name)
+        if day is not None:
+            size = {"Quarter": 3, "Half": 6}.get(grain, 1)
+            return day.replace(month=(day.month - 1) // size * size + 1, day=1).isoformat()
+        if period is None or period[0] != grain:
+            raise ExcelImportError(f"'{name}' in column '{dimension}' cannot be read as a {grain.lower()}, "
+                                   "so the workbook was not changed.")
+        if period[1] is None:
+            if len(years) != 1:
+                raise ExcelImportError(f"'{name}' in column '{dimension}' has no year. The workbook has more than one: "
+                                       f"write it with its year, for example '{name} {max(years, default=2026)}'.")
+            assumed.update(years)
+        try:
+            return datelevels.period_links([name], min(years, default=None))[0][name]
+        except ValueError as error:
+            raise ExcelImportError(str(error))
+    return convert
+
+
+def update_hyper(
+    path: str | Path,
+    hyper_path: str | Path,
+    sheet: str | None = None,
+    types: dict[str, str] | None = None,
+    header_row: int | None = None,
+    mode: str = "add",
+    place: dict[str, str] | None = None,
+) -> dict:
+    """New data into an existing workbook. The caller gives a copy: on an error it is half done.
+
+    mode "add": a cell that is in the file takes the file's number, every other cell stays.
+    mode "replace": the old numbers of the measures in the file go first (only under `place`).
+    Either way members, formulas, formats and layout stay. place: {dimension in update_plan's ask: member}.
+    types: for columns whose type the workbook does not know."""
+    if mode not in UPDATE_MODES:
+        raise ExcelImportError("mode must be add or replace")
+    place = place or {}
+    headers = read_table(path, sheet, max_rows=1, header_row=header_row)[2]
+    with HyperFile.open(hyper_path) as f:
+        plan = update_plan(f, headers)
+        for d, members in plan["ask"].items():
+            if place.get(d) not in members:
+                raise ExcelImportError(f"Choose where the new data goes in '{d}'.")
+        used = {h: c for h, c in plan["columns"].items() if c["role"] != ROLE_IGNORE}
+        measure_dim = f.get_meta("measure_dimension")
+        in_book = {d["name"].lower(): d["name"] for d in f.dimensions()}
+        measures = {m.lower(): m for m in f.members(measure_dim)}
+        grains = json.loads(f.get_meta("date_grain") or "{}")
+        memory = _import_memory(f)
+        header_of = {h.lower(): h for h in used}
+        memory = {"month_first": [header_of.get(h.lower(), h) for h in memory.get("month_first", [])],
+                  "fraction": {header_of.get(h.lower(), h): v for h, v in memory.get("fraction", {}).items()}}
+        assumed_years: set[int] = set()
+        convert, kinds = {}, {}
+        for h, c in used.items():
+            kind = c["type"] or (types or {}).get(h)
+            if c["role"] == ROLE_DIMENSION and in_book[h.lower()] in grains:
+                d = in_book[h.lower()]
+                convert[h] = _period_converter(f, d, grains[d], assumed_years)
+                kind = "text"
+            if kind:
+                kinds[h] = kind
+        t = _read_cells(path, {h: c["role"] for h, c in used.items()}, sheet, kinds,
+                        {h: c["total"] for h, c in used.items() if c["total"]}, header_row, memory, convert)
+        for h, example in t["unread_example"].items():
+            if _is_date_dim(f, in_book[h.lower()]):     # one text member and Year / Month would be gone
+                raise ExcelImportError(f"'{example}' in column '{h}' is not a full date, so the workbook was not changed. "
+                                       "Correct it in the file and try again.")
+        if not t["cells"] and not t["conflicts"]:
+            raise ExcelImportError("The new data has no numbers for this workbook.")
+
+        layout = json.loads(f.get_meta("layout") or "null") or {}
+        picks = [n for n, picked in (layout.get("filters") or {}).items() if picked]
+        before = {n: _axis_or_empty(f, n) for n in picks}
+
+        # A member that is a formula is calculated: the file's own number for it is not written
+        dims = [in_book[h.lower()] for h in t["dims"]]
+        formulas = [{m.lower() for m in f.formulas().get(d, {})} for d in dims]
+
+        def writable(cell):
+            return not any(m.lower() in fx for m, fx in zip(cell, formulas))
+
+        added = {}
+        for d, names in zip(dims, t["members"]):
+            new = f.add_members(d, names)
+            if new:         # 2026-02-01 of a monthly calendar is said as "Şubat 2026"
+                added[d] = [datelevels.key_label(datelevels.parse(n), grains[d])[1]
+                            if d in grains and datelevels.parse(n) else n for n in new]
+        if mode == "replace":
+            f.clear_cells({measure_dim: [measures[h.lower()] for h in t["measures"]],
+                           **{d: [place[d]] for d in plan["ask"]}})
+        cells = {c: v for c, v in t["cells"].items() if writable(c)}
+        empty = [c for c in t["conflicts"] if writable(c)]
+        fixed = {d: place[d] for d in plan["ask"]}
+
+        def coords(cell):
+            return {**dict(zip(dims, cell)), measure_dim: measures[cell[-1].lower()], **fixed}
+
+        f.set_cells([(coords(c), v) for c, v in cells.items()] + [(coords(c), None) for c in empty],
+                    row_counts=[t["counts"].get(c, 1) for c in cells] + [1] * len(empty))
+        f.set_meta("source_file", Path(path).name)
+        f.set_meta("source_sheet", t["sheet"])
+        hidden = [n for n in picks if set(_axis_or_empty(f, n)) - set(before[n])]
+    return {
+        "source_rows": len(t["rows"]), "cells": len(cells), "added": added, "hidden_by_filter": hidden,
+        "skipped_text_values": t["skipped_text"], "unread_dates": t["unread_dates"],
+        "no_total_conflicts": len(empty), "calculated_cells": len(t["cells"]) - len(cells),
+        "assumed_year": min(assumed_years, default=None),
+    }
+
+
+def _axis_or_empty(f: HyperFile, name: str) -> list[str]:
+    try:
+        return f.axis_members(name)
+    except HyperFileError:
+        return []       # a saved filter on something that is gone

@@ -3901,6 +3901,8 @@ function hsSetupImport() {
     document.querySelector("#importSheet").addEventListener("change", event => {
         hsPreview({ uploadId: hsState.importSession.upload_id, sheet: event.target.value });
     });
+    document.querySelector("#importTarget").addEventListener("change", hsImportTargetChanged);
+    document.querySelector("#importMode").addEventListener("change", hsShowUpdateNote);
     document.querySelector("#importHeaderRow").addEventListener("change", event => {
         const session = hsState.importSession;
         hsPreview({ uploadId: session.upload_id, sheet: session.sheet, headerRow: event.target.value });
@@ -4029,6 +4031,167 @@ function hsRenderImportDialog(preview, keepName) {
         ? "Untangle Data: tabloyu temizler, emin olmadığını sorar, temiz sayfayı Workbench'te açar"
         : "Untangle Data: bu dosya ne hesaplıyor? Sayfa yapısı, okunur formüller, kalıbı bozan hücreler";
     modal.hidden = false;
+    hsRenderImportTarget(keepName !== null);
+}
+
+// ---------------------------------------------------------------------------
+// Update an open workbook with new data (next month's rows): its formulas, formats and layout stay.
+// "Save to" picks the workbook; the server says how the columns fit it (/update/plan).
+// ---------------------------------------------------------------------------
+
+function hsRenderImportTarget(keep) {
+    const select = document.querySelector("#importTarget");
+    const before = keep ? select.value : "";
+    const files = hsState.files || [];
+    select.innerHTML = '<option value="">A new workbook</option>'
+        + files.map(f => `<option value="${hsEscape(f.name)}">Update "${hsEscape(f.name)}"</option>`).join("");
+    select.value = files.some(f => f.name === before) ? before : "";
+    document.querySelector("#importTargetBox").hidden = !files.length;
+    if (!keep) document.querySelector("#importMode").value = "add";
+    return hsImportTargetChanged();
+}
+
+async function hsImportTargetChanged() {
+    const session = hsState.importSession;
+    const target = document.querySelector("#importTarget").value;
+    const updating = Boolean(target);
+    const confirmButton = document.querySelector("#importConfirm");
+    document.querySelector("#importNameBox").hidden = updating;
+    document.querySelector("#importModeBox").hidden = !updating;
+    document.querySelector("#importHint").hidden = updating;
+    document.querySelector("#importUpdateNote").hidden = true;
+    document.querySelector("#importPlace").hidden = true;
+    document.querySelector("#importError").textContent = "";
+    document.querySelector("#importXray").hidden = updating || session.source === "sql";
+    confirmButton.textContent = updating ? "Update" : "Import";
+    confirmButton.disabled = updating;
+    session.plan = null;
+    if (!updating) {
+        if (document.querySelector("#importColumns .col-use-box:disabled")) hsRenderImportDialog(session, document.querySelector("#importName").value); // the guesses again
+        return;
+    }
+    try {
+        const plan = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(target)}/update/plan`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ columns: session.columns.map(c => c.name) }),
+        });
+        if (hsState.importSession !== session || document.querySelector("#importTarget").value !== target) return;
+        session.plan = plan;
+        hsShowImportPlan(session);
+        confirmButton.disabled = false;
+    } catch (error) {
+        if (hsState.importSession !== session || document.querySelector("#importTarget").value !== target) return;
+        document.querySelector("#importError").textContent = error.message;
+    }
+}
+
+// The workbook decides which columns come in and as what; only a type it does not know stays open
+function hsShowImportPlan(session) {
+    session.columns.forEach((c, i) => {
+        const fit = session.plan.columns[c.name];
+        const row = document.querySelector(`#importColumns tr[data-col="${i}"]`);
+        const use = fit.role !== "ignore";
+        const box = row.querySelector(".col-use-box");
+        const type = row.querySelector(".col-type-box");
+        const total = row.querySelector(".col-total-box");
+        box.checked = use;
+        box.disabled = true;
+        row.classList.toggle("col-skipped", !use);
+        if (use) {
+            row.querySelector(`input[type="radio"][value="${fit.role}"]`).checked = true;
+            type.value = fit.type || c.types[fit.role];
+            type.dispatchEvent(new Event("change")); // samples and Total follow
+            if (fit.total) total.value = fit.total;
+        }
+        row.querySelectorAll('input[type="radio"]').forEach(r => { r.disabled = true; });
+        type.disabled = !use || Boolean(fit.type);
+        total.disabled = true;
+    });
+    const place = document.querySelector("#importPlace");
+    const ask = Object.entries(session.plan.ask);
+    place.hidden = !ask.length;
+    place.innerHTML = ask.map(([dim, members]) => `
+        <label>${hsEscape(dim)} (not in the new data) <select data-dim="${hsEscape(dim)}">
+            ${members.length === 1 ? "" : '<option value="">Choose…</option>'}
+            ${members.map(m => `<option>${hsEscape(m)}</option>`).join("")}
+        </select></label>`).join("");
+    hsShowUpdateNote();
+}
+
+function hsShowUpdateNote() {
+    const { plan } = hsState.importSession;
+    const note = document.querySelector("#importUpdateNote");
+    note.hidden = !plan;
+    if (!plan) return;
+    const list = names => names.map(n => `<b>${hsEscape(n)}</b>`).join(", ");
+    const replace = document.querySelector("#importMode").value === "replace";
+    const parts = [replace
+        ? "The old numbers of the ticked measures are deleted, also the ones typed by hand, and the new ones take their place."
+        : "A cell that is in the new data takes the new number; every other number stays.",
+    "Formulas, formats and layout do not change."];
+    if (plan.new_columns.length) parts.push(`Not in the workbook, left out: ${list(plan.new_columns)}.`);
+    if (plan.calculated.length) parts.push(`Calculated by a formula in the workbook, left out: ${list(plan.calculated)}.`);
+    if (plan.missing_measures.length) parts.push(`Not in the new data, stays as it is: ${list(plan.missing_measures)}.`);
+    note.innerHTML = parts.join(" ");
+}
+
+async function hsCommitUpdate() {
+    const session = hsState.importSession;
+    const target = document.querySelector("#importTarget").value;
+    const errorBox = document.querySelector("#importError");
+    const confirmButton = document.querySelector("#importConfirm");
+    const place = {};
+    let open = "";
+    document.querySelectorAll("#importPlace select").forEach(s => {
+        place[s.dataset.dim] = s.value;
+        if (!s.value) open = open || s.dataset.dim;
+    });
+    if (open) {
+        errorBox.textContent = `Choose where the new data goes in "${open}".`;
+        return;
+    }
+    const types = {};
+    session.columns.forEach((c, i) => {
+        types[c.name] = document.querySelector(`#importColumns tr[data-col="${i}"] .col-type-box`).value;
+    });
+    confirmButton.disabled = true;
+    errorBox.textContent = "";
+    try {
+        await hsWait("Updating…", async () => {
+            if (hsState.file === target) await hsSaveLayoutNow(); // the view on screen is the one that stays
+            const body = await hsFetchJson(`${HS_API}/files/${encodeURIComponent(target)}/update`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    upload_id: session.upload_id, sheet: session.sheet, header_row: session.header_row,
+                    types, place, mode: document.querySelector("#importMode").value,
+                }),
+            });
+            hsCloseImport();
+            hsDisk.dirty.add(target);
+            hsUndoForget(target); // its steps hold numbers from before the update
+            await hsRefreshFileList(target);
+            await hsOpenFile(target);
+            hsShowMessage(hsUpdateMessage(target, body), false);
+        });
+    } catch (error) {
+        errorBox.textContent = error.message;
+    } finally {
+        confirmButton.disabled = false;
+    }
+}
+
+function hsUpdateMessage(target, body) {
+    const some = names => names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
+    const parts = [`Updated "${target}": ${body.source_rows} rows into ${body.cells} cells`];
+    Object.entries(body.added).forEach(([dim, names]) => parts.push(`new in ${dim}: ${some(names)}`));
+    if (body.hidden_by_filter.length) parts.push(`new items are hidden by the filter on ${body.hidden_by_filter.join(", ")}`);
+    if (body.assumed_year) parts.push(`months without a year were read as ${body.assumed_year}`);
+    if (body.calculated_cells) parts.push(`${body.calculated_cells} numbers were left out: the workbook calculates them`);
+    if (body.skipped_text_values) parts.push(`${body.skipped_text_values} non-numeric values in measure columns were skipped`);
+    if (body.no_total_conflicts) parts.push(`${body.no_total_conflicts} No total cells were left empty: the data has different values for them`);
+    return parts.join(" · ");
 }
 
 // ---------------------------------------------------------------------------
@@ -4324,6 +4487,7 @@ function hsCloseImport() {
 
 async function hsCommitImport(event, overwrite) {
     const session = hsState.importSession;
+    if (document.querySelector("#importTarget").value) return hsCommitUpdate();
     const errorBox = document.querySelector("#importError");
     const name = document.querySelector("#importName").value.trim();
     const columns = session.columns.map((c, i) => ({
@@ -4359,7 +4523,13 @@ async function hsCommitImport(event, overwrite) {
             });
             const body = await response.json().catch(() => ({}));
             if (response.status === 409) {
-                errorBox.innerHTML = `${hsEscape(body.detail)}. <button id="importOverwrite" class="link-button">Replace it</button>`;
+                errorBox.innerHTML = `${hsEscape(body.detail)}. <button id="importUpdate" class="link-button">Update it</button> or <button id="importOverwrite" class="link-button">Replace it</button>`;
+                document.querySelector("#importUpdate").addEventListener("click", () => {
+                    const select = document.querySelector("#importTarget");
+                    const same = [...select.options].find(o => o.value.toLowerCase() === name.toLowerCase());
+                    if (same) select.value = same.value;
+                    hsImportTargetChanged();
+                });
                 document.querySelector("#importOverwrite").addEventListener("click", () => hsCommitImport(null, true));
                 return;
             }

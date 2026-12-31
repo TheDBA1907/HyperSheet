@@ -397,6 +397,41 @@ class HyperFile:
             self._con.unregister("hs_members_incoming")
         return ids[0]
 
+    def add_members(self, dimension: str, names: Sequence[str]) -> list[str]:
+        """Adds the names that are not there yet, at the end; dates that were in order stay in order."""
+        dim_id = self._dim_id(dimension)
+        before = self.members(dimension)
+        there = {m.lower() for m in before}
+        new = [n for n in names if n.lower() not in there]
+        if not new:
+            return []
+
+        def by_date(name):
+            return name == datelevels.EMPTY, name
+
+        after = before + new
+        if datelevels.is_date_dimension(after) and before == sorted(before, key=by_date):
+            after = sorted(after, key=by_date)
+        with self._transaction():
+            self._insert_members_bulk(dim_id, new)
+            self._con.register("hs_order", {"name": np.array(after, dtype=object),
+                                            "place": np.arange(1, len(after) + 1, dtype=np.int32)})
+            try:
+                self._con.execute("UPDATE hs_members SET sort_order = o.place FROM hs_order o"
+                                  " WHERE hs_members.dimension_id = ? AND hs_members.name = o.name", [dim_id])
+            finally:
+                self._con.unregister("hs_order")
+        return new
+
+    def clear_cells(self, where: Mapping[str, Sequence[str]]) -> None:
+        """Deletes the numbers of these members ({dimension: members}, all must match); members stay."""
+        tests, ids = [], []
+        for dimension, names in where.items():
+            dim_id = self._dim_id(dimension)
+            tests.append(f"d_{dim_id} IN ({', '.join('?' * len(names))})")
+            ids += [self._member_id(dim_id, n) for n in names]
+        self._con.execute(f"DELETE FROM hs_cells WHERE {' AND '.join(tests)}", ids)
+
     def _next_ids(self, count: int) -> list[int]:
         rows = self._con.execute("SELECT nextval('hs_id_seq') FROM range(?)", [count]).fetchall()
         return [r[0] for r in rows]
@@ -586,8 +621,8 @@ class HyperFile:
 
         cols = [f"d_{did}" for did in dim_ids]
         col_list = ", ".join(cols)
-        given = row_counts is not None and any(n > 1 for n in row_counts)
         counted = self._has_row_counts()
+        given = row_counts is not None and (counted or any(n > 1 for n in row_counts))
         if given:
             incoming["n"] = np.array(row_counts, dtype=np.int32)
             if not counted:

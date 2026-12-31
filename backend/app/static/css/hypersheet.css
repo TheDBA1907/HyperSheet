@@ -690,6 +690,19 @@ th {
     width: 280px;
 }
 
+.modal-fields label[hidden],
+.import-place[hidden] {
+    display: none;
+}
+
+.import-place {
+    display: contents;
+}
+
+.import-table select:disabled {
+    opacity: 0.55;
+}
+
 .modal-table-wrap {
     overflow: auto;
     border: 1px solid #2b3440;

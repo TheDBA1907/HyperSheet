@@ -379,9 +379,16 @@
         <div class="modal-fields">
             <label>Sheet <select id="importSheet"></select></label>
             <label id="importHeaderBox">Column names are in <select id="importHeaderRow" title="Our guess. If the names are in another row, pick it: the rows above it are not imported."></select></label>
-            <label>Save as <input id="importName" type="text" maxlength="100"></label>
+            <label id="importTargetBox" hidden>Save to <select id="importTarget"></select></label>
+            <label id="importNameBox">Save as <input id="importName" type="text" maxlength="100"></label>
+            <label id="importModeBox" hidden>Numbers already there <select id="importMode">
+                <option value="add">Keep them, add the new ones</option>
+                <option value="replace">Replace them all</option>
+            </select></label>
+            <span id="importPlace" class="import-place" hidden></span>
         </div>
-        <p class="hint">Tick the columns to import and mark each one. <b>Dimension</b> describes the data (region, product, month); <b>Measure</b> is a number to calculate with (revenue, cost, quantity). <b>Type</b> is our guess: change it if it is wrong.</p>
+        <p id="importUpdateNote" class="hint" hidden></p>
+        <p id="importHint" class="hint">Tick the columns to import and mark each one. <b>Dimension</b> describes the data (region, product, month); <b>Measure</b> is a number to calculate with (revenue, cost, quantity). <b>Type</b> is our guess: change it if it is wrong.</p>
         <div class="modal-table-wrap">
             <table class="import-table">
                 <colgroup><col class="c-use"><col class="c-name"><col class="c-samples"><col class="c-role"><col class="c-type"><col class="c-total"></colgroup>

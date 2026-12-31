@@ -17,6 +17,8 @@ Uc noktalar (/api/v1/hyper):
   DELETE /files/{name}/formulas Formulu sil
   PUT  /files/{name}/formats    Bicimler (hizalama): olcuye / boyuta bagli
   PUT  /files/{name}/layout     Pivot duzeni (satir / sutun / filtre), dosyayla birlikte saklanir
+  POST /files/{name}/update/plan   Yeni dosyanin sutunlari bu kitaba nasil oturur
+  POST /files/{name}/update     Yeni veriyle guncelle (formuller, duzen kalir)
   POST /files/{name}/export     Gorunen pivotu indir (?format=xlsx | csv | txt)
   POST /files/{name}/members    Yeni eleman (pivotta satir / sutun ekle)
   GET  /files/{name}/members/usage   Silmeden once etkisi
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import threading
 import uuid
 from pathlib import Path
@@ -321,6 +324,52 @@ def _commit_locked(req: "CommitRequest", source: Path, target: Path):
         raise HTTPException(400, str(error))
     source.unlink(missing_ok=True)
     return {"file": target.stem, **stats, "calendar_linked": _auto_link(target)}
+
+
+class UpdatePlanRequest(BaseModel):
+    columns: list[str]
+
+
+@router.post("/files/{name}/update/plan")
+def update_plan(name: str, req: UpdatePlanRequest):
+    """How the columns of a new file fit this workbook; nothing is changed."""
+    with _WRITE_LOCK:
+        f = _open(name)
+        try:
+            return import_service.update_plan(f, req.columns)
+        except HyperFileError as error:
+            raise HTTPException(400, str(error))
+        finally:
+            f.close()
+
+
+class UpdateRequest(BaseModel):
+    upload_id: str
+    sheet: str | None = None
+    header_row: int | None = Field(default=None, ge=1)
+    types: dict[str, str] = {}       # for columns whose type the workbook does not know
+    mode: Literal["add", "replace"] = "add"
+    place: dict[str, str] = {}       # {dimension that is not in the file: member}
+
+
+@router.post("/files/{name}/update")
+def update_file(name: str, req: UpdateRequest):
+    """New data into this workbook; its formulas, formats and layout stay. All or nothing."""
+    source, target = _upload_path(req.upload_id), _hyper_path(name)
+    if not target.exists():
+        raise HTTPException(404, f"Dosya bulunamadı: {target.stem}")
+    work = target.with_suffix(".updating")
+    with _WRITE_LOCK:
+        try:
+            shutil.copyfile(target, work)
+            stats = import_service.update_hyper(source, work, req.sheet, req.types, req.header_row, req.mode, req.place)
+            work.replace(target)
+        except HyperFileError as error:
+            raise HTTPException(400, str(error))
+        finally:
+            work.unlink(missing_ok=True)
+    source.unlink(missing_ok=True)
+    return {"file": target.stem, **stats}
 
 
 def _auto_link(target: Path, year: int | None = None) -> list[str]:
